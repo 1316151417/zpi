@@ -77,6 +77,11 @@ if (testMode) {
     for (const key of ["show", "focus"] as const)
       Object.assign(app, { [key]: () => forbidden(`app.${key}`) });
     if (app.dock) {
+      let badge = "";
+      app.dock.setBadge = (text) => {
+        badge = text;
+      };
+      app.dock.getBadge = () => badge;
       app.dock.show = async () => forbidden("dock.show");
       app.dock.bounce = () => forbidden("dock.bounce");
     }

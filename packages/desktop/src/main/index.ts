@@ -273,6 +273,10 @@ async function launch(): Promise<void> {
       webviewTag: true,
     },
   });
+  if (app.dock) {
+    host.setWindowFocusCheck(() => !window.isDestroyed() && window.isFocused());
+    host.setUnreadTaskCountSink((count) => app.dock?.setBadge(count ? String(count) : ""));
+  }
   window.webContents.on("console-message", (details) => {
     if (details.level === "error")
       errors.write("renderer.console", details.message, { file: details.sourceId, line: details.lineNumber });

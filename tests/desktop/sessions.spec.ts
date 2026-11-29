@@ -27,11 +27,13 @@ test("A/B background runs, sidebar indicators and hover pin; stop, reload and un
     app = await launchDesktop({ dir, project, url: server.url });
     let page = await app.firstWindow();
     await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await expect(page.locator(".draft-project-trigger")).toHaveText("project");
     await page.getByLabel("消息", { exact: true }).fill("A");
     await page.getByLabel("发送", { exact: true }).click();
     await expect(page.locator(".answer")).toContainText("A first");
     await page.locator(".project-title").hover();
     await page.getByRole("button", { name: "新建任务 project", exact: true }).click();
+    await expect(page.locator(".topbar-title")).toHaveText("新任务");
     await page.getByLabel("消息", { exact: true }).fill("B");
     await page.getByLabel("发送", { exact: true }).click();
     await expect(page.locator(".answer")).toContainText("B first");
@@ -82,12 +84,16 @@ test("A/B background runs, sidebar indicators and hover pin; stop, reload and un
       });
     await expect(rowB()).toHaveAttribute("data-status", "completed");
     await expect(rowB().locator('[data-unread-indicator="true"]')).toBeVisible();
+    if (process.platform === "darwin")
+      expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
     await expect(rowB().locator(".task-unread-dot")).toHaveCSS("width", "6px");
     await expect(page.locator('.projects [data-loading-indicator="true"]')).toHaveCount(0);
     await app.close();
     app = await launchDesktop({ dir, project, url: server.url });
     page = await app.firstWindow();
     await expect(rowB().locator('[data-unread-indicator="true"]')).toBeVisible();
+    if (process.platform === "darwin")
+      expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
     await page.getByLabel("消息", { exact: true }).click();
     await expect(rowB().locator(".task-indicator")).toHaveCSS("opacity", "1");
     await page.locator(".sidebar").screenshot({ path: "test-results/sidebar-unread.png" });
@@ -100,9 +106,11 @@ test("A/B background runs, sidebar indicators and hover pin; stop, reload and un
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     await expect(page.locator(".answer")).toContainText("B first second");
     await expect(page.locator('[data-unread-indicator="true"]')).toHaveCount(0);
+    if (process.platform === "darwin") expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("");
     await page.reload();
     await expect(page.locator(".answer")).toContainText("B first second");
     await expect(page.locator('[data-unread-indicator="true"]')).toHaveCount(0);
+    if (process.platform === "darwin") expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("");
   } finally {
     releaseB.resolve();
     await runCleanup([

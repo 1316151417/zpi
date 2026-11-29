@@ -395,6 +395,19 @@ export function App() {
   }, [pendingSearch, selected, view, find.start]);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const record = state.activeRecord;
+  useEffect(() => {
+    if (window.zpi.platform !== "darwin" || !selected || settingsOpen || floatingComposer) return;
+    const acknowledge = () => {
+      if (document.visibilityState === "visible" && document.hasFocus())
+        paneTask(window.zpi.activateSession(selected).then(unwrap));
+    };
+    window.addEventListener("focus", acknowledge);
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => {
+      window.removeEventListener("focus", acknowledge);
+      document.removeEventListener("visibilitychange", acknowledge);
+    };
+  }, [selected, settingsOpen, floatingComposer]);
   const taskTitle = record?.draft ? "新任务" : (record?.title ?? view?.title ?? "新任务");
   const diagnostics = [
     ...new Map(

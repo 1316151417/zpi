@@ -130,6 +130,22 @@ it("same-project and cross-project sessions stream concurrently; busy, stale can
   expect(readAgain.listRecentSessions().find((r) => r.id === sessions[1].id)?.unreadAt).toBeUndefined();
 });
 
+it("updates the unread task count when tasks are marked, read, archived, restored or deleted", async () => {
+  const { host, a, b } = await fixture((_, response) => done(response));
+  const first = await host.createSession(a.id);
+  const second = await host.createSession(b.id);
+  const counts: number[] = [];
+  host.setUnreadTaskCountSink((count) => counts.push(count));
+  host.setSessionUnread(first.id);
+  host.setSessionUnread(first.id);
+  host.setSessionUnread(second.id);
+  await host.archiveSession(first.id);
+  await host.restoreSession(first.id);
+  host.activateSession(second.id);
+  await host.deleteSession(first.id);
+  expect(counts).toEqual([0, 1, 2, 1, 2, 1, 0]);
+});
+
 it("failure and storage error affect only their session; closing aborts all", async () => {
   const first = deferred();
   const f = await fixture(async (body, response) => {

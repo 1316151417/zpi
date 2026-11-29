@@ -73,6 +73,8 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     await expect(first.locator(dot)).toBeVisible();
     await expect(parent.locator(dot)).toBeVisible();
     expect(await app.evaluate(() => globalThis.notificationTest.shown.length)).toBe(0);
+    if (process.platform === "darwin")
+      expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
 
     await page.getByRole("button", { name: "筛选视图", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "按分组", exact: true }).click();
@@ -93,6 +95,8 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     });
     secondReply.resolve();
     await expect(second.locator(dot)).toBeVisible();
+    if (process.platform === "darwin")
+      expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
     await expect.poll(() => app?.evaluate(() => globalThis.notificationTest.shown.length)).toBe(1);
     expect(await app.evaluate(() => globalThis.notificationTest.shown[0].title)).toBe("辅助对话已完成");
 
@@ -123,6 +127,7 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     await first.click();
     await expect(first.locator(dot)).toHaveCount(0);
     await expect(parent.locator(dot)).toHaveCount(0);
+    if (process.platform === "darwin") expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("");
     await sendSide("在当前标签继续提问");
     await expect(side.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
     await expect(first.locator(dot)).toHaveCount(0);
@@ -138,6 +143,47 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
   } finally {
     firstReply.resolve();
     secondReply.resolve();
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
+test("macOS badges the selected task while away and clears it on returning to the conversation", async () => {
+  test.skip(process.platform !== "darwin");
+  const dir = await mkdtemp(join(tmpdir(), "zpi-dock-badge-"));
+  const finish = deferred();
+  const server = await fakeServer(async (_, response) => {
+    send(response, chunk({ content: "后台回复" }));
+    await finish.promise;
+    done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, url: server.url });
+    const page = await app.firstWindow();
+    await page.getByLabel("消息", { exact: true }).fill("返回时查看");
+    await page.getByLabel("发送", { exact: true }).click();
+    await expect(page.locator(".answer")).toHaveText("后台回复");
+    await page.evaluate(() => {
+      document.hasFocus = () => false;
+      window.dispatchEvent(new Event("blur"));
+    });
+    finish.resolve();
+    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "visible" });
+      document.hasFocus = () => true;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(page.locator('[data-unread-indicator="true"]')).toHaveCount(0);
+    expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("");
+  } finally {
+    finish.resolve();
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
       () => server.close(),

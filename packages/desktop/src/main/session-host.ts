@@ -175,6 +175,9 @@ export class SessionHost {
   private cursors = new Map<string, number | null>();
   readonly drafts: DraftStore;
   private records = new Map<string, SessionRecord>();
+  private readonly sideChatIds = new Set<string>();
+  private unreadTaskCountSink?: (count: number) => void;
+  private windowFocused = () => true;
   private visibleSessionId?: string;
   private visibleSideChatId?: string;
   private readonly taskListeners = new Set<() => void>();
@@ -455,6 +458,7 @@ export class SessionHost {
         this.settings.state.upsertTask({ ...task, status: "interrupted" });
       }
       this.records.set(task.id, { ...record, running: false });
+      if (task.sideChatInheritance) this.sideChatIds.add(task.id);
       // New events must follow the persisted activity watermark after restart.
       this.sequences.set(task.id, record.activitySeq ?? 0);
       try {
@@ -1194,6 +1198,7 @@ export class SessionHost {
           lastThinkingLevel,
         });
       });
+      this.sideChatIds.add(child.id);
       return structuredClone(this.record(child.id));
     } catch (error) {
       await this.deleteSession(child.id);
@@ -1236,7 +1241,7 @@ export class SessionHost {
     if (this.closing || this.deleting.has(id) || this.updating.has(id))
       throw new Error("busy: 任务正在关闭、删除或归档");
     if (record.archivedAt != null) throw new Error("busy: 任务已归档，请先恢复");
-    if (record.unreadAt !== undefined) this.saveUnread(id, undefined);
+    this.markRead(record);
     this.visibleSessionId = id;
     return structuredClone(record);
   }
@@ -1244,14 +1249,11 @@ export class SessionHost {
     this.visibleSideChatId = undefined;
     if (id === null || this.closing || this.closingChildren.has(id) || this.deleting.has(id)) return;
     const record = this.records.get(id);
-    if (
-      !record?.parentSessionId ||
-      record.archivedAt != null ||
-      !this.settings.state.getTask(id)?.sideChatInheritance
-    )
-      return;
+    if (!record?.parentSessionId || record.archivedAt != null || !this.sideChatIds.has(id)) return;
     this.visibleSideChatId = id;
-    const { unreadAt } = record;
+    this.markRead(record);
+  }
+  private markRead({ id, unreadAt }: SessionRecord): void {
     if (unreadAt === undefined) return;
     this.saveUnread(id, undefined);
     this.emit(id, "read", { type: "session_read", unreadAt });
@@ -1269,8 +1271,34 @@ export class SessionHost {
     this.saveUnread(id, Date.now());
   }
   private saveUnread(id: string, unreadAt: number | undefined): void {
+    const wasUnread = this.record(id).unreadAt !== undefined;
     this.saveTask(id, { unreadAt });
     this.record(id).unreadAt = unreadAt;
+    if (wasUnread !== (unreadAt !== undefined)) this.syncUnreadTaskCount();
+  }
+  setWindowFocusCheck(check: () => boolean): void {
+    this.windowFocused = check;
+  }
+  setUnreadTaskCountSink(sink: (count: number) => void): void {
+    this.unreadTaskCountSink = sink;
+    this.syncUnreadTaskCount();
+  }
+  private syncUnreadTaskCount(): void {
+    if (!this.unreadTaskCountSink) return;
+    const unread = new Set<string>();
+    for (const record of this.records.values()) {
+      if (record.unreadAt === undefined || record.archivedAt != null) continue;
+      if (!record.parentSessionId) unread.add(record.id);
+      else if (this.sideChatIds.has(record.id)) {
+        const parent = this.records.get(record.parentSessionId);
+        if (parent && parent.archivedAt == null) unread.add(parent.id);
+      }
+    }
+    try {
+      this.unreadTaskCountSink(unread.size);
+    } catch (error) {
+      this.errors.write("tasks.unread-count", error);
+    }
   }
   setSessionPinned(id: string, pinned: boolean): SessionRecord {
     if (typeof pinned !== "boolean") throw new Error("invalid_input: 无效置顶操作");
@@ -1521,6 +1549,7 @@ export class SessionHost {
         const archivedAt = Date.now();
         this.saveTask(id, { archivedAt, pinnedAt: null });
         Object.assign(record, { archivedAt, pinnedAt: null });
+        if (record.unreadAt !== undefined) this.syncUnreadTaskCount();
         if (this.visibleSessionId === id) this.visibleSessionId = undefined;
         this.tasksChanged();
       } finally {
@@ -1549,6 +1578,7 @@ export class SessionHost {
         archivedWorktreeBranch: undefined,
       });
       Object.assign(record, { archivedAt: null, pinnedAt: null });
+      if (record.unreadAt !== undefined) this.syncUnreadTaskCount();
       this.tasksChanged();
       return structuredClone(record);
     } finally {
@@ -2185,7 +2215,7 @@ export class SessionHost {
   async deleteSession(id: string): Promise<void> {
     if (this.activeRuns.has(id) || this.updating.has(id) || this.deleting.has(id))
       throw new Error("busy: 请先停止运行");
-    this.record(id);
+    const record = this.record(id);
     this.deleting.add(id);
     try {
       await this.plugins.beforeDelete(id);
@@ -2198,6 +2228,8 @@ export class SessionHost {
       this.settings.state.deleteTask(id);
       // SQLite 删除提交后立即移除内存所有者，避免文件清理失败后 rename/upsert 复活墓碑。
       this.records.delete(id);
+      this.sideChatIds.delete(id);
+      if (record.unreadAt !== undefined) this.syncUnreadTaskCount();
       this.sessions.get(id)?.dispose();
       this.sessions.delete(id);
       this.managers.delete(id);
@@ -3177,7 +3209,8 @@ export class SessionHost {
         ...(message ? { error: message } : {}),
       });
       // Mark completed or failed runs unread only when their session is not being viewed.
-      const visible = run.sideChat ? this.visibleSideChatId === id : this.visibleSessionId === id;
+      const visible =
+        this.windowFocused() && (run.sideChat ? this.visibleSideChatId === id : this.visibleSessionId === id);
       if ((status === "completed" || status === "error") && !visible) this.saveUnread(id, endedAt);
     } catch (e) {
       storageFailure(e, "agent.persist");
