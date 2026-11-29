@@ -175,7 +175,7 @@ export class SessionHost {
   private cursors = new Map<string, number | null>();
   readonly drafts: DraftStore;
   private records = new Map<string, SessionRecord>();
-  private readonly sideChatIds = new Set<string>();
+  private openSideChatIds = new Set<string>();
   private unreadTaskCountSink?: (count: number) => void;
   private windowFocused = () => true;
   private visibleSessionId?: string;
@@ -458,7 +458,6 @@ export class SessionHost {
         this.settings.state.upsertTask({ ...task, status: "interrupted" });
       }
       this.records.set(task.id, { ...record, running: false });
-      if (task.sideChatInheritance) this.sideChatIds.add(task.id);
       // New events must follow the persisted activity watermark after restart.
       this.sequences.set(task.id, record.activitySeq ?? 0);
       try {
@@ -1198,7 +1197,6 @@ export class SessionHost {
           lastThinkingLevel,
         });
       });
-      this.sideChatIds.add(child.id);
       return structuredClone(this.record(child.id));
     } catch (error) {
       await this.deleteSession(child.id);
@@ -1249,7 +1247,12 @@ export class SessionHost {
     this.visibleSideChatId = undefined;
     if (id === null || this.closing || this.closingChildren.has(id) || this.deleting.has(id)) return;
     const record = this.records.get(id);
-    if (!record?.parentSessionId || record.archivedAt != null || !this.sideChatIds.has(id)) return;
+    if (
+      !record?.parentSessionId ||
+      record.archivedAt != null ||
+      !this.settings.state.getTask(id)?.sideChatInheritance
+    )
+      return;
     this.visibleSideChatId = id;
     this.markRead(record);
   }
@@ -1283,13 +1286,17 @@ export class SessionHost {
     this.unreadTaskCountSink = sink;
     this.syncUnreadTaskCount();
   }
+  setOpenSideChats(ids: string[]): void {
+    this.openSideChatIds = new Set(ids);
+    this.syncUnreadTaskCount();
+  }
   private syncUnreadTaskCount(): void {
     if (!this.unreadTaskCountSink) return;
     const unread = new Set<string>();
     for (const record of this.records.values()) {
       if (record.unreadAt === undefined || record.archivedAt != null) continue;
       if (!record.parentSessionId) unread.add(record.id);
-      else if (this.sideChatIds.has(record.id)) {
+      else if (this.openSideChatIds.has(record.id)) {
         const parent = this.records.get(record.parentSessionId);
         if (parent && parent.archivedAt == null) unread.add(parent.id);
       }
@@ -2228,7 +2235,7 @@ export class SessionHost {
       this.settings.state.deleteTask(id);
       // SQLite 删除提交后立即移除内存所有者，避免文件清理失败后 rename/upsert 复活墓碑。
       this.records.delete(id);
-      this.sideChatIds.delete(id);
+      this.openSideChatIds.delete(id);
       if (record.unreadAt !== undefined) this.syncUnreadTaskCount();
       this.sessions.get(id)?.dispose();
       this.sessions.delete(id);

@@ -479,6 +479,7 @@ async function launch(): Promise<void> {
   const clearRendererState = () => {
     eventBatcher.clear();
     host.setVisibleSideChat(null);
+    host.setOpenSideChats([]);
   };
   window.webContents.on("render-process-gone", clearRendererState);
   window.webContents.on("did-navigate", clearRendererState);
@@ -544,6 +545,7 @@ async function launch(): Promise<void> {
         setNewWorktree: 3,
         activateSession: 1,
         setVisibleSideChat: 1,
+        setOpenSideChats: 1,
         archiveSession: 1,
         updateAutoArchive: 1,
         runAutoArchive: 0,
@@ -1164,6 +1166,13 @@ async function launch(): Promise<void> {
         case "activateSession":
           value = host.activateSession(string(0));
           break;
+        case "setOpenSideChats": {
+          const ids = args[0];
+          if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string"))
+            throw new Error("invalid_input: 辅助对话 ID 列表无效");
+          host.setOpenSideChats(ids);
+          break;
+        }
         case "setVisibleSideChat":
           host.setVisibleSideChat(sessionContext());
           break;

@@ -104,6 +104,9 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     await expect(first).toHaveAttribute("aria-selected", "true");
     await page.locator(".sidebar-global").getByRole("button", { name: "新建任务", exact: true }).click();
     await expect(page.locator(".topbar-title")).toHaveText("新任务");
+    await expect(parent.locator(dot)).toBeVisible();
+    if (process.platform === "darwin")
+      expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
     await page.evaluate(() => {
       document.hasFocus = () => true;
     });
@@ -143,6 +146,69 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
   } finally {
     firstReply.resolve();
     secondReply.resolve();
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
+test("macOS counts a collapsed side chat until its tab is lost, and keeps its history across restarts", async () => {
+  test.skip(process.platform !== "darwin");
+  const dir = await mkdtemp(join(tmpdir(), "zpi-dock-side-chat-"));
+  const finish = deferred();
+  const server = await fakeServer(async (_, response, index) => {
+    send(response, chunk({ content: `回复 ${index}` }));
+    if (index === 1) await finish.promise;
+    done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, url: server.url });
+    let page = await app.firstWindow();
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0].isFocused = () => true;
+    });
+    await page.getByLabel("消息", { exact: true }).fill("历史辅助对话");
+    await page.getByLabel("发送", { exact: true }).click();
+    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    await page.getByLabel("展开右侧栏", { exact: true }).click();
+    await page
+      .locator(".pane-empty-launcher:visible")
+      .getByRole("button", { name: "辅助对话", exact: true })
+      .click();
+    const side = page.getByRole("region", { name: "辅助对话", exact: true });
+    await side.getByLabel("消息", { exact: true }).fill("侧栏收起后完成");
+    await side.getByLabel("消息", { exact: true }).press("Enter");
+    await expect(side.locator(".answer")).toHaveText("回复 1");
+    const childId = await side.getAttribute("data-side-chat-session");
+    await page.getByLabel("收起右侧栏", { exact: true }).click();
+    finish.resolve();
+    const dot = '.sidebar [data-unread-indicator="true"]';
+    await expect(page.locator(dot)).toBeVisible();
+    expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
+
+    await page.reload();
+    await expect(page.locator(".topbar-title")).toHaveText("历史辅助对话");
+    await expect(page.locator(dot)).toHaveCount(0);
+    await expect.poll(() => app?.evaluate(({ app }) => app.dock?.getBadge())).toBe("");
+    await app.close();
+    app = await launchDesktop({ dir, url: server.url });
+    page = await app.firstWindow();
+    await expect(page.locator(".topbar-title")).toHaveText("历史辅助对话");
+    await expect(page.locator(dot)).toHaveCount(0);
+    expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("");
+    expect(
+      await page.evaluate(async (id) => {
+        if (!id) throw new Error("Missing side chat ID");
+        const snapshot = await window.zpi.getSessionSnapshot(id);
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        return snapshot.value.session.unreadAt;
+      }, childId),
+    ).toEqual(expect.any(Number));
+  } finally {
+    finish.resolve();
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
       () => server.close(),

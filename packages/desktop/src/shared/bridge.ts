@@ -452,6 +452,7 @@ export interface DesktopBridge {
   listSessionMentions(sessionId: string): Promise<Result<SessionMentionSuggestion[]>>;
   createSession(projectId: string | null, groupId?: string | null): Promise<Result<SessionRecord>>;
   activateSession(sessionId: string): Promise<Result<SessionRecord>>;
+  setOpenSideChats(ids: string[]): Promise<Result<void>>;
   setVisibleSideChat(sessionId: string | null): Promise<Result<void>>;
   setSessionPinned(sessionId: string, pinned: boolean): Promise<Result<SessionRecord>>;
   getSessionSnapshot(sessionId: string): Promise<Result<SessionSnapshot>>;
@@ -617,6 +618,7 @@ export const methods = [
   "setSessionPinned",
   "createSession",
   "activateSession",
+  "setOpenSideChats",
   "setVisibleSideChat",
   "getSessionSnapshot",
   "renameSession",

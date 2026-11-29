@@ -7,6 +7,7 @@ import {
   type WebOpenOptions,
   webOpenTarget,
 } from "@zpi-dev/ui/links";
+import { useEffect } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type {
@@ -122,15 +123,17 @@ export function useSideChatBlocked(parentId: string | undefined) {
   return useStore((state) => Boolean(state.views.get(childId ?? "")?.question));
 }
 export function useUnreadSideChatParents() {
-  const tabs = usePane((state) => state.tabs);
+  const tabs = usePane(useShallow((state) => state.tabs.filter((tab) => tab.type === "side-chat")));
+  useEffect(() => {
+    if (window.zpi.platform === "darwin")
+      paneTask(window.zpi.setOpenSideChats(tabs.map((tab) => tab.childSessionId)).then(unwrap));
+  }, [tabs]);
   return useStore(
     useShallow(
       (state) =>
         new Set(
           tabs.flatMap((tab) =>
-            tab.type === "side-chat" && state.sessions.get(tab.childSessionId)?.unreadAt !== undefined
-              ? [tab.sessionId]
-              : [],
+            state.sessions.get(tab.childSessionId)?.unreadAt !== undefined ? [tab.sessionId] : [],
           ),
         ),
     ),

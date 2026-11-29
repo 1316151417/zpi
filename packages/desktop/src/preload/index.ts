@@ -120,6 +120,7 @@ const bridge: DesktopBridge = {
   restoreSession: (id) => call("restoreSession", id),
   openDirectory: (path) => call("openDirectory", path),
   activateSession: (id) => call("activateSession", id),
+  setOpenSideChats: (ids) => call("setOpenSideChats", ids),
   setVisibleSideChat: (id) => call("setVisibleSideChat", id),
   createTerminal: (id) => call("createTerminal", id),
   terminalInput: (id, data) => call("terminalInput", id, data),

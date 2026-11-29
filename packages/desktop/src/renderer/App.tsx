@@ -863,7 +863,8 @@ export function App() {
                                           (record) =>
                                             record.projectId === p.id &&
                                             record.archivedAt == null &&
-                                            record.unreadAt !== undefined,
+                                            (record.unreadAt !== undefined ||
+                                              unreadSideChatParents.has(record.id)),
                                         ) && (
                                           <span
                                             role="img"
