@@ -73,6 +73,7 @@ export interface SessionRecord {
   status?: RunStatus;
   /** Runtime evidence supplied by SessionHost, never restored from persisted status. */
   running?: boolean;
+  sideChatActivity?: import("@zpi-dev/ui").SideChatActivity;
   pendingQuestion?: Pick<import("@zpi-dev/ui").UserQuestionRequest, "id" | "autoResolution"> | null;
   activitySeq?: number;
   createdAt: number;

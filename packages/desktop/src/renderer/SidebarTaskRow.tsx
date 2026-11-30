@@ -2,7 +2,7 @@ import { ActionHint, TaskTitleOverflowText } from "@zpi-dev/ui";
 import { Archive, LoaderIcon, Pin } from "lucide-react";
 import type { CSSProperties } from "react";
 import type { SessionRecord } from "../shared/bridge.ts";
-import { formatTaskRelativeTime } from "./sidebar-task-model.ts";
+import { formatTaskRelativeTime, taskRowActivity } from "./sidebar-task-model.ts";
 import { report } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 
@@ -29,23 +29,18 @@ export function SidebarTaskRow({
   onPin(): void;
   onArchive(): void;
 }) {
-  const indicator = sideChatUnread
-    ? "unread"
-    : r.status === "error"
-      ? "error"
-      : r.unreadAt !== undefined
-        ? "unread"
-        : r.running
-          ? "running"
-          : "none";
+  const { status, waiting, indicator, sideChatHint, archiveHint, archiveDisabled } = taskRowActivity(
+    r,
+    sideChatUnread,
+  );
   const actions = (
     <span className="task-row-actions">
-      <ActionHint label={r.running ? "请先停止运行" : "归档任务"} appearance="control" hideWhenDetached>
+      <ActionHint label={archiveHint ?? "归档任务"} appearance="control" hideWhenDetached>
         <span className="task-archive-hint">
           <button
             className="row-action task-archive"
             aria-label={`归档任务 ${r.title}`}
-            disabled={r.running || Boolean(r.diagnostic)}
+            disabled={archiveDisabled}
             onClick={(event) => {
               event.stopPropagation();
               onArchive();
@@ -57,14 +52,14 @@ export function SidebarTaskRow({
       </ActionHint>
     </span>
   );
-  const showShortcut = Boolean(shortcut) && !r.pendingQuestion;
+  const showShortcut = Boolean(shortcut) && !waiting;
   const time = (
     <span className="task-row-time" data-task-row-metadata="true">
       {showShortcut ? (
         <kbd className="task-row-shortcut" title={`切换任务 ${shortcut}`}>
           {shortcut}
         </kbd>
-      ) : r.pendingQuestion ? (
+      ) : waiting ? (
         <QuestionBadge record={r} />
       ) : (
         formatTaskRelativeTime(r.updatedAt)
@@ -77,7 +72,8 @@ export function SidebarTaskRow({
       className={`session-row ${active ? "active" : ""} ${variant === "timeline" ? "timeline-row" : ""}`}
       role="button"
       tabIndex={0}
-      aria-description={sideChatUnread ? "有未读辅助对话" : undefined}
+      aria-description={sideChatHint ?? (sideChatUnread ? "有未读辅助对话" : undefined)}
+      title={sideChatHint}
       onClick={onSelect}
       // Pointer clicks select the task without retaining the keyboard controls after hover ends.
       onMouseDown={(event) => event.preventDefault()}
@@ -90,8 +86,8 @@ export function SidebarTaskRow({
       data-testid="session-row"
       data-session-id={r.id}
       data-task-item-key={r.id}
-      data-status={r.status ?? "idle"}
-      data-question={Boolean(r.pendingQuestion)}
+      data-status={status}
+      data-question={waiting}
       data-shortcut={showShortcut}
       data-indicator={indicator}
     >
@@ -172,7 +168,12 @@ export function SidebarTaskRow({
 
 export function QuestionBadge({ record }: { record: SessionRecord }) {
   const question = record.pendingQuestion;
-  if (!question) return null;
+  if (!question)
+    return record.sideChatActivity === "waiting" ? (
+      <span className="task-question-badge">
+        <span>等待你回复</span>
+      </span>
+    ) : null;
   const state = question.autoResolution;
   const timed = state && state.phase !== "snoozed";
   const progress = state?.phase === "visibleCountdown";

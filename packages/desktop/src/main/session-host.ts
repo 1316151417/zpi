@@ -422,10 +422,12 @@ export class SessionHost {
       publish: (id, channel, event) => {
         const record = this.records.get(id);
         if (!record) return;
-        if (event.type === "question_changed")
+        if (event.type === "question_changed") {
           record.pendingQuestion = event.question
             ? { id: event.question.id, autoResolution: event.question.autoResolution }
             : null;
+          if (this.activeRuns.get(id)?.sideChat) this.updateSideChatActivity(record);
+        }
         if (!this.views.has(id)) this.getSessionSnapshot(id);
         this.emit(
           id,
@@ -1486,6 +1488,24 @@ export class SessionHost {
         throw new Error("busy: 父任务正在关闭或归档");
     }
   }
+  private updateSideChatActivity(child: SessionRecord): void {
+    if (!child.parentSessionId) return;
+    const parent = this.record(child.parentSessionId);
+    let activity: SessionRecord["sideChatActivity"];
+    for (const [id, run] of this.activeRuns) {
+      if (!run.sideChat) continue;
+      const record = this.record(id);
+      if (record.parentSessionId !== parent.id) continue;
+      if (record.pendingQuestion) {
+        activity = "waiting";
+        break;
+      }
+      activity = "running";
+    }
+    if (parent.sideChatActivity === activity) return;
+    parent.sideChatActivity = activity;
+    this.emit(parent.id, "side-chat", { type: "side_chat_activity_changed", activity });
+  }
   private checkWorktreeUse(record: SessionRecord): void {
     const path = record.worktree?.path;
     if (!path) return;
@@ -1516,6 +1536,7 @@ export class SessionHost {
     await this.inputQueue.archive(id, async () => {
       const recheck = () => {
         if (this.closing || this.deleting.has(id)) throw new Error("busy: 任务正在关闭或删除");
+        if (record.sideChatActivity) throw new Error("busy: 请先等待辅助对话结束或停止运行");
         if (this.workspaceReaders.has(id)) throw new Error("busy: 工作目录仍在使用中");
         if (mode) {
           const protection = this.autoArchiveProtection(record, mode === "manual-scan");
@@ -2263,7 +2284,12 @@ export class SessionHost {
   private emit(id: string, runId: string, event: DesktopEvent): void {
     const view = this.views.get(id);
     if (event.type === "model_performance" && view?.runs.at(-1)?.runId !== runId) return;
-    if (!view && event.type !== "session_changed" && event.type !== "session_read")
+    if (
+      !view &&
+      event.type !== "session_changed" &&
+      event.type !== "session_read" &&
+      event.type !== "side_chat_activity_changed"
+    )
       throw new Error("Missing session view");
     const seq = (this.sequences.get(id) ?? view?.seq ?? 0) + 1;
     this.sequences.set(id, seq);
@@ -2694,6 +2720,7 @@ export class SessionHost {
       sideChat: Boolean(record.parentSessionId && !subagent),
     };
     this.activeRuns.set(id, run);
+    if (run.sideChat) this.updateSideChatActivity(record);
     const needsWorktree = Boolean(record.newWorktree && !record.worktree);
     let started = false;
     let acceptance: StorageIntent | undefined;
@@ -3059,7 +3086,10 @@ export class SessionHost {
         this.restoredResources.delete(id);
         this.plugins.forget(id);
       }
-      if (this.activeRuns.get(id) === run) this.activeRuns.delete(id);
+      if (this.activeRuns.get(id) === run) {
+        this.activeRuns.delete(id);
+        if (run.sideChat) this.updateSideChatActivity(record);
+      }
       run.finish();
       throw error;
     }
@@ -3237,6 +3267,7 @@ export class SessionHost {
     );
     if (message?.includes("storage:")) this.blocked.set(id, message);
     this.activeRuns.delete(id);
+    if (run.sideChat) this.updateSideChatActivity(record);
     record.status = status;
     try {
       this.saveTask(id, { status, updatedAt: endedAt });

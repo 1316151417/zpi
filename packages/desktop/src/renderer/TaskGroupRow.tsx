@@ -8,7 +8,7 @@ import type { SessionRecord } from "../shared/bridge.ts";
 import { orderedTaskGroups, type TaskGroupState, taskGroupFor } from "../shared/task-groups.ts";
 import { deleteSessionWithPanes } from "./pane-store.ts";
 import { QuestionBadge } from "./SidebarTaskRow.tsx";
-import { formatTaskRelativeTime } from "./sidebar-task-model.ts";
+import { formatTaskRelativeTime, taskRowActivity } from "./sidebar-task-model.ts";
 import {
   archiveSession,
   changeTaskGroups,
@@ -77,15 +77,10 @@ export function TaskGroupRow({
         await refresh();
       });
   };
-  const indicator = sideChatUnread
-    ? "unread"
-    : record.status === "error"
-      ? "error"
-      : record.unreadAt !== undefined
-        ? "unread"
-        : record.running
-          ? "running"
-          : "none";
+  const { status, waiting, indicator, sideChatHint, archiveHint, archiveDisabled } = taskRowActivity(
+    record,
+    sideChatUnread,
+  );
   const row = (
     // biome-ignore lint/a11y/noStaticElementInteractions: The overlay is inert; the interactive row has role=button.
     <div
@@ -97,12 +92,12 @@ export function TaskGroupRow({
       {...(!overlay ? draggable.listeners : {})}
       role={overlay ? undefined : "button"}
       tabIndex={overlay ? undefined : 0}
-      aria-description={sideChatUnread ? "有未读辅助对话" : undefined}
+      aria-description={sideChatHint ?? (sideChatUnread ? "有未读辅助对话" : undefined)}
       className={`grouped-task-row${selected === record.id ? " active" : ""}${overlay ? " task-group-drag-overlay" : ""}`}
       data-session-id={record.id}
       data-testid={overlay ? undefined : "session-row"}
       data-task-item-key={record.id}
-      data-status={record.status ?? "idle"}
+      data-status={status}
       data-indicator={indicator}
       data-dragging={dragging}
       onClick={() => {
@@ -149,7 +144,7 @@ export function TaskGroupRow({
         <TaskTitleOverflowText as="span">{record.draft ? "新任务" : record.title}</TaskTitleOverflowText>
       )}
       <span className="grouped-task-metadata">
-        {record.pendingQuestion ? (
+        {waiting ? (
           <>
             {sideChatUnread && <span className="task-unread-dot" data-unread-indicator="true" />}
             <QuestionBadge record={record} />
@@ -185,7 +180,7 @@ export function TaskGroupRow({
                   </button>
                 </ActionHint>
                 <ActionHint
-                  label={record.running ? "请先停止运行" : "归档任务"}
+                  label={archiveHint ?? "归档任务"}
                   appearance="control"
                   hideWhenDetached
                   open={tooltipsDisabled ? false : undefined}
@@ -193,7 +188,7 @@ export function TaskGroupRow({
                   <span className="grouped-task-archive-hint">
                     <button
                       aria-label="归档任务"
-                      disabled={record.running || Boolean(record.diagnostic)}
+                      disabled={archiveDisabled}
                       onClick={(event) => {
                         event.stopPropagation();
                         close();
@@ -271,6 +266,7 @@ export function TaskGroupRow({
             >
               <Folder size={14} />
               <span>{workspaceLabel}</span>
+              {sideChatHint && <span>{sideChatHint}</span>}
             </Tooltip.Content>
           </Tooltip.Portal>
         </Tooltip.Root>

@@ -104,6 +104,7 @@ export function taskFromRow(row: Record<string, SQLOutputValue>): TaskState {
   if (!nonempty(row.id) || !integer(row.revision) || Number(row.revision) < 1)
     throw new Error(`storage: invalid task ${JSON.stringify(id)}: SQL id/revision`);
   delete task.running;
+  delete task.sideChatActivity;
   delete task.pendingQuestion;
   return task;
 }

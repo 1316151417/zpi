@@ -1,4 +1,32 @@
 // Adapted from ZCode project-sidebar/{view,timelineDates} (Apache-2.0), 3c5b2276.
+import type { SessionRecord } from "../shared/bridge.ts";
+
+export function taskRowActivity(record: SessionRecord, sideChatUnread = false) {
+  const waiting = Boolean(record.pendingQuestion) || record.sideChatActivity === "waiting";
+  const status = waiting ? "waiting" : (record.sideChatActivity ?? record.status ?? "idle");
+  const mainRunning = record.running ?? record.status === "running";
+  const sideChatHint =
+    record.sideChatActivity === "waiting"
+      ? "辅助对话等待你回复"
+      : record.sideChatActivity === "running"
+        ? "辅助对话正在运行"
+        : undefined;
+  const archiveHint = sideChatHint ?? (mainRunning || waiting ? "请先停止运行" : undefined);
+  let indicator: "none" | "running" | "error" | "unread" = "none";
+  if (!waiting && (mainRunning || record.sideChatActivity)) indicator = "running";
+  else if (sideChatUnread) indicator = "unread";
+  else if (record.status === "error") indicator = "error";
+  else if (record.unreadAt !== undefined) indicator = "unread";
+  return {
+    status,
+    waiting,
+    indicator,
+    sideChatHint,
+    archiveHint,
+    archiveDisabled: Boolean(archiveHint || record.diagnostic),
+  };
+}
+
 export interface TaskPreferences {
   organizeBy: "grouped" | "project" | "chronological";
 }

@@ -264,6 +264,7 @@ export class StateStore {
         };
         // Live ownership and pending UI requests cannot survive process restart.
         delete next.running;
+        delete next.sideChatActivity;
         delete next.pendingQuestion;
         delete next.revision;
         validateTask(next, value.id);

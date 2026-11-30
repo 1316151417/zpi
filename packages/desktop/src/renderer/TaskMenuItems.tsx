@@ -3,6 +3,7 @@ import { Archive, Copy, Pencil, Pin, PinOff } from "lucide-react";
 import type { SessionRecord } from "../shared/bridge.ts";
 import { taskPinLimit } from "../shared/config.ts";
 import { DirectoryMenuItems } from "./DirectoryMenuItems.tsx";
+import { taskRowActivity } from "./sidebar-task-model.ts";
 import { archiveSession, refresh, report, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 
@@ -20,7 +21,7 @@ export function TaskMenuItems({
 }) {
   const pins = useStore((s) => [...s.sessions.values()].filter((r) => r.pinnedAt != null).length);
   const pinned = record.pinnedAt != null;
-  const running = record.running || record.status === "running";
+  const { archiveDisabled, archiveHint } = taskRowActivity(record);
   const task = (work: () => Promise<unknown>) => void work().catch(report);
   return (
     <>
@@ -43,13 +44,13 @@ export function TaskMenuItems({
       </Item>
       <Item
         className="menu-item"
-        disabled={running || Boolean(record.diagnostic)}
-        title={running ? "请先停止运行" : undefined}
+        disabled={archiveDisabled}
+        title={archiveHint}
         onSelect={() => task(() => archiveSession(record.id))}
       >
         <Archive size={16} />
         归档任务
-        {running && <small>请先停止运行</small>}
+        {archiveHint && <small>{archiveHint}</small>}
       </Item>
       <Separator className="menu-separator" />
       <DirectoryMenuItems

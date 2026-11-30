@@ -155,7 +155,9 @@ export interface InputQueue {
   pauseReason?: "stopped" | "error" | "restart";
   error?: string;
 }
+export type SideChatActivity = "running" | "waiting";
 export type DesktopEvent =
+  | { type: "side_chat_activity_changed"; activity?: SideChatActivity }
   | { type: "model_performance"; performance: ModelPerformance }
   | { type: "background_task_changed"; task: BackgroundTask }
   | { type: "subagent_changed"; task: SubagentTask }

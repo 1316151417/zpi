@@ -69,18 +69,32 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     await page.getByLabel("新增侧栏标签", { exact: true }).click();
     await addSideChat();
     await expect(second).toHaveAttribute("aria-selected", "true");
+    await expect(parent).toHaveAttribute("data-status", "running");
+    await expect(parent).toHaveAttribute("aria-description", "辅助对话正在运行");
+    await expect(parent.locator(".task-running-icon")).toBeVisible();
+    await expect(parent.getByRole("button", { name: "归档任务 父任务", includeHidden: true })).toBeDisabled();
+    await main.getByLabel("消息", { exact: true }).fill("主对话仍可发送");
+    await expect(main.getByLabel("发送", { exact: true })).toBeEnabled();
+    await main.getByLabel("消息", { exact: true }).fill("");
+    await page.getByLabel("任务菜单", { exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: /归档任务/ })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    if (!parentId) throw new Error("Missing parent session ID");
+    expect(await page.evaluate((id) => window.zpi.archiveSession(id), parentId)).toMatchObject({
+      ok: false,
+      error: { code: "busy" },
+    });
+    await sendSide("第二条辅助问题");
+    await expect(side.locator(".answer")).toHaveText("回复 2");
+    await page.getByRole("button", { name: "筛选视图", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "按分组", exact: true }).click();
     firstReply.resolve();
     await expect(first.locator(dot)).toBeVisible();
-    await expect(parent.locator(dot)).toBeVisible();
+    await expect(parent.locator(".task-running-icon")).toBeVisible();
+    await expect(parent.getByLabel("归档任务", { exact: true })).toBeDisabled();
     expect(await app.evaluate(() => globalThis.notificationTest.shown.length)).toBe(0);
     if (process.platform === "darwin")
       expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
-
-    await page.getByRole("button", { name: "筛选视图", exact: true }).click();
-    await page.getByRole("menuitemradio", { name: "按分组", exact: true }).click();
-    await expect(parent.locator(dot)).toBeVisible();
-    await sendSide("第二条辅助问题");
-    await expect(side.locator(".answer")).toHaveText("回复 2");
     await page.getByLabel("进入完整视图", { exact: true }).click();
     await page.locator(".pane-conversation-tab").click();
     await expect(first.locator(dot)).toBeVisible();
@@ -95,6 +109,8 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     });
     secondReply.resolve();
     await expect(second.locator(dot)).toBeVisible();
+    await expect(parent.locator(".task-running-icon")).toHaveCount(0);
+    await expect(parent.getByLabel("归档任务", { exact: true })).toBeEnabled();
     if (process.platform === "darwin")
       expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
     await expect.poll(() => app?.evaluate(() => globalThis.notificationTest.shown.length)).toBe(1);

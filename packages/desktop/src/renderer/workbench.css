@@ -3451,7 +3451,7 @@
 .sidebar .task-row-actions .task-archive:disabled {
   opacity: 0.5;
 }
-.sidebar .task-row-actions .task-archive:hover {
+.sidebar .task-row-actions .task-archive:hover:not(:disabled) {
   background: var(--preview-hover);
 }
 .sidebar .timeline-row {

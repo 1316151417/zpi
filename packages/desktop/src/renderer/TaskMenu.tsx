@@ -4,6 +4,7 @@ import { MoreHorizontal } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import type { SessionRecord } from "../shared/bridge.ts";
 import { formatShortcut } from "../shared/shortcuts.ts";
+import { hasRestorableFocus } from "./shortcut-context.ts";
 import { useStore } from "./store.ts";
 import { TaskMenuItems } from "./TaskMenuItems.tsx";
 import { useOverlayShortcut } from "./use-overlay-shortcut.ts";
@@ -59,6 +60,11 @@ export function TaskMenu({
           data-shortcut-owner="task-menu"
           loop
           onCloseAutoFocus={(event) => {
+            // The exit animation can finish after the user has focused the composer.
+            if (hasRestorableFocus()) {
+              event.preventDefault();
+              return;
+            }
             if (opener.current instanceof HTMLElement && opener.current.isConnected) {
               event.preventDefault();
               opener.current.focus();

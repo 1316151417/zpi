@@ -1,13 +1,16 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { ElectronApplication, Page } from "@playwright/test";
 import sharp from "sharp";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { testStorageDirectory } from "../helpers/storage.ts";
 import { expect, test } from "../helpers/test.ts";
 import { expectNoCornerTooltipDuring } from "../helpers/tooltip.ts";
+import { seedHistory } from "../history-fixture.ts";
 
 const editor = (page: Page) => page.getByLabel("消息", { exact: true });
 const openMenu = async (page: Page) => {
@@ -157,7 +160,7 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
     await page.getByRole("menuitem", { name: "复制会话路径", exact: true }).click();
     await expect.poll(copiedSessionPath).toMatch(new RegExp(`${sessionId}\\.jsonl$`));
     const sessionPath = await copiedSessionPath();
-    expect(sessionPath).toContain(join(dir, "agent", "sessions"));
+    expect(sessionPath).toContain(join(testStorageDirectory(dir), "agent", "sessions"));
     expect(await readFile(sessionPath as string, "utf8")).toContain("运行任务");
     const sidebarRow = page.locator(`[data-testid="session-row"][data-session-id="${sessionId}"]`);
     await sidebarRow.hover();
@@ -176,6 +179,8 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
       )
       .toBe(await realpath(project));
     await editor(page).fill("/");
+    await expect(page.locator(".task-menu")).toHaveCount(0);
+    await expect(editor(page)).toBeFocused();
     await expect(page.getByRole("listbox", { name: "指令", exact: true })).toBeVisible();
     await editor(page).press("Escape");
     await expect(page.getByRole("listbox")).toHaveCount(0);
@@ -240,11 +245,11 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
 
 test("archived and damaged groups, counted delete confirmation and batch deletion continues after failure", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-archived-settings-"));
-  await mkdir(join(dir, "agent", "sessions", "_unassigned"), { recursive: true });
-  await writeFile(join(dir, "agent", "sessions", "_unassigned", "broken-task.jsonl"), "bad header\n");
   const server = await fakeServer((_, res) => done(res));
   let app: ElectronApplication | undefined;
   try {
+    const damagedTask = seedHistory(dir, dir, 0);
+    await writeFile(damagedTask.file, "bad header\n");
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
     await expect(editor(page)).toBeVisible();
@@ -258,7 +263,7 @@ test("archived and damaged groups, counted delete confirmation and batch deletio
     });
     await openArchives(page);
     const damaged = page.getByRole("region", { name: "无法读取的任务", exact: true });
-    await expect(damaged.locator(".archived-row")).toHaveCount(1);
+    await expect(damaged.locator(".archived-row")).toHaveAttribute("data-session-id", damagedTask.id);
     await expect(damaged.getByRole("button", { name: "恢复", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "全部删除", exact: true }).click();
     await expect(page.getByRole("dialog")).toContainText("永久删除 3 个任务");
@@ -273,22 +278,17 @@ test("archived and damaged groups, counted delete confirmation and batch deletio
     ).toBe(true);
     await page.screenshot({ path: "test-results/archived-delete-confirmation.png" });
     await page.getByRole("button", { name: "取消", exact: true }).click();
-    const failedId = await page.evaluate(async () => {
-      const records = await window.zpi.listArchivedSessions();
-      if (!records.ok) throw new Error(records.error.message);
-      return records.value.find((r) => r.title === "archived two")?.id;
-    });
-    if (!failedId) throw new Error("missing archived task");
-    const snapshot = join(dir, "agent", "tool-output", failedId);
-    await mkdir(snapshot, { recursive: true });
-    await writeFile(join(snapshot, "before.txt"), "snapshot");
-    await chmod(snapshot, 0o500);
+    // Fail the logical deletion. File cleanup runs after commit and can retry independently.
+    using db = new DatabaseSync(join(testStorageDirectory(dir), "state.sqlite"));
+    db.exec(`CREATE TRIGGER reject_test_delete BEFORE UPDATE OF deleted_at ON tasks
+      WHEN OLD.title = 'archived two' AND NEW.deleted_at IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'test deletion failure'); END`);
     await page.getByRole("button", { name: "全部删除", exact: true }).click();
     await page.getByRole("button", { name: "确认删除", exact: true }).click();
     await expect(page.locator(".archived-row")).toHaveCount(1);
     await expect(page.getByRole("alert")).toContainText("archived two");
     await expect(page.locator(".archived-row")).toContainText("archived two");
-    await chmod(snapshot, 0o700);
+    db.exec("DROP TRIGGER reject_test_delete");
     await page.reload();
     await openArchives(page);
     await page.getByLabel("删除任务 archived two", { exact: true }).click();

@@ -688,6 +688,9 @@ test("selection disables only the auxiliary action while its active chat awaits 
     await side.getByLabel("发送", { exact: true }).click();
     const card = side.getByRole("dialog", { name: "回答助手问题" });
     await expect(card).toBeVisible();
+    const row = page.getByTestId("session-row").filter({ hasText: "主问题" });
+    await expect(row.getByText("等待你回复", { exact: true })).toBeVisible();
+    await expect(row.locator(".task-running-icon")).toHaveCount(0);
     await selectText(main.locator(".answer p"));
     const menu = page.getByRole("toolbar", { name: "选文操作", exact: true });
     const auxiliary = menu.getByRole("button", { name: "在辅助对话中提问", exact: true });
@@ -707,6 +710,7 @@ test("selection disables only the auxiliary action while its active chat awaits 
     await card.getByRole("checkbox", { name: "读文件 查看代码" }).click();
     await card.getByRole("button", { name: "提交", exact: true }).click();
     await expect(side.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    await expect(row.getByText("等待你回复", { exact: true })).toHaveCount(0);
     await selectText(side.locator(".answer p"));
     await expect(menu.getByRole("button")).toHaveText(["添加到当前辅助对话"]);
     await selectText(main.locator(".answer p"));

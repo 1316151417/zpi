@@ -233,6 +233,8 @@ function reduceSessionRecord(
     record = { ...record, updatedAt: envelope.activityAt, activitySeq: envelope.seq };
   }
   switch (event.type) {
+    case "side_chat_activity_changed":
+      return { ...record, sideChatActivity: event.activity };
     case "environment_changed":
       return { ...record, cwd: event.cwd, newWorktree: event.newWorktree, worktree: event.worktree };
     case "question_changed":
@@ -459,6 +461,7 @@ export async function refresh(): Promise<void> {
                 activitySeq: current.activitySeq,
                 status: current.status,
                 running: current.running,
+                sideChatActivity: current.sideChatActivity,
               }
             : record,
         ];
