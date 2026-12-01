@@ -49,9 +49,10 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
     await select(page, id);
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
-    await settings.getByRole("button", { name: "界面设置", exact: true }).click();
-    await expect(settings.getByRole("combobox", { name: "交互行为", exact: true })).toHaveCount(0);
-    await settings.getByRole("button", { name: "行为", exact: true }).click();
+    const categories = settings.getByRole("navigation", { name: "设置分类" });
+    await expect(categories.getByRole("button", { name: "行为", exact: true })).toHaveCount(0);
+    await categories.getByRole("button", { name: "常规", exact: true }).click();
+    await expect(settings.getByRole("heading", { level: 2 })).toHaveText(["通知", "行为"]);
     const behavior = settings.getByRole("combobox", { name: "交互行为", exact: true });
     await expect(behavior).toHaveText("立即发送");
     await behavior.click();

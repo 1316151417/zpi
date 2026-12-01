@@ -1225,7 +1225,7 @@
 .settings-content .interface-settings {
   padding: 0;
 }
-.interface-settings h2:first-child {
+:is(.interface-settings, .general-settings) h2:first-child {
   margin-top: 0;
 }
 .settings-screen .settings-page {
@@ -1325,11 +1325,11 @@
   width: 32px;
   height: 18px;
 }
-.general-settings .settings-row {
+.notification-settings .settings-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 192px;
 }
-.general-settings .task-notification-switch {
+.notification-settings .task-notification-switch {
   justify-self: end;
 }
 .task-notification-switch > span {
@@ -2805,7 +2805,7 @@
   background: var(--color-primary);
 }
 
-.interface-settings h2:not(:first-child) {
+:is(.interface-settings, .general-settings) h2:not(:first-child) {
   margin-top: 32px;
   margin-bottom: 12px;
 }

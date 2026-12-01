@@ -25,7 +25,6 @@ import {
   Keyboard,
   Monitor,
   Moon,
-  MousePointerClick,
   Package,
   Pencil,
   Plus,
@@ -65,7 +64,6 @@ import { WebSearchSettings } from "./WebSearchSettings.tsx";
 const sections = [
   ["general", "常规", Settings2],
   ["interface", "界面设置", Monitor],
-  ["behavior", "行为", MousePointerClick],
   ["shortcuts", "快捷键", Keyboard],
   ["prompt", "系统提示词", Sparkles],
   ["tools", "工具", Wrench],
@@ -468,7 +466,8 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                   <ShortcutSettings />
                 ) : tab === "general" ? (
                   <div className="general-settings">
-                    <div className="settings-group">
+                    <h2>通知</h2>
+                    <div className="settings-group notification-settings">
                       {(
                         [
                           ["notificationEnabled", "任务通知", "任务完成、失败或需要确认时发送桌面通知。"],
@@ -498,10 +497,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                         </div>
                       ))}
                     </div>
-                    {error && <div role="alert">{error}</div>}
-                  </div>
-                ) : tab === "behavior" ? (
-                  <>
+                    <h2>行为</h2>
                     <div className="settings-group">
                       <div className="settings-row">
                         <span className="settings-label">
@@ -525,7 +521,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                       </div>
                     </div>
                     {error && <div role="alert">{error}</div>}
-                  </>
+                  </div>
                 ) : tab === "webSearch" ? (
                   <WebSearchSettings />
                 ) : tab === "memory" ? (
