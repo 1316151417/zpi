@@ -499,7 +499,7 @@ function GuideMessage({
           </div>
         </UserMessageBody>
       </div>
-      <small className="guide-status">{pending ? "等待引导当前任务…" : "已引导对话"}</small>
+      {pending && <small className="guide-status">等待引导当前任务…</small>}
     </div>
   );
 }

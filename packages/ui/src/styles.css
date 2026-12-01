@@ -3564,6 +3564,9 @@ button.inline-mention,
 .user-message-row .user-message {
   margin-bottom: 0;
 }
+.assistant-turn > :not(.guide-message) + .guide-message {
+  margin-top: 20px;
+}
 .guide-status {
   color: var(--color-text-subtlest);
   font-size: 12px;

@@ -73,15 +73,40 @@ test("guide preference delivers into the active turn after tools and modified En
     await page.getByRole("button", { name: "引导当前任务", exact: true }).click();
     await editor.fill("use Chinese");
     await editor.press("Enter");
-    await expect(page.getByText("等待引导当前任务…", { exact: true })).toHaveCount(2);
+    const pending = page.getByText("等待引导当前任务…", { exact: true });
+    await expect(pending).toHaveCount(2);
+    await expect(pending.first()).toBeVisible();
+    await expect(pending.last()).toBeVisible();
     await expect(page.getByTestId("queue-item")).toHaveCount(1);
     await expect(run).toHaveAttribute("data-status", "running");
     expect(server.requests).toHaveLength(1);
 
     release.resolve();
     await expect(run).toHaveAttribute("data-status", "completed");
-    await expect(run.locator(".guide-message")).toHaveCount(2);
     await expect(page.getByTestId("run").last()).toContainText("Finished the queued task.");
+    const progress = run.getByTestId("progress");
+    const visibleGuides = run.locator(".guide-message:visible .user-message-text");
+    const guideTexts = ["explain the file", "use Chinese"];
+    const readStep = run.getByText("Reading the file.", { exact: true });
+    const finalAnswer = run.getByText("Applied the guide.", { exact: true });
+    await expect(progress).toHaveAttribute("aria-expanded", "false");
+    await expect(readStep).toBeHidden();
+    await expect(visibleGuides).toHaveText(guideTexts);
+    await expect(finalAnswer).toBeVisible();
+    const guideGaps = await run.evaluate((element) => {
+      const rows = element.querySelectorAll(".progress-heading, .guide-message .user-message");
+      const boxes = Array.from(rows, (row) => row.getBoundingClientRect());
+      return boxes.slice(1).map((box, index) => box.top - boxes[index].bottom);
+    });
+    expect(guideGaps).toEqual([20, 20]);
+    await progress.click();
+    await expect(readStep).toBeVisible();
+    await expect(visibleGuides).toHaveText(guideTexts);
+    await expect(run.getByText("已引导对话", { exact: true })).toHaveCount(0);
+    await progress.click();
+    await expect(readStep).toBeHidden();
+    await expect(visibleGuides).toHaveText(guideTexts);
+    await expect(finalAnswer).toBeVisible();
     expect(server.requests).toHaveLength(3);
     const continuation = server.requests[1].messages as unknown as { role: string; content: string }[];
     const resultIndex = continuation.findIndex(
@@ -93,8 +118,10 @@ test("guide preference delivers into the active turn after tools and modified En
     expect(afterTool).toMatch(/explain the file.*use Chinese/s);
     expect(afterTool).not.toContain("work for next turn");
     await page.reload();
-    await expect(run.locator(".guide-message")).toHaveCount(2);
-    await expect(page.getByText("等待引导当前任务…", { exact: true })).toHaveCount(0);
+    await expect(progress).toHaveAttribute("aria-expanded", "false");
+    await expect(visibleGuides).toHaveText(guideTexts);
+    await expect(run.getByText("已引导对话", { exact: true })).toHaveCount(0);
+    await expect(pending).toHaveCount(0);
   } finally {
     release.resolve();
     await runCleanup([() => rm(dir, { recursive: true, force: true }), server.close, () => app?.close()]);
