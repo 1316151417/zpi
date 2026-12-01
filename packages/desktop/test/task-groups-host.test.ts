@@ -1,8 +1,8 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 it("keeps cross-project membership through pin/archive/restore and restart, then atomically ungroups without deleting tasks", async () => {
@@ -36,7 +36,7 @@ it("keeps cross-project membership through pin/archive/restore and restart, then
   ).toEqual([first.id, second.id, third.id].sort());
   expect(reopened.getTaskGroups().roots.map((node) => node.id)).toEqual([third.id, first.id, second.id]);
   for (const record of [first, second])
-    expect(await readFile(reopened.sessionPath(record.id), "utf8")).toContain(record.id);
+    expect(readHistory(reopened.sessionPath(record.id))).toContain(record.id);
 });
 it("puts newly created and forked public tasks at root top without moving existing nodes; child sessions never enter groups", async () => {
   const { host, settings, a } = await fixture((_, response) => {
@@ -70,8 +70,8 @@ it("puts newly created and forked public tasks at root top without moving existi
   expect(saved.members[group.id]).toEqual([]);
   expect(JSON.stringify(saved)).not.toContain(second.id);
 });
-it("rolls back task publication when group commit fails and preserves the recovery intent", async () => {
-  const { host, settings, a } = await fixture((_, response) => done(response));
+it("recovers a committed CLI session after interrupted shell publication", async () => {
+  const { host, settings, dir, a } = await fixture((_, response) => done(response));
   const failure = vi.spyOn(settings.state, "setTaskGroups").mockImplementation(() => {
     throw new Error("group commit failed");
   });
@@ -80,7 +80,15 @@ it("rolls back task publication when group commit fails and preserves the recove
   expect(host.listRecentSessions()).toEqual([]);
   expect(settings.state.listTasks()).toEqual([]);
   expect(host.getTaskGroups().roots).toEqual([]);
-  expect(settings.state.listIntents()).toHaveLength(1);
+  const [pending] = settings.state.listIntents();
+  expect(pending.creation?.task.id).toBe(pending.taskId);
+  await host.close();
+  const reopened = new SessionHost(dir, settings, join(dir, "agent"));
+  cleanup.push(() => reopened.close());
+  await reopened.init();
+  expect(reopened.listRecentSessions().map((task) => task.id)).toEqual([pending.taskId]);
+  expect(reopened.getTaskGroups().roots).toEqual([{ type: "task", id: pending.taskId }]);
+  expect(settings.state.listIntents()).toEqual([]);
 });
 it("creates a draft inside its chosen group in one operation, and rejects a stale group without leaving a session", async () => {
   const { host, a } = await fixture((_, response) => {

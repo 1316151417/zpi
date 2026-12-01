@@ -21,7 +21,7 @@ import { cpus, platform, release, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
-import { type SessionEntry, SessionManager } from "@zpi-dev/coding-agent";
+import { type SessionEntry, SessionManager, sessionLocator } from "@zpi-dev/coding-agent";
 import { HistoryIndex } from "../packages/desktop/src/main/history-index.ts";
 import { encodeTranscriptEntry } from "../packages/desktop/src/main/transcript-v2.ts";
 
@@ -124,7 +124,11 @@ async function worker(dir: string, mode: string) {
     return value;
   };
   const start = performance.now();
-  const index = new HistoryIndex(join(dir, "session.jsonl"), db);
+  const dbPath = join(dir, "cli", "db", "db.sqlite");
+  const index = new HistoryIndex(
+    mode === "rebuild" ? join(dir, "session.jsonl") : sessionLocator(dbPath, "benchmark"),
+    db,
+  );
   await index.load();
   const manager = await SessionManager.openAsync(index);
   const openMs = performance.now() - start;
@@ -163,7 +167,8 @@ async function worker(dir: string, mode: string) {
     afterOpen,
     after,
     processPeakRssBytes: process.resourceUsage().maxRSS * 1024,
-    sqliteBytes: statSync(join(dir, "state.sqlite")).size,
+    sqliteBytes: statSync(dbPath).size,
+    cacheBytes: statSync(join(dir, "state.sqlite")).size,
   };
   db.close();
   console.log(JSON.stringify(result));

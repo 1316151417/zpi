@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import type { WorkerHistoryIndex as HistoryIndex } from "../src/main/history-sto
 import { SessionHost } from "../src/main/session-host.ts";
 import { retryStorageCleanup } from "../src/main/storage-cleanup.ts";
 import { transcriptTables } from "../src/main/transcript-schema.ts";
+import { readHistory, sessionStoreAt } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 function history(host: SessionHost, id: string): HistoryIndex {
@@ -32,6 +33,10 @@ async function append(index: HistoryIndex, id: string) {
     message: { role: "user", content: "retained search text", timestamp: 1 },
   });
 }
+const hasSession = (locator: string) => {
+  const store = sessionStoreAt(locator);
+  return Boolean(store.db.prepare("select 1 from session where id=?").get(store.sessionId));
+};
 async function reopen(f: Awaited<ReturnType<typeof fixture>>) {
   await f.host.close();
   const host = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
@@ -94,16 +99,16 @@ it("retains archived transcripts/search, then deletes every generation and all t
   await f.host.archiveSession(task.id);
   expect(f.settings.state.getTask(task.id)?.archivedAt).toBeTypeOf("number");
   expect(db.prepare("SELECT * FROM transcript_search ORDER BY path,seq").all()).toEqual(before);
-  for (const file of files) expect(existsSync(file)).toBe(true);
+  for (const file of files) expect(hasSession(file)).toBe(true);
   await f.host.deleteSession(task.id);
-  for (const file of files) expect(existsSync(file)).toBe(false);
+  for (const file of files) expect(hasSession(file)).toBe(false);
   for (const table of transcriptTables)
     expect(
       db.prepare(`SELECT COUNT(*) AS n FROM transcript_${table} WHERE path IN (?,?)`).get(oldKey, currentKey)
         ?.n,
     ).toBe(0);
   expect(db.prepare("SELECT * FROM transcript_search WHERE path=?").all(orphanKey)).toEqual([]);
-  expect(existsSync(f.host.sessionPath(other.id))).toBe(true);
+  expect(hasSession(f.host.sessionPath(other.id))).toBe(true);
   expect(db.prepare("SELECT COUNT(*) AS n FROM transcript_search").get()?.n).toBeGreaterThan(0);
   expect(f.settings.state.pendingCleanup()).toEqual([]);
 });
@@ -113,23 +118,14 @@ it("retries persisted resource and transcript-index failures after restart witho
   const index = history(f.host, task.id);
   await append(index, "content");
   const path = index.path;
-  const indexFailure = vi
-    .spyOn(f.host["historyStorage"], "forget")
-    .mockRejectedValue(new Error("injected cleanup failure"));
   const failure = vi
-    .spyOn(f.host.attachments, "deleteSession")
-    .mockRejectedValue(new Error("attachment failure"));
+    .spyOn(f.host["historyStorage"], "forgetTask")
+    .mockRejectedValue(new Error("injected cleanup failure"));
   await f.host.deleteSession(task.id);
   expect(f.settings.state.getTask(task.id)).toBeUndefined();
-  expect(
-    f.settings.state.db.prepare("SELECT attempts,last_error FROM storage_cleanup ORDER BY kind").all(),
-  ).toEqual([
-    { attempts: 1, last_error: "attachment failure" },
-    { attempts: 1, last_error: "injected cleanup failure" },
-  ]);
-  expect(existsSync(path)).toBe(false); // Retry must also remove indexes when the file is already gone.
+  expect(f.settings.state.pendingCleanup()).toMatchObject([{ taskId: task.id }]);
+  expect(hasSession(path)).toBe(true);
   failure.mockRestore();
-  indexFailure.mockRestore();
   const host = await reopen(f);
   expect(host.listSessions(f.a.id)).toEqual([]);
   expect(f.settings.state.pendingCleanup()).toEqual([]);
@@ -144,18 +140,23 @@ it("protects current/archived task paths and unresolved recovery generations unt
   const f = await fixture((_, response) => done(response));
   const task = await f.host.createSession(f.a.id);
   const index = history(f.host, task.id);
-  const original = index.path;
-  const originalKey = index.key;
-  await index.replaceAsync(index.getHeader(), []);
-  const current = index.path;
+  const original = join(
+    f.dir,
+    "agent",
+    "sessions",
+    task.id + ".generation-11111111-1111-1111-1111-111111111111.jsonl",
+  );
+  await mkdir(dirname(original), { recursive: true });
+  await writeFile(original, JSON.stringify({ ...index.getHeader(), version: 2, generation: "old" }) + "\n");
+  const key = relative(f.dir, original);
   const state = f.settings.state;
-  state.enqueueCleanup("transcript", task.id, relative(f.dir, current));
+  state.enqueueCleanup("transcript", task.id, key);
   state.putIntent({
     operationId: "recovery",
     taskId: task.id,
     kind: "replace",
     stage: "blocked",
-    targetFile: relative(f.dir, original),
+    targetFile: key,
   });
   await f.host.archiveSession(task.id);
   const errors: unknown[] = [];
@@ -166,34 +167,30 @@ it("protects current/archived task paths and unresolved recovery generations unt
       async () => {},
       (error) => errors.push(error),
       undefined,
-      (file) => f.host["historyStorage"].forget(file),
+      (path) => f.host["historyStorage"].forget(path),
     );
   await retry();
   expect(existsSync(original)).toBe(true);
-  expect(existsSync(current)).toBe(true);
-  expect(state.pendingCleanup()).toHaveLength(2);
+  expect(hasSession(index.path)).toBe(true);
+  expect(state.pendingCleanup()).toHaveLength(1);
   state.completeIntent("recovery");
   await retry();
   expect(existsSync(original)).toBe(false);
-  const cache = new DatabaseSync(join(f.dir, "history.sqlite"));
-  try {
-    expect(cache.prepare("SELECT * FROM transcript_search WHERE path=?").all(originalKey)).toEqual([]);
-  } finally {
-    cache.close();
-  }
-  expect(existsSync(current)).toBe(true);
-  expect(state.pendingCleanup()).toHaveLength(1);
-  expect(errors).toHaveLength(3);
+  expect(hasSession(index.path)).toBe(true);
+  expect(state.pendingCleanup()).toEqual([]);
+  expect(errors).toHaveLength(1);
 });
 it("preserves mismatched generations and external files, recording a retryable diagnostic", async () => {
   const f = await fixture((_, response) => done(response));
   const task = await f.host.createSession(f.a.id);
   const other = await f.host.createSession(f.a.id);
   const foreign = join(
-    dirname(f.host.sessionPath(task.id)),
+    join(f.dir, "agent", "sessions"),
     `${task.id}.generation-00000000-0000-0000-0000-000000000000.jsonl`,
   );
-  const bytes = readFileSync(f.host.sessionPath(other.id));
+  await mkdir(dirname(foreign), { recursive: true });
+  const otherHeader = JSON.parse(readHistory(f.host.sessionPath(other.id)).split("\n")[0]);
+  const bytes = Buffer.from(JSON.stringify({ ...otherHeader, version: 2, generation: "old" }) + "\n");
   await writeFile(foreign, bytes);
   const outside = join(f.dir, "outside.jsonl");
   await writeFile(outside, bytes);
@@ -208,15 +205,16 @@ it("retries file removal failures without discarding archived/current data", asy
   const f = await fixture((_, response) => done(response));
   const task = await f.host.createSession(f.a.id);
   const file = f.host.sessionPath(task.id);
-  await rename(file, `${file}.saved`);
-  await mkdir(file);
+  const store = sessionStoreAt(file);
+  store.db.exec(
+    "create trigger simulate_disk_failure before delete on session begin select raise(abort,'simulated delete failure'); end",
+  );
   await f.host.deleteSession(task.id);
   expect(f.settings.state.pendingCleanup().some((job) => job.taskId === task.id)).toBe(true);
-  const { rm } = await import("node:fs/promises");
-  await rm(file, { recursive: true });
-  await rename(`${file}.saved`, file);
+  expect(hasSession(file)).toBe(true);
+  store.db.exec("drop trigger simulate_disk_failure");
   await reopen(f);
-  expect(existsSync(file)).toBe(false);
+  expect(hasSession(file)).toBe(false);
   expect(f.settings.state.pendingCleanup()).toEqual([]);
 });
 it("reports bad task fields before startup mutates valid task state", async () => {

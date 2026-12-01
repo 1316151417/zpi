@@ -1,12 +1,14 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { type SessionEntry, SessionManager } from "@zpi-dev/coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import { HistoryStorage } from "../src/main/history-storage.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -17,22 +19,17 @@ async function fixture() {
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const storage = new HistoryStorage(join(dir, "history.sqlite"));
   cleanup.push(() => storage.close());
-  const prepare = vi.fn(),
-    commit = vi.fn();
-  const index = await storage.open(
-    join(dir, "task.jsonl"),
-    { prepare, commit },
-    {
-      type: "session",
-      version: 2,
-      format: "zpi",
-      id: "task",
-      cwd: dir,
-      timestamp: new Date().toISOString(),
-    },
-  );
+  const onReplaced = vi.fn();
+  const index = await storage.open(join(dir, "task.jsonl"), onReplaced, {
+    type: "session",
+    version: 2,
+    format: "zpi",
+    id: "task",
+    cwd: dir,
+    timestamp: new Date().toISOString(),
+  });
   const manager = SessionManager.fromStore(index);
-  return { dir, storage, index, manager, prepare, commit };
+  return { dir, storage, index, manager, onReplaced };
 }
 function entry(id: string, parentId: string | null = null): SessionEntry {
   return {
@@ -71,7 +68,7 @@ it("keeps main metadata and timers responsive while durable history acknowledgem
   await pending;
   expect(index.snapshot().endSeq).toBe(1);
   expect(published).toHaveBeenCalledOnce();
-  expect(await readFile(index.path, "utf8")).toContain("durable");
+  expect(readHistory(index.path)).toContain("durable");
   expect(index.getTail(index.snapshot())?.entry).toMatchObject({ message: { content: "durable" } });
 });
 
@@ -87,6 +84,13 @@ it("serializes concurrent appends and publishes only a complete durable parent c
   const entries = [...reopened.readRange(1, 40, reopened.snapshot())].map(({ entry }) => entry);
   expect(entries.map((entry) => entry.id)).toEqual(ids);
   expect(entries.map((entry) => entry.parentId)).toEqual([null, ...ids.slice(0, -1)]);
+});
+
+it("drains an acknowledged write request posted immediately before shutdown", async () => {
+  const { storage, index } = await fixture();
+  const saved = storage.request({ type: "append", path: index.path, entry: entry("last write") });
+  await Promise.all([saved, storage.close()]);
+  expect(readHistory(index.path)).toContain("last write");
 });
 
 it("does not pin a stale read transaction when checking the latest run before replacement", async () => {
@@ -128,7 +132,7 @@ it("retains durable bytes after an index failure and recovers them once without 
   db.exec("DROP TRIGGER fail_append");
   const recovered = await storage.open(index.path);
   expect(recovered.snapshot().endSeq).toBe(1);
-  expect(await readFile(index.path, "utf8")).not.toContain("never saved");
+  expect(readHistory(index.path)).not.toContain("never saved");
   expect(recovered.getTail(recovered.snapshot())?.entry).toMatchObject({
     message: { content: "saved once" },
   });
@@ -153,10 +157,11 @@ it("retries cache cleanup atomically, including index-only generation remnants",
 });
 
 it("publishes a bulk generation only after completion and closes an abandoned source", async () => {
-  const { index, manager, prepare, commit } = await fixture();
+  const { index, manager, storage, onReplaced } = await fixture();
   await manager.appendMessageAsync({ role: "user", content: "old", timestamp: 1 });
   const oldPath = index.path,
-    before = await readFile(oldPath);
+    before = readHistory(oldPath);
+  const requests = vi.spyOn(storage, "request");
   let finalized = false;
   function* broken() {
     try {
@@ -169,32 +174,79 @@ it("publishes a bulk generation only after completion and closes an abandoned so
   await expect(manager.replaceEntriesAsync(broken())).rejects.toThrow("source failed");
   expect(finalized).toBe(true);
   expect(index.path).toBe(oldPath);
-  expect(await readFile(oldPath)).toEqual(before);
-  expect(commit).not.toHaveBeenCalled();
+  expect(readHistory(oldPath)).toEqual(before);
+  expect(requests).not.toHaveBeenCalled();
+  expect(onReplaced).not.toHaveBeenCalled();
   await manager.replaceEntriesAsync([entry("first"), entry("second", "first")]);
-  expect(prepare).toHaveBeenCalledTimes(2);
-  expect(commit).toHaveBeenCalledOnce();
-  expect(index.path).not.toBe(oldPath);
+  expect(requests).toHaveBeenCalledTimes(1);
+  const [command] = requests.mock.calls[0];
+  expect(command.type).toBe("replace");
+  if (command.type === "replace") expect(existsSync(dirname(command.spool))).toBe(false);
+  expect(onReplaced).toHaveBeenCalledExactlyOnceWith(oldPath, index.getHeader());
+  expect(index.path).toBe(oldPath);
   expect(index.snapshot().endSeq).toBe(2);
   expect(manager.buildSessionContext().messages).toMatchObject([{ content: "first" }, { content: "second" }]);
-  expect(await readFile(oldPath)).toEqual(before);
+  expect(readHistory(oldPath)).not.toEqual(before);
 });
 
-it("rejects pending work when the worker exits and makes shutdown idempotent", async () => {
-  const { dir, storage, index } = await fixture();
-  const lock = new DatabaseSync(join(dir, "history.sqlite"));
+it("removes the replacement spool after worker exit, preserves the old history, and closes idempotently", async () => {
+  const { storage, index, manager } = await fixture();
+  await manager.appendMessageAsync({ role: "user", content: "old history", timestamp: 1 });
+  const before = readHistory(index.path);
+  const lock = new DatabaseSync(storage.sessionDatabase);
   cleanup.push(() => lock.close());
   lock.exec("BEGIN IMMEDIATE");
   const worker = (storage as unknown as { worker: Worker }).worker;
-  const pending = storage.request({ type: "append", path: index.path, entry: entry("pending") });
-  const result = pending.catch((error: unknown) => error);
-  await delay(20);
+  const requests = vi.spyOn(storage, "request");
+  const result = manager.replaceEntriesAsync([entry("pending")]).catch((error: unknown) => error);
+  await vi.waitFor(() => expect(requests).toHaveBeenCalledOnce());
+  const [command] = requests.mock.calls[0];
+  expect(command.type).toBe("replace");
+  if (command.type !== "replace") throw new Error("Missing replacement spool");
+  expect(existsSync(command.spool)).toBe(true);
   const termination = worker.terminate();
-  await delay(10);
   lock.exec("ROLLBACK");
   await termination;
   expect(await result).toBeInstanceOf(Error);
-  await expect(storage.open(index.path)).rejects.toThrow("unavailable");
-  await storage.close();
+  expect(existsSync(dirname(command.spool))).toBe(false);
+  expect(readHistory(index.path)).toEqual(before);
+  await expect(storage.open(index.path)).rejects.toThrow("History worker exited");
+  await expect(storage.close()).rejects.toThrow("History worker exited");
   await storage.close();
 });
+
+it.each([
+  ["fork", "forkAssistant"],
+  ["selection_side_chat", "createSelectionSideSession"],
+])(
+  "replays a durable %s acknowledgement after restart without copying the history again",
+  async (taskType, resultType) => {
+    const { dir, storage, index } = await fixture();
+    const childId = "child";
+    const header = { ...index.getHeader(), id: childId };
+    const spool = join(dir, "fork.spool");
+    await writeFile(spool, `${JSON.stringify(entry("turn"))}\n`);
+    const fork = { spool, parentId: "task", commandId: "retry" };
+    const child = await storage.open("", undefined, header, fork.parentId, taskType, fork);
+    expect(child.snapshot().endSeq).toBe(1);
+    const messageId = child.getTail(child.snapshot())?.entry.id;
+    await storage.close();
+    await rm(spool);
+
+    const restarted = new HistoryStorage(join(dir, "history.sqlite"));
+    cleanup.push(() => restarted.close());
+    const replayed = await restarted.open("", undefined, header, fork.parentId, taskType, fork);
+    expect(replayed.snapshot().endSeq).toBe(1);
+    expect(replayed.getTail(replayed.snapshot())?.entry.id).toBe(messageId);
+    const db = new DatabaseSync(restarted.sessionDatabase, { readOnly: true });
+    try {
+      const facts = db
+        .prepare("select data from session_entry where session_id=? and type='v4/command_fact'")
+        .all(fork.parentId);
+      expect(facts).toHaveLength(1);
+      expect(JSON.parse(String(facts[0]?.data)).ack.result).toEqual({ type: resultType, sessionId: childId });
+    } finally {
+      db.close();
+    }
+  },
+);

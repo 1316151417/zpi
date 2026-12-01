@@ -255,7 +255,14 @@ function resolveSpawnContext(
   ctx: Partial<ToolContext> | undefined,
 ): BashSpawnContext {
   const env = { ...getShellEnv() };
-  for (const name of ["SESSION_ID", "SESSION_FILE", "PROVIDER", "MODEL", "REASONING_LEVEL"]) {
+  for (const name of [
+    "SESSION_ID",
+    "SESSION_FILE",
+    "SESSION_LOCATOR",
+    "PROVIDER",
+    "MODEL",
+    "REASONING_LEVEL",
+  ]) {
     delete env[`PI_${name}`];
     delete env[`ZPI_${name}`];
   }
@@ -263,7 +270,10 @@ function resolveSpawnContext(
     const model = ctx.model;
     if (ctx.sessionManager) env.ZPI_SESSION_ID = ctx.sessionManager.getSessionId();
     const sessionFile = ctx.sessionManager?.getSessionFile();
-    if (sessionFile) env.ZPI_SESSION_FILE = sessionFile;
+    if (sessionFile) {
+      env.ZPI_SESSION_FILE = ctx.sessionManager?.getDatabasePath() ?? sessionFile;
+      env.ZPI_SESSION_LOCATOR = sessionFile;
+    }
     if (model) {
       env.ZPI_PROVIDER = model.provider;
       env.ZPI_MODEL = model.id;

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonObject } from "@zpi-dev/ai";
@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "vitest";
 import { chunk } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -201,7 +202,7 @@ test("other chat providers use independent DeepSeek web credentials, stream deta
   );
   expect(JSON.stringify(f.requests)).not.toContain("fake-web-only-key");
   expect(JSON.stringify(view)).not.toContain("fake-web-only-key");
-  expect(await readFile(f.host.sessionPath(f.session.id), "utf8")).not.toContain("fake-web-only-key");
+  expect(readHistory(f.host.sessionPath(f.session.id))).not.toContain("fake-web-only-key");
   await f.host.close();
   const restored = await f.open();
   expect(restored.recordedWebSourceIcon(f.session.id, runId, source.url)).toBe(source.site_icon);

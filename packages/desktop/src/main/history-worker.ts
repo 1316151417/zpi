@@ -1,101 +1,169 @@
-import { closeSync, openSync, rmSync, writeSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
-import type { SessionEntry, SessionHeader } from "@zpi-dev/coding-agent";
-import { maxSessionEntryBytes, SessionManager } from "@zpi-dev/coding-agent";
+import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
+import type { PromptSystemMessage, SessionEntry, SessionHeader } from "@zpi-dev/coding-agent";
+import {
+  openSessionDatabase,
+  readForkCommand,
+  recordForkCommand,
+  SessionManager,
+  SqliteTranscriptStore,
+  withTransaction,
+} from "@zpi-dev/coding-agent";
 import { remapSessionEntries } from "../../../coding-agent/src/core/session-manager.ts";
 import { HistoryIndex } from "./history-index.ts";
 import { readTranscriptEntries } from "./transcript-copy.ts";
 import {
   deleteTranscriptIndex,
   ensureTranscriptSchema,
+  pruneImportedTranscriptIndexes,
   transcriptPathKey,
   transcriptTables,
 } from "./transcript-schema.ts";
 
+export interface ForkHistory {
+  spool: string;
+  parentId: string;
+  commandId: string;
+  targetEntry?: string;
+  userNote?: string;
+}
 export type HistoryCommand =
   | { type: "init" | "close" }
-  | { type: "load" | "flush" | "forget"; path: string }
+  | {
+      type: "load" | "flush" | "forget";
+      path: string;
+      parentId?: string;
+      taskType?: string;
+      expectedId?: string;
+    }
   | { type: "forget-task"; taskId: string }
-  | { type: "create"; path: string; header: SessionHeader }
+  | {
+      type: "create";
+      path: string;
+      header: SessionHeader;
+      parentId?: string;
+      taskType?: string;
+      fork?: ForkHistory;
+    }
+  | { type: "prompt-snapshot"; path: string; provider: string; model: string; system: PromptSystemMessage[] }
+  | { type: "compact-start"; path: string; id: string; trigger: "manual" | "auto" }
+  | { type: "compact-fail"; path: string; id: string; reason: string }
+  | { type: "assistant-start"; path: string; message: AssistantMessage }
+  | { type: "tool-start"; path: string; call: ToolCall; index?: number }
+  | { type: "tool-settle"; path: string; result: ToolResultMessage }
   | { type: "append"; path: string; entry: SessionEntry }
-  | { type: "stage-start"; token: string; path: string; header: SessionHeader; remapIds?: boolean }
-  | { type: "stage-entry"; token: string; entry: SessionEntry }
-  | { type: "stage-finish" | "stage-cancel"; token: string };
+  | { type: "replace"; path: string; header: SessionHeader; spool: string; remapIds?: boolean };
 
-const db = new DatabaseSync((workerData as { database: string }).database);
+const db = new DatabaseSync(workerData.database);
+const sessions = openSessionDatabase(workerData.sessionDatabase);
 db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000");
 ensureTranscriptSchema(db);
+pruneImportedTranscriptIndexes(db, sessions);
 const indexes = new Map<string, HistoryIndex>();
-const stages = new Map<
-  string,
-  { path: string; spool: string; fd: number; header: SessionHeader; remapIds?: boolean }
->();
-const write = (fd: number, bytes: Buffer) => {
-  let offset = 0;
-  while (offset < bytes.length) {
-    const count = writeSync(fd, bytes, offset);
-    if (!count) throw new Error("storage: Transcript spool write made no progress");
-    offset += count;
-  }
-};
 async function indexAt(path: string) {
   let index = indexes.get(path);
   if (!index) {
-    index = new HistoryIndex(path, db);
+    index = new HistoryIndex(path, db, undefined, false, sessions);
     await index.load();
     indexes.set(path, index);
   }
   return index;
 }
-function cancelStage(token: string) {
-  const stage = stages.get(token);
-  if (!stage) return;
-  stages.delete(token);
-  try {
-    closeSync(stage.fd);
-  } finally {
-    rmSync(stage.spool, { force: true });
-  }
-}
 function deleteIndexes(paths: Iterable<string>): void {
-  db.exec("BEGIN IMMEDIATE");
-  try {
+  withTransaction(db, () => {
     for (const path of paths) deleteTranscriptIndex(db, path);
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }
 async function execute(command: HistoryCommand): Promise<unknown> {
   switch (command.type) {
     case "init":
       return;
     case "create": {
-      const index = HistoryIndex.create(command.path, db, command.header);
-      indexes.set(command.path, index);
+      let index: HistoryIndex;
+      if (command.fork) {
+        const { fork } = command;
+        withTransaction(sessions, () => {
+          const previous = readForkCommand(sessions, fork.parentId, fork.commandId);
+          if (previous && previous !== command.header.id)
+            throw new Error("Fork retry has a different child identity");
+          if (!previous) {
+            const child = SqliteTranscriptStore.create(
+              sessions,
+              command.header,
+              workerData.sessionDatabase,
+              command.parentId,
+              command.taskType,
+            );
+            let parentId: string | null = null;
+            for (const entry of remapSessionEntries(readTranscriptEntries(fork.spool))) {
+              child.append(entry);
+              parentId = entry.id;
+            }
+            if (fork.userNote) {
+              const now = Date.now();
+              child.append({
+                type: "message",
+                id: randomUUID(),
+                parentId,
+                timestamp: new Date(now).toISOString(),
+                message: { role: "user", timestamp: now, content: fork.userNote },
+              });
+            }
+            recordForkCommand(
+              sessions,
+              fork.parentId,
+              command.header.id,
+              fork.targetEntry,
+              fork.commandId,
+              command.taskType === "selection_side_chat" ? "createSelectionSideSession" : "forkAssistant",
+            );
+          }
+        });
+        index = new HistoryIndex(command.path, db, undefined, false, sessions);
+        await index.load();
+      } else
+        index = HistoryIndex.create(
+          command.path,
+          db,
+          command.header,
+          undefined,
+          sessions,
+          command.parentId,
+          command.taskType,
+        );
+      indexes.set(index.path, index);
       return index.publishedMetadata();
     }
     case "load": {
-      const index = new HistoryIndex(command.path, db);
-      await index.load();
+      const index = new HistoryIndex(command.path, db, undefined, false, sessions);
+      await index.load(command.parentId, command.taskType, command.expectedId);
       // Recovery also persists its interrupted tool facts on this thread, before readers open.
       SessionManager.fromStore(index);
-      indexes.set(command.path, index);
+      indexes.set(index.path, index);
       return index.publishedMetadata();
     }
+    case "prompt-snapshot":
+      return (await indexAt(command.path)).promptSnapshot(command.provider, command.model, command.system);
+    case "compact-start":
+      return (await indexAt(command.path)).beginCompaction(command.id, command.trigger);
+    case "compact-fail":
+      return (await indexAt(command.path)).failCompaction(command.id, command.reason);
+    case "assistant-start":
+      return (await indexAt(command.path)).beginAssistantStep(command.message);
+    case "tool-start":
+      return (await indexAt(command.path)).startAssistantTool(command.call, command.index);
+    case "tool-settle":
+      return (await indexAt(command.path)).settleAssistantTool(command.result);
     case "append": {
       const index = await indexAt(command.path);
       index.append(command.entry);
       return index.publishedMetadata();
     }
-    case "flush": {
-      const index = await indexAt(command.path);
-      index.flush();
-      return index.publishedMetadata();
-    }
+    case "flush":
+      return (await indexAt(command.path)).publishedMetadata();
     case "forget":
       deleteIndexes([transcriptPathKey(db, command.path)]);
       indexes.delete(command.path);
@@ -110,69 +178,36 @@ async function execute(command: HistoryCommand): Promise<unknown> {
         if (index.getHeader().id !== command.taskId) continue;
         paths.add(index.key);
       }
-      for (const parent of new Set([...paths].map(dirname))) {
-        const prefix = join(parent, `${command.taskId}.`);
-        for (const table of transcriptTables)
-          for (const row of db
-            .prepare(`SELECT DISTINCT path FROM transcript_${table} WHERE path>=? AND path<?`)
-            .all(prefix, `${prefix}\uffff`)) {
-            const path = String(row.path),
-              name = basename(path);
-            if (
-              name === `${command.taskId}.jsonl` ||
-              (name.startsWith(`${command.taskId}.generation-`) &&
-                /^[0-9a-f-]{36}\.jsonl$/.test(name.slice(`${command.taskId}.generation-`.length)))
-            )
-              paths.add(path);
-          }
+      // Legacy JSONL offset caches can outlive their metadata row after an interrupted cleanup.
+      for (const table of transcriptTables) {
+        for (const row of db
+          .prepare(`SELECT DISTINCT path FROM transcript_${table} WHERE path LIKE ? OR path LIKE ?`)
+          .iterate(`%${command.taskId}.jsonl`, `%${command.taskId}.generation-%.jsonl`)) {
+          const oldPath = String(row.path),
+            name = basename(oldPath);
+          if (
+            name === command.taskId + ".jsonl" ||
+            (name.startsWith(command.taskId + ".generation-") &&
+              /^[0-9a-f-]{36}\.jsonl$/.test(name.slice(command.taskId.length + 12)))
+          )
+            paths.add(oldPath);
+        }
       }
+      sessions.prepare("DELETE FROM session WHERE id=?").run(command.taskId);
       deleteIndexes(paths);
       for (const [path, index] of indexes) if (index.getHeader().id === command.taskId) indexes.delete(path);
       return;
     }
-    case "stage-start": {
-      const spool = `${command.path}.${command.token}.entries.tmp`;
-      stages.set(command.token, { ...command, spool, fd: openSync(spool, "wx", 0o600) });
-      return;
+    case "replace": {
+      const index = await indexAt(command.path);
+      const entries = readTranscriptEntries(command.spool);
+      index.replace(command.header, command.remapIds ? remapSessionEntries(entries) : entries);
+      return index.publishedMetadata();
     }
-    case "stage-entry": {
-      const stage = stages.get(command.token);
-      if (!stage) throw new Error("storage: Missing transcript stage");
-      const bytes = Buffer.from(`${JSON.stringify(command.entry)}\n`);
-      if (bytes.length - 1 > maxSessionEntryBytes) throw new Error("storage: Entry exceeds 8 MiB");
-      write(stage.fd, bytes);
-      return;
-    }
-    case "stage-finish": {
-      const stage = stages.get(command.token);
-      if (!stage) throw new Error("storage: Missing transcript stage");
-      stages.delete(command.token);
-      closeSync(stage.fd);
-      try {
-        const entries = readTranscriptEntries(stage.spool);
-        const index = HistoryIndex.stageGeneration(
-          stage.path,
-          db,
-          stage.header,
-          stage.remapIds ? remapSessionEntries(entries) : entries,
-        );
-        indexes.set(stage.path, index);
-        return index.publishedMetadata();
-      } catch (error) {
-        deleteTranscriptIndex(db, transcriptPathKey(db, stage.path));
-        rmSync(stage.path, { force: true });
-        throw error;
-      } finally {
-        rmSync(stage.spool, { force: true });
-      }
-    }
-    case "stage-cancel":
-      cancelStage(command.token);
-      return;
     case "close":
-      for (const token of stages.keys()) cancelStage(token);
+      sessions.close();
       db.close();
-      return;
+      return [...indexes.values()].flatMap((index) => index.writeError ?? []);
   }
 }
 // A single writer serializes operations without ever blocking Electron on a SQLite writer lock.

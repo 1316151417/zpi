@@ -19,6 +19,7 @@ import {
   tagSession,
 } from "../src/index.ts";
 import { runtimeFor } from "../src/runtime.ts";
+import { projectKey } from "../src/session-store.ts";
 import type { Options, SDKMessage, SDKResultMessage } from "../src/types.ts";
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -920,6 +921,7 @@ test.each([false, true])(
     });
     cleanup.push(() => server.close());
     const sessionStore = mirrored ? new InMemorySessionStore() : undefined;
+    const endHook = vi.fn(async () => ({}));
     const base = structuredOptions(f.options, server.url);
     const local = base.zpi?.providers?.local,
       model = local?.models?.[0];
@@ -932,9 +934,12 @@ test.each([false, true])(
       },
       tools: ["Agent"],
       agents: { worker: { description: "Worker", prompt: "CHILD_ONLY", tools: [], model: "child-model" } },
+      forwardSubagentText: true,
+      hooks: { SessionEnd: [{ hooks: [endHook] }] },
       sessionStore,
     };
-    const final = result(await collect(options));
+    const output = await collect(options);
+    const final = result(output);
     expect(final.subtype).toBe("success");
     expect(final.total_cost_usd).toBeCloseTo(0.0033);
     expect(final.usage.input_tokens).toBe(2000);
@@ -946,6 +951,26 @@ test.each([false, true])(
     };
     const sourceAgents = await listSubagents(final.session_id, helper);
     expect(sourceAgents).toHaveLength(1);
+    expect(endHook).toHaveBeenCalledWith(
+      expect.objectContaining({ session_id: sourceAgents[0] }),
+      undefined,
+      expect.anything(),
+    );
+    expect(output).toContainEqual(
+      expect.objectContaining({
+        type: "assistant",
+        parent_tool_use_id: "delegate",
+        session_id: sourceAgents[0],
+      }),
+    );
+    if (sessionStore) {
+      const child = await sessionStore.load({
+        projectKey: projectKey(f.dir),
+        sessionId: final.session_id,
+        subpath: `subagents/agent-${sourceAgents[0]}`,
+      });
+      expect(child?.[0]).toMatchObject({ id: sourceAgents[0], uuid: sourceAgents[0] });
+    }
     const history = await getSubagentMessages(final.session_id, sourceAgents[0], helper);
     expect(history).toHaveLength(2);
     expect(

@@ -1,8 +1,7 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
-import { piTemplate, SessionManager } from "@zpi-dev/coding-agent";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { clipboardText } from "../helpers/composer.ts";
@@ -21,26 +20,11 @@ test("hash references search across workspaces, preserve surrounding text, undo 
     b = join(dir, "b");
   await mkdir(a);
   await mkdir(b);
-  await writeFile(
-    join(dir, "projects.json"),
-    JSON.stringify([
-      { id: "project-a", name: "a", path: a, updatedAt: Date.now() },
-      { id: "project-b", name: "b", path: b, updatedAt: Date.now() },
-    ]),
-  );
   const seeds = [
     seedHistory(dir, a, 1, { projectId: "project-a" }),
     seedHistory(dir, a, 1, { projectId: "project-a" }),
     seedHistory(dir, b, 1, { projectId: "project-b" }),
   ];
-  for (const seed of seeds)
-    SessionManager.open(seed.file).appendCustomEntry("zpi.configuration", {
-      template: { ...piTemplate },
-      disabledSkillPaths: [],
-      askUserQuestion: true,
-      toolBatching: true,
-      fileLinks: true,
-    });
   const [current, local, other] = seeds.map((seed) => seed.id);
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "reply" }));

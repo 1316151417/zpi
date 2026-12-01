@@ -10,6 +10,58 @@ const number = (value: unknown) => typeof value === "number" && Number.isFinite(
 const integer = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 const nullableId = (value: unknown) => value === null || nonempty(value);
 
+function taskLineage(task: TaskState) {
+  const parentId = task.parentSessionId ?? task.fork?.sessionId;
+  if (task.parentSessionId) {
+    const config = task.frozenConfiguration;
+    return {
+      parentId,
+      taskType: object(config) && config.subagentProfile ? "subagent_child" : "selection_side_chat",
+    };
+  }
+  return { parentId, taskType: task.fork ? "fork" : undefined };
+}
+
+/** Legacy forks inherit parent facts when created. Native sessions already own those facts. */
+export async function loadTaskHistories(
+  tasks: TaskState[],
+  load: (task: TaskState, lineage: ReturnType<typeof taskLineage>) => Promise<void>,
+  failed: (task: TaskState, error: unknown) => void,
+) {
+  const remaining = new Map(tasks.map((task) => [task.id, task]));
+  const failures = new Set<string>();
+  for (const first of tasks) {
+    if (!remaining.has(first.id)) continue;
+    const chain = new Map<string, TaskState>();
+    let next: TaskState | undefined = first;
+    let cycle: string | undefined;
+    while (next) {
+      chain.set(next.id, next);
+      remaining.delete(next.id);
+      const parent: string | undefined = next.sessionFile?.startsWith("sqlite:")
+        ? undefined
+        : taskLineage(next).parentId;
+      if (parent && chain.has(parent)) {
+        cycle = parent;
+        break;
+      }
+      next = parent ? remaining.get(parent) : undefined;
+    }
+    for (const task of [...chain.values()].reverse()) {
+      try {
+        if (cycle) throw new Error(`Cycle in parent chain: ${cycle}`);
+        const lineage = taskLineage(task);
+        if (!task.sessionFile?.startsWith("sqlite:") && lineage.parentId && failures.has(lineage.parentId))
+          throw new Error(`Could not import parent session: ${lineage.parentId}`);
+        await load(task, lineage);
+      } catch (error) {
+        failures.add(task.id);
+        failed(task, error);
+      }
+    }
+  }
+}
+
 /** Validate before use. Diagnostics name fields, never include task text or other payload values. */
 export function validateTask(value: unknown, id: string): asserts value is TaskState {
   const fail = (field: string): never => {

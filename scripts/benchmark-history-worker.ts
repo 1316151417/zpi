@@ -142,9 +142,9 @@ try {
     const manager = SessionManager.fromStore(baseline);
     manager.replaceEntries(manager.iterateEntries());
   });
-  const index = await measure("worker-cold-rebuild", () => storage.open(path));
+  const index = await measure("worker-cold-projection", () => storage.open(path));
   await measure("worker-warm-open-and-first-page", async () => {
-    const warm = await storage.open(path);
+    const warm = await storage.open(index.path);
     const page = warm.page();
     const view = restoreView("benchmark", "", page.entries);
     if (view.runs.length !== 1 || page.calls !== 10 || warm.readBytes > 2 * MiB)

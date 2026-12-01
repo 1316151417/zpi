@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant } from "@zpi-dev/ai";
 import { defaultPluginSettings, enabledBuiltinPlugins } from "@zpi-dev/builtin-plugins";
-import { piTemplate, type SessionEntry } from "@zpi-dev/coding-agent";
+import { piTemplate, type SessionEntry, sessionLocator } from "@zpi-dev/coding-agent";
 import { fakeModel } from "../../../../tests/fake-server.ts";
 import { HistoryIndex } from "../../src/main/history-index.ts";
 import type { StateStore } from "../../src/main/state-store.ts";
@@ -22,11 +21,10 @@ export function seedHistory(
     createdAt?: number;
     updatedAt?: number;
   } = {},
+  productRoot = dir,
 ) {
   const id = options.id ?? randomUUID();
-  const root = join(dir, "agent", "sessions", options.projectId ?? "_unassigned");
-  mkdirSync(root, { recursive: true });
-  const file = join(root, `${id}.jsonl`);
+  const file = sessionLocator(join(productRoot, "cli", "db", "db.sqlite"), id);
   const database = new DatabaseSync(join(dir, "history.sqlite"));
   try {
     const index = HistoryIndex.create(file, database, {
@@ -46,7 +44,7 @@ export function seedHistory(
       updatedAt: options.updatedAt ?? Date.now(),
       status: options.interrupted ? "running" : "completed",
       cwd,
-      sessionFile: relative(dir, file),
+      sessionFile: file,
       currentSelection: { provider: "custom", modelId: "fake", reasoning: "none" },
       frozenConfiguration: {
         template: { ...piTemplate },
@@ -161,6 +159,7 @@ export function seedHistory(
           );
       }
     }
+    index.close();
     return { id, file };
   } finally {
     database.close();

@@ -1,10 +1,8 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { SessionManager } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
-import { isolatedHistory } from "./helpers/history-reader.ts";
+import { isolatedHistory, readHistory } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 for (const boundaryType of ["message", "run", "streaming-tools"] as const) {
@@ -17,7 +15,7 @@ for (const boundaryType of ["message", "run", "streaming-tools"] as const) {
     await f.host.startRun({ sessionId: parent.id, text: "retained question" });
     await f.host.activeRuns.get(parent.id)?.done;
     await f.host.close();
-    const path = join(f.dir, "agent", "sessions", f.a.id, `${parent.id}.jsonl`);
+    const path = f.host.sessionPath(parent.id);
     const index = isolatedHistory(path);
     await index.load();
     const manager = SessionManager.fromStore(index);
@@ -55,7 +53,7 @@ for (const boundaryType of ["message", "run", "streaming-tools"] as const) {
     const persisted = f.settings.state.getTask(parent.id);
     if (!persisted) throw new Error("Missing task fixture");
     f.settings.state.upsertTask({ ...persisted, sessionFile: index.key });
-    const original = await readFile(index.path, "utf8");
+    const original = readHistory(index.path);
     const host = new SessionHost(f.dir, f.settings, f.dir, undefined, undefined);
     await host.init();
     cleanup.push(() => host.close());
@@ -74,7 +72,7 @@ for (const boundaryType of ["message", "run", "streaming-tools"] as const) {
     expect(host.getSessionSnapshot(child.id).view.runs.map((run) => run.userMessage)).toEqual([
       "explain decisions",
     ]);
-    expect(await readFile(index.path, "utf8")).toBe(original);
+    expect(readHistory(index.path)).toBe(original);
   });
 }
 
@@ -87,8 +85,8 @@ it("opens independent hidden chats with inherited context and an empty timeline,
   await f.host.startRun({ sessionId: parent.id, text: "parent question" });
   await f.host.activeRuns.get(parent.id)?.done;
   await f.host.setSessionSelection(parent.id, { provider: "custom", modelId: "fake", reasoning: "high" });
-  const path = join(f.dir, "agent", "sessions", f.a.id, `${parent.id}.jsonl`);
-  const original = await readFile(path, "utf8");
+  const path = f.host.sessionPath(parent.id);
+  const original = readHistory(path);
   const child = await f.host.createSideChat(parent.id);
   const sibling = await f.host.createSideChat(parent.id);
   expect(child.id).not.toBe(sibling.id);
@@ -105,7 +103,7 @@ it("opens independent hidden chats with inherited context and an empty timeline,
   expect(messages).toContain("parent answer");
   expect(messages).toContain("Do not continue the parent's active work");
   expect(f.host.getSessionSnapshot(child.id).view.runs.map((r) => r.userMessage)).toEqual(["explain"]);
-  expect(await readFile(path, "utf8")).toBe(original);
+  expect(readHistory(path)).toBe(original);
   await expect(
     f.host.forkSession(child.id, f.host.getSessionSnapshot(child.id).view.runs[0].runId),
   ).rejects.toThrow("不支持分叉");

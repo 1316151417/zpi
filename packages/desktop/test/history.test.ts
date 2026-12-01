@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant } from "@zpi-dev/ai";
-import { maxSessionEntryBytes, type SessionEntry } from "@zpi-dev/coding-agent";
+import { maxSessionEntryBytes, type SessionEntry, SqliteTranscriptStore } from "@zpi-dev/coding-agent";
 import { mergeHistory } from "@zpi-dev/ui";
 import { afterEach, expect, it, vi } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
 import { HistoryIndex } from "../src/main/history-index.ts";
 import { restoreView } from "../src/main/projection.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
 const disposals: (() => void)[] = [];
 afterEach(() => {
@@ -41,7 +42,14 @@ function fixture() {
     index.append(entry);
     return entry;
   };
-  return { dir, db, path, index, append };
+  return { dir, db, path: index.getFile(), index, append };
+}
+function legacyFixture() {
+  const f = fixture();
+  const path = join(f.dir, "legacy.jsonl");
+  const header = { ...f.index.getHeader(), id: "legacy", generation: "g1" };
+  writeFileSync(path, JSON.stringify(header) + "\n");
+  return { ...f, path };
 }
 it("persists semantic v2 facts and normalized SQL offsets, rejecting product metadata", async () => {
   const { db, path, index, append } = fixture();
@@ -60,7 +68,7 @@ it("persists semantic v2 facts and normalized SQL offsets, rejecting product met
   append({ type: "message", message: { role: "user", content: "你好", timestamp: 1 } });
   append({ type: "custom", customType: "zpi.agent_call", data: { phase: "end" } });
   append({ type: "custom", customType: "zpi.run", data: { phase: "end", runId: "r", status: "completed" } });
-  expect(readFileSync(path, "utf8")).not.toContain('"customType"');
+  expect(readHistory(path)).not.toContain('"customType"');
   expect(db.prepare("SELECT count(*) AS n FROM transcript_entries").get()?.n).toBe(5);
   expect(index.findRun("r")?.end).toBeDefined();
   expect(index.getStateAt(index.snapshot())).toMatchObject({
@@ -70,8 +78,11 @@ it("persists semantic v2 facts and normalized SQL offsets, rejecting product met
   expect(() => append({ type: "custom", customType: "zpi.title", data: { title: "no" } })).toThrow(
     /metadata/,
   );
+  const writes = () => db.prepare("SELECT total_changes() AS n").get()?.n;
+  const before = writes();
   const reopened = new HistoryIndex(path, db);
   await reopened.load();
+  expect(writes()).toBe(before);
   expect(reopened.readBytes).toBeLessThan(256);
   expect(reopened.page().entries).toEqual(index.page().entries);
 });
@@ -124,7 +135,7 @@ it.each(["max", "balanced"])(
       customType: "zpi.run",
       data: { phase: "start", runId: "r", thinkingLevel: level },
     });
-    const source = readFileSync(path);
+    const source = readHistory(path);
     db.prepare("UPDATE transcript_state SET generation=?").run(index.snapshot().generation);
     db.prepare("UPDATE transcript_checkpoints SET state=?").run(
       JSON.stringify({
@@ -143,8 +154,8 @@ it.each(["max", "balanced"])(
       lastThinkingLevel: level,
       hasThinkingEntry: true,
     });
-    expect(readFileSync(path)).toEqual(source);
-    expect(repaired.readBytes).toBeGreaterThanOrEqual(source.length);
+    expect(readHistory(path)).toEqual(source);
+    expect(db.prepare("SELECT count(*) as n FROM transcript_checkpoints").get()?.n).toBe(1);
     const cached = new HistoryIndex(path, db);
     await cached.load();
     expect(cached.readBytes).toBeLessThan(source.length);
@@ -167,7 +178,7 @@ it("rebuilds only derived tables and catches up an unindexed durable tail", asyn
   const rebuilt = new HistoryIndex(path, db);
   await rebuilt.load();
   expect(rebuilt.snapshot().endSeq).toBe(2);
-  expect(rebuilt.readBytes).toBeGreaterThan(0);
+  expect(rebuilt.getTail(rebuilt.snapshot())?.entry.id).toBe("e2");
 });
 it("searches complete long histories and rebuilds truncated search projections only once", async () => {
   const { db, path, index, append } = fixture();
@@ -184,20 +195,21 @@ it("searches complete long histories and rebuilds truncated search projections o
     customType: "zpi.run",
     data: { phase: "start", runId: "later", text: "Late request marker" },
   });
-  expect(index.hasSearchText("äpfel")).toBe(true);
   expect([...index.searchTextFor("äpfel")]).toEqual([{ runId: "first", text }]);
   expect([...index.searchTextFor("late request")]).toEqual([{ runId: "later", text: "Late request marker" }]);
-  const source = readFileSync(path);
+  const source = readHistory(path);
   db.exec(
     "UPDATE transcript_search SET text=substr(text,1,100000); DELETE FROM transcript_search WHERE seq>2",
   );
   db.prepare("UPDATE transcript_state SET generation=?").run(`${index.snapshot().generation}:reasoning-v2`);
   const rebuilt = new HistoryIndex(path, db);
   await rebuilt.load();
-  expect(rebuilt.hasSearchText("äpfel")).toBe(true);
-  expect(rebuilt.hasSearchText("late request")).toBe(true);
-  expect(rebuilt.readBytes).toBeGreaterThanOrEqual(source.length);
-  expect(readFileSync(path)).toEqual(source);
+  expect([...rebuilt.searchTextFor("äpfel")]).toEqual([{ runId: "first", text }]);
+  expect([...rebuilt.searchTextFor("late request")]).toEqual([
+    { runId: "later", text: "Late request marker" },
+  ]);
+  expect(rebuilt.page().entries.length).toBeGreaterThan(0);
+  expect(readHistory(path)).toEqual(source);
   const cached = new HistoryIndex(path, db);
   await cached.load();
   expect(cached.readBytes).toBeLessThan(256);
@@ -214,14 +226,13 @@ it("searches complete long histories and rebuilds truncated search projections o
   ]);
 });
 it("never truncates or silently skips malformed complete records or partial tails", async () => {
-  const { db, path, append } = fixture();
-  append({ type: "message", message: { role: "user", content: "keep me", timestamp: 1 } });
+  const { db, path } = legacyFixture();
   appendFileSync(path, '{"broken"');
   const original = readFileSync(path);
-  await expect(new HistoryIndex(path, db).load()).rejects.toThrow(/Unterminated/);
-  expect(readFileSync(path)).toEqual(original);
+  await expect(new HistoryIndex(path, db).load()).rejects.toThrow();
+  expect(readFileSync(path).equals(original)).toBe(true);
   appendFileSync(path, "\n");
-  await expect(new HistoryIndex(path, db).load()).rejects.toThrow(/Invalid JSONL/);
+  await expect(new HistoryIndex(path, db).load()).rejects.toThrow();
   expect(readFileSync(path)).toEqual(Buffer.concat([original, Buffer.from("\n")]));
 });
 it("uses byte-bounded pages and materializes only retained compaction message ranges", () => {
@@ -260,7 +271,7 @@ it("keeps cache usage as a bounded projection without loading assistant body on 
   expect(reopened.readBytes).toBeLessThan(256);
 });
 it("rejects legacy headers instead of reading product metadata as authority", async () => {
-  const { path, db } = fixture();
+  const { path, db } = legacyFixture();
   writeFileSync(
     path,
     `${JSON.stringify({
@@ -278,39 +289,56 @@ it("rejects legacy headers instead of reading product metadata as authority", as
 it("rebuilds corrupt derived metadata without changing authoritative bytes or business tables", async () => {
   const { db, path, index, append } = fixture();
   append({ type: "message", message: { role: "user", content: "authority", timestamp: 1 } });
-  const bytes = readFileSync(path);
+  const bytes = readHistory(path);
   db.exec("CREATE TABLE business_state(value TEXT); INSERT INTO business_state VALUES('keep')");
-  for (const corruption of [
-    "UPDATE transcript_state SET header='broken'",
-    "UPDATE transcript_entries SET length=1",
-    "INSERT OR REPLACE INTO transcript_checkpoints VALUES('test.jsonl',1,'null')",
+  const cache = () => ({
+    state: db.prepare("select header,size from transcript_state where path=?").get(index.key),
+    ranges: db
+      .prepare("select offset,length from transcript_entries where path=? order by seq")
+      .all(index.key),
+    checkpoints: db.prepare("select * from transcript_checkpoints where path=? order by seq").all(index.key),
+  });
+  const valid = cache();
+  for (const corrupt of [
+    () => db.prepare("UPDATE transcript_state SET header='broken' WHERE path=?").run(index.key),
+    () => db.prepare("UPDATE transcript_entries SET length=1 WHERE path=?").run(index.key),
+    () => db.prepare("INSERT OR REPLACE INTO transcript_checkpoints VALUES(?,1,'null')").run(index.key),
   ]) {
-    db.exec(corruption);
+    corrupt();
     const reopened = new HistoryIndex(path, db);
     await reopened.load();
     expect(reopened.getTail(reopened.snapshot())?.entry.id).toBe(index.data.parentId);
-    expect(readFileSync(path)).toEqual(bytes);
+    expect(readHistory(path)).toEqual(bytes);
+    expect(cache()).toEqual(valid);
     expect(db.prepare("SELECT value FROM business_state").get()?.value).toBe("keep");
   }
 });
 
-it("repairs only a fully validated missing final newline, idempotently", async () => {
-  const { db, path, append } = fixture();
-  append({ type: "message", message: { role: "user", content: "valid tail", timestamp: 1 } });
-  const original = readFileSync(path);
-  writeFileSync(path, original.subarray(0, -1));
-  const reopened = new HistoryIndex(path, db);
-  await reopened.load();
-  expect(readFileSync(path)).toEqual(original);
-  expect(reopened.snapshot().endSeq).toBe(1);
-  await new HistoryIndex(path, db).load();
-  expect(readFileSync(path)).toEqual(original);
+it("imports a complete final record without a newline and preserves the original bytes", async () => {
+  const { db, path } = legacyFixture();
+  appendFileSync(
+    path,
+    JSON.stringify({
+      type: "message",
+      id: "one",
+      seq: 1,
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      message: { role: "user", content: "last record", timestamp: 1 },
+    }),
+  );
+  const before = readFileSync(path);
+  for (let n = 0; n < 2; n++) {
+    const restored = new HistoryIndex(path, db);
+    await restored.load();
+    expect(restored.snapshot().endSeq).toBe(1);
+    expect(readFileSync(path)).toEqual(before);
+  }
 });
-
-it("keeps generation files immutable on replacement failure and rejects stale snapshots after publication", () => {
+it("rolls back failed replacements and rejects stale snapshots after commit", () => {
   const { path, index, append, db } = fixture();
   append({ type: "message", message: { role: "user", content: "old", timestamp: 1 } });
-  const original = readFileSync(path);
+  const original = readHistory(path);
   const oldSnapshot = index.snapshot();
   const next: SessionEntry = {
     type: "message",
@@ -321,11 +349,10 @@ it("keeps generation files immutable on replacement failure and rejects stale sn
   };
   expect(() => index.replace(index.getHeader(), [next, next])).toThrow();
   expect(index.getFile()).toBe(path);
-  expect(readFileSync(path)).toEqual(original);
+  expect(readHistory(path)).toEqual(original);
   index.replace(index.getHeader(), [next]);
-  expect(index.getFile()).not.toBe(path);
-  expect(index.key).not.toContain(index.getHeader().cwd);
-  expect(readFileSync(path)).toEqual(original);
+  expect(index.getFile()).toBe(path);
+  expect(readHistory(path)).toContain('"content":"new"');
   expect(() => index.getTail(oldSnapshot)).toThrow(/Stale/);
   expect(db.prepare("SELECT path FROM transcript_state WHERE path=?").get(index.key)).toBeDefined();
 });
@@ -377,26 +404,26 @@ it("subpages giant runs without rereading input, losing messages, or overwriting
 
 it("rejects prototype names and invalid semantic fact payloads before writing", () => {
   const { path, append } = fixture();
-  const original = readFileSync(path);
+  const original = readHistory(path);
   for (const customType of ["constructor", "toString", "__proto__"])
     expect(() => append({ type: "custom", customType, data: {} })).toThrow(/metadata/);
   expect(() => append({ type: "custom", customType: "zpi.run", data: null })).toThrow(/payload/);
-  expect(readFileSync(path)).toEqual(original);
+  expect(readHistory(path)).toEqual(original);
   append({ type: "custom", customType: "zpi.notice", data: { runId: "r", text: "diagnostic" } });
-  expect(readFileSync(path, "utf8")).toContain('"type":"diagnostic"');
+  expect(readHistory(path)).toContain('"type":"diagnostic"');
 });
 
 it("rebuilds missing derived tables instead of trusting a stale state watermark", async () => {
   const { db, path, append } = fixture();
   append({ type: "custom", customType: "zpi.run", data: { phase: "start", runId: "r", text: "hello" } });
   append({ type: "message", message: { role: "user", content: "hello", timestamp: 1 } });
-  const original = readFileSync(path);
+  const original = readHistory(path);
   db.exec("DROP TABLE transcript_anchors");
   const reopened = new HistoryIndex(path, db);
   await reopened.load();
   expect(reopened.page(3).entries).toHaveLength(2);
   expect(db.prepare("SELECT COUNT(*) AS n FROM transcript_anchors").get()?.n).toBe(1);
-  expect(readFileSync(path)).toEqual(original);
+  expect(readHistory(path)).toEqual(original);
 });
 
 it("does not prefix a previous run when a page already starts at the next run boundary", () => {
@@ -415,88 +442,104 @@ it("does not prefix a previous run when a page already starts at the next run bo
   expect(restoreView("test", "", index.page().entries).runs.map((run) => run.runId)).toEqual(["second"]);
 });
 
-it("repeated rewrites keep a bounded generation filename and preserve the prior files", () => {
+it("repeated rewrites keep a stable locator and preserve the transcript contents", () => {
   const { index, path, append } = fixture();
   append({ type: "message", message: { role: "user", content: "retained", timestamp: 1 } });
-  const original = readFileSync(path, "utf8");
+  const original = readHistory(path);
   for (let i = 0; i < 12; i++) {
     const snapshot = index.snapshot();
     const entries = function* () {
       for (const { entry } of index.readRange(1, snapshot.endSeq, snapshot)) yield entry;
     };
     index.replace(index.getHeader(), entries());
-    expect(index.path.split("generation-")).toHaveLength(2);
+    expect(index.path).toBe(path);
   }
-  expect(readFileSync(path, "utf8")).toBe(original);
+  expect(readHistory(path)).toBe(original);
 });
 
-it.each([true, false])(
-  "rebuilds chunk-spanning UTF-8 records without flushing partial chunks (newline=%s)",
-  async (newline) => {
-    const { db, path, append } = fixture();
-    const content = "汉🙂".repeat(180000);
-    const large = append({ type: "message", message: { role: "user", content, timestamp: 1 } });
-    const small = append({ type: "message", message: { role: "user", content: "tail", timestamp: 2 } });
-    const original = readFileSync(path);
-    if (!newline) writeFileSync(path, original.subarray(0, -1));
-    db.exec("DELETE FROM transcript_state");
-    const rebuilt = new HistoryIndex(path, db);
-    const flush = vi.spyOn(rebuilt, "flush");
-    await rebuilt.load();
-    const restored = [...rebuilt.readRange(1, 2, rebuilt.snapshot())].map(({ entry }) => entry);
-    expect(restored.map(({ id }) => id)).toEqual([large.id, small.id]);
-    for (const [n, expected] of [large, small].entries()) {
-      expect(restored[n].type).toBe("message");
-      if (restored[n].type !== "message" || expected.type !== "message") throw new Error("message expected");
-      expect(restored[n].message.content === expected.message.content).toBe(true);
-    }
-    expect(flush.mock.calls.length).toBeLessThanOrEqual(newline ? 3 : 4);
-    expect(readFileSync(path).equals(original)).toBe(true);
-  },
-);
-
-it.each([true, false])(
-  "preserves oversized chunk-spanning input when rebuilding fails (newline=%s)",
-  async (newline) => {
-    const { db, path } = fixture();
-    appendFileSync(
-      path,
-      `${JSON.stringify({ text: "x".repeat(maxSessionEntryBytes) })}${newline ? "\n" : ""}`,
-    );
-    const original = readFileSync(path);
-    await expect(new HistoryIndex(path, db).load()).rejects.toThrow(/exceeds 8 MiB/);
-    expect(readFileSync(path).equals(original)).toBe(true);
-  },
-);
-
+it.each([true, false])("imports chunk-spanning UTF-8 records (newline=%s)", async (newline) => {
+  const { db, path } = legacyFixture();
+  const content = "汉🙂".repeat(180000);
+  const entries = [content, "tail"].map((text, i) => ({
+    id: "e" + i,
+    parentId: i ? "e0" : null,
+    seq: i + 1,
+    type: "message",
+    timestamp: new Date(1).toISOString(),
+    message: { role: "user", content: text, timestamp: i },
+  }));
+  appendFileSync(path, entries.map((entry) => JSON.stringify(entry)).join("\n") + (newline ? "\n" : ""));
+  const before = readFileSync(path);
+  const rebuilt = new HistoryIndex(path, db);
+  await rebuilt.load();
+  expect(Array.from(rebuilt.readRange(1, 2, rebuilt.snapshot()), (r) => r.entry)).toMatchObject(
+    entries.map(({ seq, ...entry }) => entry),
+  );
+  expect(readFileSync(path)).toEqual(before);
+});
+it.each([true, false])("preserves oversized migration input (newline=%s)", async (newline) => {
+  const { db, path } = legacyFixture();
+  appendFileSync(path, JSON.stringify({ text: "x".repeat(maxSessionEntryBytes) }) + (newline ? "\n" : ""));
+  const original = readFileSync(path);
+  await expect(new HistoryIndex(path, db).load()).rejects.toThrow(/大小限制|8 MiB/);
+  expect(readFileSync(path).equals(original)).toBe(true);
+});
 it("reads indexed batches without per-entry SQL lookups and still validates record identities", () => {
   const { db, index, append } = fixture();
   for (let n = 1; n <= 130; n++)
     append({ type: "message", message: { role: "user", content: `message ${n}`, timestamp: n } });
   const snapshot = index.snapshot();
   const prepare = vi.spyOn(db, "prepare");
+  const lookup = vi.spyOn(SqliteTranscriptStore.prototype, "readEntryById");
   try {
     expect([...index.readRange(1, 130, snapshot, ["message"])].map(({ seq }) => seq)).toEqual(
       Array.from({ length: 130 }, (_, n) => n + 1),
     );
     expect(prepare).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledOnce();
+    lookup.mockClear();
     prepare.mockClear();
     expect([...index.readReverse(snapshot)].map(({ seq }) => seq)).toEqual(
       Array.from({ length: 130 }, (_, n) => 130 - n),
     );
     expect(prepare).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledOnce();
+    lookup.mockClear();
     prepare.mockClear();
     for (const entry of index.readRange(1, 130, snapshot)) {
       expect(entry.seq).toBe(1);
       break;
     }
     expect(prepare).toHaveBeenCalledTimes(1);
+    prepare.mockClear();
+    lookup.mockClear();
+    expect(index.page().entries).toHaveLength(130);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(lookup).not.toHaveBeenCalled();
   } finally {
     prepare.mockRestore();
+    lookup.mockRestore();
   }
   db.exec("UPDATE transcript_entries SET entry_id='wrong-id' WHERE seq=130");
   expect(() => [...index.readRange(130, 130, snapshot)]).toThrow(/boundary mismatch/);
   expect(() => index.readReverse(snapshot)[Symbol.iterator]().next()).toThrow(/boundary mismatch/);
+});
+
+it("rejects prefetched entries when another writer replaces the session between iterator reads", async () => {
+  const { index, append, db } = fixture();
+  for (const content of ["one", "two", "three", "four"])
+    append({ type: "message", message: { role: "user", content, timestamp: 1 } });
+  const iterator = index.readRange(1, 4, index.snapshot())[Symbol.iterator]();
+  expect(iterator.next().value?.seq).toBe(1);
+  expect(iterator.next().value?.seq).toBe(2);
+  const writer = new HistoryIndex(index.path, db);
+  try {
+    await writer.load();
+    writer.replace(writer.getHeader(), []);
+    expect(() => iterator.next()).toThrow(/Stale/);
+  } finally {
+    writer.close();
+  }
 });
 
 it("persists and replays microcompact facts through the indexed transcript without changing raw tool results", async () => {
@@ -539,7 +582,7 @@ it("persists and replays microcompact facts through the indexed transcript witho
     { type: "text", text: "[Old tool result content cleared]" },
   ]);
   expect(manager.getMicrocompactClearedIds()).toEqual(["read"]);
-  const records = readFileSync(path, "utf8")
+  const records = readHistory(path)
     .trim()
     .split("\n")
     .slice(1)

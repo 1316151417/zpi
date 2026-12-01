@@ -19,6 +19,10 @@ const adapt = (text: string) =>
     .replaceAll("ZCode CLI", "ZPI")
     .replaceAll("ZCode Explore", "ZPI Explore")
     .replaceAll(".zcode/agents/", ".zpi/agents/")
+    .replace(
+      " Do NOT Read the .output file — it is a symlink to the full subagent conversation transcript (JSONL) and will overflow your context window.",
+      "",
+    )
     .replaceAll("Use Read", "Use read")
     .replaceAll("Use Bash ONLY", "Use bash ONLY")
     .replaceAll("Write report/", "write report/");

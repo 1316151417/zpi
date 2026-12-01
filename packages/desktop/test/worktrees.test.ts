@@ -7,6 +7,7 @@ import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import * as worktrees from "../src/main/worktrees.ts";
 import { createWorktree, gitEnvironment, resolveWorktreeBase } from "../src/main/worktrees.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 const exec = promisify(execFile);
@@ -498,7 +499,7 @@ it("shows checkout failures in the accepted task and retries creating the worktr
   });
   expect(failed.session.draft).toBe(false);
   expect(f.server.requests).toHaveLength(0);
-  expect(await readFile(f.host.sessionPath(session.id), "utf8")).toContain("checkout failed");
+  expect(readHistory(f.host.sessionPath(session.id))).toContain("checkout failed");
   await f.host.submitInput({ sessionId: session.id, text: "retry" });
   await f.host.activeRuns.get(session.id)?.done;
   const retried = f.host.getSessionSnapshot(session.id);

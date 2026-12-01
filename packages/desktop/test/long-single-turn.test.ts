@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyAssistant } from "@zpi-dev/ai";
@@ -10,6 +10,7 @@ import { HistoryStorage } from "../src/main/history-storage.ts";
 import { restoreView } from "../src/main/projection.ts";
 import { StateStore } from "../src/main/state-store.ts";
 import { seedHistory } from "./helpers/history-fixture.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -64,7 +65,6 @@ it("rebuilds and pages hundreds of tool steps in one run without gaps, duplicate
   );
   expect(view.runs[0].userMessage).toBe("用户上下文 0");
   for (const ordinal of [0, 80, 159]) {
-    expect(index.hasSearchText(`最终回复 ${ordinal}\n`)).toBe(true);
     expect([...index.searchTextFor(`最终回复 ${ordinal}\n`)]).toHaveLength(1);
   }
   const warm = await storage.open(seed.file);
@@ -106,7 +106,7 @@ it("lets a single oversized record occupy its own page and preserves it across r
     { role: "assistant", content: [{ type: "text", text: "after large result" }] },
   ]);
   const before = index.snapshot(),
-    bytes = (await stat(index.path)).size;
+    bytes = readHistory(index.path);
   await expect(
     manager.appendMessageAsync({
       ...assistant,
@@ -114,5 +114,5 @@ it("lets a single oversized record occupy its own page and preserves it across r
     }),
   ).rejects.toThrow("8 MiB");
   expect(index.snapshot()).toEqual(before);
-  expect((await stat(index.path)).size).toBe(bytes);
+  expect(readHistory(index.path)).toBe(bytes);
 });

@@ -9,6 +9,7 @@ import {
   type HookRegistration,
   hookEvents,
   killProcessTree,
+  parseSessionLocator,
 } from "@zpi-dev/coding-agent";
 
 export interface CommandHook {
@@ -126,12 +127,15 @@ export function decodeHookOutput(value: unknown, event: HookInput["event"]): Hoo
   };
 }
 export function hookInputPayload(input: HookInput, transcriptPath?: string) {
+  const path = transcriptPath && (parseSessionLocator(transcriptPath)?.dbPath ?? transcriptPath);
   return {
     ...input,
     hookEventName: input.event,
     hook_event_name: input.event,
     session_id: input.sessionId,
-    ...(transcriptPath ? { transcriptPath: transcriptPath, transcript_path: transcriptPath } : {}),
+    ...(transcriptPath
+      ? { transcriptPath: path, transcript_path: path, session_locator: transcriptPath }
+      : {}),
     ...("toolName" in input
       ? {
           tool_name:

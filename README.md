@@ -43,5 +43,6 @@ npm run dev
 | `npm run test:unit` | 运行单元测试 |
 | `npm run build` | 构建桌面应用 |
 | `npm run build:sdk` | 构建 Agent SDK |
+| `npm run migrate:sessions` | 批量迁移旧版 JSONL 会话，参见[迁移说明](docs/migrate-sessions.md) |
 
 桌面应用源码在 [packages/desktop](packages/desktop/)，SDK 源码在 [packages/agent-sdk](packages/agent-sdk/)。官网上的 **ZPI Quick Chat** 是用 `Option + Space` 唤起的 macOS 浮窗，在[独立仓库](https://github.com/1316151417/zpi-quick-chat)维护，不随本仓库的桌面应用启动。

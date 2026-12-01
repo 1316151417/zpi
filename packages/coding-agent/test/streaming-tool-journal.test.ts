@@ -1,5 +1,3 @@
-import { copyFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AssistantMessage, Message, ToolCall } from "@zpi-dev/ai";
 import { createAssistantMessageEventStream, emptyAssistant, normalizeContext } from "@zpi-dev/ai";
@@ -16,6 +14,7 @@ import { fakeConfig, fakeModel } from "../../../tests/fake-server.ts";
 import { responsesInput } from "../../ai/src/api/openai-responses.ts";
 import { restoreView } from "../../desktop/src/main/projection.ts";
 import { StreamingToolJournal } from "../src/core/streaming-tool-journal.ts";
+import { copySession, storedRows } from "./helpers/session-database.ts";
 import { directory } from "./helpers/session-fixture.ts";
 
 async function fixture() {
@@ -60,7 +59,7 @@ for (const completed of [false, true]) {
     const f = await fixture();
     await f.start();
     if (completed) await f.end();
-    const before = await readFile(f.file, "utf8");
+    const before = JSON.stringify(storedRows(f.manager));
     expect(before).toContain("zpi.streaming_tools");
     expect(before).not.toContain("discarded");
     const entries = f.manager.getEntries();
@@ -83,9 +82,9 @@ for (const completed of [false, true]) {
         ? { isError: false, content: [{ text: "result:read" }] }
         : { isError: true, details: { reason: "unknown_execution_state" } },
     );
-    const recovered = await readFile(f.file, "utf8");
+    const recovered = storedRows(f.manager);
     SessionManager.open(f.file);
-    expect(await readFile(f.file, "utf8")).toBe(recovered);
+    expect(storedRows(f.manager)).toEqual(recovered);
     expect(restoreView("s", "read", reopened.getEntries()).runs[0].orderedBlocks).toEqual(
       view.runs[0].orderedBlocks,
     );
@@ -151,9 +150,9 @@ for (const canonical of [false, true]) {
       { toolCallId: "read", isError: true, details: { reason: "unknown_execution_state" } },
       { toolCallId: "second", isError: false, content: [{ text: "result:second" }] },
     ]);
-    const recovered = await readFile(f.file, "utf8");
+    const recovered = storedRows(f.manager);
     SessionManager.open(f.file);
-    expect(await readFile(f.file, "utf8")).toBe(recovered);
+    expect(storedRows(f.manager)).toEqual(recovered);
   });
 }
 
@@ -203,10 +202,10 @@ it("a committed journal does not resurrect calls or add model messages", async (
   await f.start();
   await f.end();
   await f.journal.observe({ type: "turn_end", message: f.message, toolResults: [] });
-  const before = await readFile(f.file, "utf8");
+  const before = storedRows(f.manager);
   expect(projectStreamedToolJournal(f.manager.getEntries())).toEqual(f.manager.getEntries());
   SessionManager.open(f.file);
-  expect(await readFile(f.file, "utf8")).toBe(before);
+  expect(storedRows(f.manager)).toEqual(before);
 });
 
 it.each(["error", "length", "aborted"] as const)(
@@ -254,9 +253,8 @@ it.each(["error", "length", "aborted"] as const)(
     session.subscribe((event) => {
       if (event.type !== "tool_execution_start" || event.toolCallId !== "first") return;
       // Capture durable bytes before the terminal assistant reaches message_end.
-      const checkpoint = join(cwd, "before-message-end.jsonl");
-      copyFileSync(manager.getSessionFile() as string, checkpoint);
-      checkpointMessages = SessionManager.open(checkpoint).buildSessionContext().messages;
+      const checkpoint = copySession(manager, join(cwd, "before-message-end.sqlite"));
+      checkpointMessages = checkpoint.buildSessionContext().messages;
     });
     try {
       await session.prompt("Exercise a final-only tool declaration");

@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import type { ModelPerformanceTotals } from "@zpi-dev/coding-agent";
+import { toThinking } from "@zpi-dev/builtin-plugins/models";
+import { type ModelPerformanceTotals, SqliteTranscriptStore } from "@zpi-dev/coding-agent";
 import type { InputQueue, SessionControls } from "@zpi-dev/ui";
 import type { CombinedSelection, ProjectRecord, SessionRecord } from "../shared/bridge.ts";
 import { emptyTaskGroups, type TaskGroupState, taskGroupColors } from "../shared/task-groups.ts";
+import type { HistoryIndex } from "./history-index.ts";
 import { initializeStateDatabase, validateStateDatabase } from "./state-schema.ts";
+import type { SettingsData } from "./storage.ts";
+import { TaskIndexStore, taskIndexDatabasePath } from "./task-index-store.ts";
 import { taskFromRow, validateTask } from "./task-state.ts";
 
 export { STATE_SCHEMA_VERSION, validateStateDatabase } from "./state-schema.ts";
@@ -40,6 +44,7 @@ export interface StorageIntent {
   stage: "prepared" | "durable" | "blocked";
   targetFile: string;
   resultFile?: string;
+  creation?: { task: TaskState; groupId: string | null };
   runId?: string;
   queueItemId?: string;
   generation?: string;
@@ -139,7 +144,134 @@ export class StateStore {
   private transactionDepth = 0;
   private savepoint = 0;
   private closed = false;
-  constructor(path: string) {
+  readonly taskIndex: TaskIndexStore;
+  private sessionDatabase?: string;
+  bindSessionDatabase(path: string): void {
+    if (this.sessionDatabase === path) return;
+    if (this.sessionDatabase) throw new Error("storage: conflicting session database");
+    this.db.prepare("ATTACH DATABASE ? AS agent_db").run(path);
+    this.sessionDatabase = path;
+  }
+
+  importedTranscript(path: string): boolean {
+    return (
+      !!this.sessionDatabase &&
+      !!this.db
+        .prepare(
+          "SELECT 1 FROM agent_db.local_setting WHERE scope='global' AND namespace='zpi.jsonl_import' AND key=?",
+        )
+        .get(existsSync(path) ? realpathSync(path) : resolve(path))
+    );
+  }
+  pendingDesktopImports(): Map<string, string> {
+    return new Map(
+      this.db
+        .prepare(`SELECT r.key, h.session_id FROM agent_db.local_setting r
+      JOIN agent_db.session_entry h ON h.id=json_extract(r.value,'$.id') || ':zpi-header'
+      WHERE r.scope='global' AND r.scope_id='' AND r.namespace='zpi.jsonl_import'
+      AND h.type='zpi/header' AND json_extract(h.data,'$.version')=2
+      AND json_extract(r.value,'$.desktopFacts') IS NULL`)
+        .all()
+        .map((row) => [String(row.session_id), String(row.key)]),
+    );
+  }
+  completeDesktopImport(task: TaskState, index: HistoryIndex, receiptPath: string): void {
+    // Only archive imports own this receipt. A native SQLite session can never enter this backfill.
+    this.transaction("task.import-facts", task.id, () => {
+      const receipt = this.db
+        .prepare(`UPDATE agent_db.local_setting SET value=json_set(value,'$.desktopFacts',1)
+        WHERE scope='global' AND scope_id='' AND namespace='zpi.jsonl_import' AND key=?
+        AND json_extract(value,'$.id')=? AND json_extract(value,'$.desktopFacts') IS NULL
+        RETURNING max(time_created,cast(json_extract(value,'$.mtimeMs') as integer)) AS imported_at`)
+        .get(receiptPath, task.id);
+      if (!receipt) return;
+      const titleSource =
+        task.titleState === "manual" ? "custom" : task.titleState === "generated" ? "generated" : undefined;
+      if (titleSource)
+        this.db
+          .prepare(`UPDATE agent_db.session SET title=CASE WHEN task_type='selection_side_chat' AND ?='generated' THEN 'Selection side chat' ELSE ? END,
+        title_source=?,time_title_updated=max(time_title_updated,?) WHERE id=? AND time_title_updated<=?
+        AND (title_source='first_input' OR (title_source='generated' AND task_type IN ('fork','selection_side_chat')))`)
+          .run(titleSource, task.title, titleSource, task.updatedAt, task.id, receipt.imported_at);
+      if (task.status && task.status !== "running")
+        this.db
+          .prepare(`UPDATE agent_db.session SET last_outcome=?
+        WHERE id=? AND last_outcome IS NULL AND time_updated<=?`)
+          .run(task.status === "aborted" ? "interrupted" : task.status, task.id, receipt.imported_at);
+      const history = index.getStateAt(index.snapshot());
+      const selected = task.currentSelection ?? history.model;
+      if (selected) {
+        const reasoning = task.currentSelection
+          ? this.selectionReasoning(task.currentSelection)
+          : history.hasThinkingEntry
+            ? history.thinkingLevel
+            : undefined;
+        this.writeModelSelection(task.id, selected, reasoning, task.updatedAt, Number(receipt.imported_at));
+      }
+      const queue = this.getQueue(task.id);
+      if (queue?.items.length) this.setQueue(task.id, queue);
+      this.taskIndex.indexTranscript(task, index);
+    });
+  }
+  private selectionReasoning(selection: CombinedSelection) {
+    if (selection.reasoning !== "none") return selection.reasoning;
+    const provider = this.getSetting<SettingsData>("app")?.providers?.find(
+      (p) => p.id === selection.provider,
+    );
+    const model = provider?.models.find((m) => m.id === selection.modelId);
+    return toThinking(selection.reasoning, model);
+  }
+  private writeModelSelection(
+    id: string,
+    selection: { provider: string; modelId: string },
+    reasoning: string | undefined,
+    time: number,
+    importedAt: number | null,
+  ) {
+    const modelSelection = {
+      providerId: selection.provider,
+      modelId: selection.modelId,
+      ...(reasoning ? { options: { reasoningLevel: reasoning } } : {}),
+    };
+    this.db
+      .prepare(`INSERT INTO agent_db.session_entry(id,session_id,type,time_created,time_updated,data)
+      SELECT id || ':runtime-model-selection',id,'runtime/model_selection',?,?,? FROM agent_db.session WHERE id=? AND (? IS NULL OR time_updated<=?)
+      ON CONFLICT(id) DO UPDATE SET time_updated=excluded.time_updated,data=json_set(session_entry.data,'$.modelSelection',json_extract(excluded.data,'$.modelSelection'))
+      WHERE ? IS NULL`)
+      .run(time, time, JSON.stringify({ modelSelection }), id, importedAt, importedAt, importedAt);
+  }
+  private saveSessionFacts(next: TaskState, previous: TaskState | undefined) {
+    if (!this.sessionDatabase) return;
+    const selection = next.currentSelection;
+    if (
+      selection &&
+      (!previous ||
+        selection.provider !== previous.currentSelection?.provider ||
+        selection.modelId !== previous.currentSelection?.modelId ||
+        selection.reasoning !== previous.currentSelection?.reasoning)
+    )
+      this.writeModelSelection(next.id, selection, this.selectionReasoning(selection), Date.now(), null);
+    if (next.title !== previous?.title || next.titleState !== previous?.titleState) {
+      const source =
+        next.titleState === "manual" ? "custom" : next.titleState === "generated" ? "generated" : undefined;
+      if (source)
+        this.db
+          .prepare(
+            "UPDATE agent_db.session SET title=CASE WHEN task_type='selection_side_chat' AND ?='generated' THEN 'Selection side chat' ELSE ? END,title_source=?,time_title_updated=? WHERE id=?",
+          )
+          .run(source, next.title, source, Date.now(), next.id);
+    }
+    if (next.status !== previous?.status && next.status && next.status !== "running") {
+      const outcome = next.status === "aborted" ? "interrupted" : next.status;
+      this.db
+        .prepare("UPDATE agent_db.session SET last_outcome=?,time_updated=max(time_updated,?) WHERE id=?")
+        .run(outcome, next.updatedAt, next.id);
+    }
+  }
+  constructor(
+    path: string,
+    taskIndexPath = path === ":memory:" ? ":memory:" : taskIndexDatabasePath(dirname(path)),
+  ) {
     if (path !== ":memory:" && existsSync(path)) validateStateDatabase(path);
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
@@ -148,6 +280,8 @@ export class StateStore {
         "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
       );
       initializeStateDatabase(this.db);
+      this.taskIndex = new TaskIndexStore(this.db, taskIndexPath);
+      this.taskIndex.reconcile();
     } catch (error) {
       this.db.close();
       throw error;
@@ -243,7 +377,8 @@ export class StateStore {
   }
   listTasks(): TaskState[] {
     return this.db
-      .prepare("SELECT * FROM tasks WHERE deleted_at IS NULL ORDER BY updated_at DESC,id")
+      .prepare(`SELECT s.* FROM main.tasks s LEFT JOIN task_index.tasks i ON i.host_id='local' AND i.task_id=s.id
+        WHERE s.deleted_at IS NULL AND coalesce(i.deleted,0)=0 ORDER BY coalesce(i.cli_updated_at,s.updated_at) DESC,s.id`)
       .all()
       .map(taskFromRow);
   }
@@ -290,6 +425,8 @@ export class StateStore {
             revision,
             json,
           );
+        this.saveSessionFacts(next, previous);
+        this.taskIndex.task(next, false, previous);
         const saved = this.getTask(value.id);
         if (!saved) throw new Error("storage: task write missing");
         return saved;
@@ -299,7 +436,9 @@ export class StateStore {
   }
   deleteTask(id: string): void {
     this.transaction("task.delete", id, () => {
-      if (!this.getTask(id)) return;
+      const task = this.getTask(id);
+      if (!task) return;
+      this.taskIndex.task(task, true, task);
       this.enqueueCleanup("task", id);
       for (const intent of this.listIntents().filter((intent) => intent.taskId === id)) {
         this.enqueueCleanup("transcript", id, intent.targetFile);
@@ -340,13 +479,23 @@ export class StateStore {
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,path=excluded.path,hidden=excluded.hidden,
         updated_at=excluded.updated_at,data=excluded.data,revision=projects.revision+1`)
         .run(value.id, value.name, value.path, Number(Boolean(value.hidden)), value.updatedAt, encode(value));
+      this.taskIndex.project(
+        value,
+        Number(this.db.prepare("SELECT sort_key FROM projects WHERE id=?").get(value.id)?.sort_key),
+      );
     });
   }
   listProjects(): ProjectRecord[] {
     return this.db
-      .prepare("SELECT data FROM projects ORDER BY sort_key,id")
+      .prepare(`SELECT s.data,i.name,r.root_path FROM task_index.projects i
+        JOIN task_index.project_roots r ON r.project_id=i.project_id AND r.is_primary=1
+        JOIN main.projects s ON s.id=i.project_id WHERE i.host_id='local' AND i.deleted=0 ORDER BY i.position,i.project_id`)
       .all()
-      .map((row) => JSON.parse(String(row.data)));
+      .map((row) => ({
+        ...JSON.parse(String(row.data)),
+        name: String(row.name),
+        path: String(row.root_path),
+      }));
   }
   setProjects(values: readonly ProjectRecord[]): void {
     this.transaction("projects.replace", "projects", () => {
@@ -356,6 +505,7 @@ export class StateStore {
       for (const [sort, value] of values.entries()) {
         this.upsertProject(value);
         this.db.prepare("UPDATE projects SET sort_key=? WHERE id=?").run(sort, value.id);
+        this.db.prepare("UPDATE task_index.projects SET position=? WHERE project_id=?").run(sort, value.id);
       }
     });
   }
@@ -363,6 +513,10 @@ export class StateStore {
     this.transaction("project.delete", id, () => {
       this.db.prepare("UPDATE tasks SET project_id=NULL,revision=revision+1 WHERE project_id=?").run(id);
       this.db.prepare("DELETE FROM projects WHERE id=?").run(id);
+      this.db
+        .prepare("UPDATE task_index.projects SET deleted=1,deleted_at=? WHERE project_id=?")
+        .run(Date.now(), id);
+      this.db.prepare("UPDATE task_index.tasks SET project_id=NULL WHERE project_id=?").run(id);
     });
   }
   getSetting<T>(key: string): T | undefined {
@@ -410,7 +564,10 @@ export class StateStore {
   getTaskGroups(): TaskGroupState {
     const state = emptyTaskGroups();
     const roots: { type: "group" | "task"; id: string; sort: number }[] = [];
-    for (const row of this.db.prepare("SELECT * FROM task_groups ORDER BY sort_key,id").all()) {
+    for (const row of this.db
+      .prepare(`SELECT g.group_id AS id,g.title,g.color,g.created_at,o.sort_order AS sort_key FROM task_index.task_groups g
+      JOIN task_index.task_group_view_node_orders o ON o.node_type='group' AND o.node_key=g.group_id ORDER BY o.sort_order,g.group_id`)
+      .all()) {
       const id = String(row.id);
       state.groups.push({
         id,
@@ -423,7 +580,9 @@ export class StateStore {
     }
     for (const row of this.db
       .prepare(
-        "SELECT id,group_id,sort_key FROM tasks WHERE deleted_at IS NULL AND parent_task_id IS NULL ORDER BY sort_key,id",
+        `SELECT s.id,m.group_id,coalesce(m.sort_order,s.sort_key) AS sort_key FROM task_index.tasks i
+        JOIN main.tasks s ON s.id=i.task_id LEFT JOIN task_index.task_group_members m ON m.workspace_key=i.workspace_key AND m.task_id=i.task_id
+        WHERE i.host_id='local' AND i.deleted=0 AND s.deleted_at IS NULL AND s.parent_task_id IS NULL ORDER BY sort_key,s.id`,
       )
       .all()) {
       if (row.group_id !== null) state.members[String(row.group_id)]?.push(String(row.id));
@@ -493,23 +652,50 @@ export class StateStore {
         // Tombstones can still reference a removed group; retain their revision semantics too.
         this.db.prepare("UPDATE tasks SET group_id=NULL,revision=revision+1 WHERE group_id=?").run(row.id);
         this.db.prepare("DELETE FROM task_groups WHERE id=?").run(row.id);
+        this.db.prepare("DELETE FROM task_index.task_groups WHERE group_id=?").run(row.id);
+        this.db
+          .prepare(
+            "DELETE FROM task_index.task_group_view_node_orders WHERE node_type='group' AND node_key=?",
+          )
+          .run(row.id);
       }
+      this.taskIndex.syncGroups();
     });
   }
   getQueue(taskId: string): InputQueue | undefined {
     const state = this.db.prepare("SELECT data FROM queue_state WHERE task_id=?").get(taskId);
     if (!state) return undefined;
+    const rows = this.sessionDatabase
+      ? this.db
+          .prepare(`SELECT q.data, i.payload FROM queue_items q LEFT JOIN agent_db.session_input i ON i.session_id=q.task_id AND i.id=q.id
+          WHERE q.task_id=? AND (i.id IS NULL OR i.status='admitted') ORDER BY q.position`)
+          .all(taskId)
+      : this.db
+          .prepare("SELECT data,NULL AS payload FROM queue_items WHERE task_id=? ORDER BY position")
+          .all(taskId);
     return {
       ...JSON.parse(String(state.data)),
-      items: this.db
-        .prepare("SELECT data FROM queue_items WHERE task_id=? ORDER BY position")
-        .all(taskId)
-        .map((row) => JSON.parse(String(row.data))),
+      items: rows.map((row) => {
+        const item = JSON.parse(String(row.data));
+        if (row.payload) item.text = JSON.parse(String(row.payload)).text;
+        return item;
+      }),
     };
   }
   setQueue(taskId: string, value: InputQueue): void {
     this.transaction("queue.update", taskId, () => {
       const { items, ...state } = value;
+      const ledger =
+        this.sessionDatabase && this.db.prepare("SELECT 1 FROM agent_db.session WHERE id=?").get(taskId)
+          ? new SqliteTranscriptStore(this.db, taskId, this.sessionDatabase)
+          : undefined;
+      const old = this.db.prepare("SELECT id FROM queue_items WHERE task_id=?").all(taskId);
+      const nextIds = new Set(items.map((i) => i.id));
+      ledger?.settleInputs(
+        old.map((row) => String(row.id)).filter((id) => !nextIds.has(id)),
+        "discarded",
+        "queue_removed",
+      );
       this.db
         .prepare(
           "INSERT INTO queue_state(task_id,data) VALUES (?,?) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data",
@@ -518,10 +704,22 @@ export class StateStore {
       this.db.prepare("DELETE FROM queue_items WHERE task_id=?").run(taskId);
       if (!items.length) return;
       const acceptedIds = this.acceptedInputIds(taskId);
-      for (const [position, item] of items.filter((item) => !acceptedIds.has(item.id)).entries())
+      for (const [position, item] of items.filter((item) => !acceptedIds.has(item.id)).entries()) {
+        if (
+          ledger &&
+          !this.db
+            .prepare("SELECT 1 FROM agent_db.session_input WHERE id=? AND session_id=?")
+            .get(item.id, taskId)
+        )
+          ledger.admitInput(
+            { role: "user", inputId: item.id, content: item.text, timestamp: Date.now() },
+            item.delivery === "guide" ? "guide" : "queue",
+          );
+        const data = ledger ? { ...item, text: undefined } : item;
         this.db
           .prepare("INSERT INTO queue_items(id,task_id,position,state,data) VALUES (?,?,?,?,?)")
-          .run(item.id, taskId, position, item.state === "dispatching" ? "reserved" : "queued", encode(item));
+          .run(item.id, taskId, position, item.state === "dispatching" ? "reserved" : "queued", encode(data));
+      }
     });
   }
   getRuntime<T = unknown>(taskId: string, kind?: string): RuntimeState<T>[] {
@@ -653,6 +851,7 @@ export class StateStore {
       queueItemId,
       generation,
       watermark,
+      creation,
     } = input;
     const intent: StorageIntent = {
       operationId,
@@ -665,7 +864,13 @@ export class StateStore {
       queueItemId,
       generation,
       watermark,
+      creation,
     };
+    if (creation) {
+      if (kind !== "create" || creation.task.sessionFile !== targetFile)
+        throw new Error("storage: invalid creation intent");
+      validateTask(creation.task, taskId);
+    }
     if (
       !["create", "accept-input", "replace", "fork"].includes(intent.kind) ||
       !["prepared", "durable", "blocked"].includes(intent.stage) ||
@@ -694,7 +899,8 @@ export class StateStore {
           old.targetFile !== intent.targetFile ||
           old.runId !== intent.runId ||
           old.queueItemId !== intent.queueItemId ||
-          old.generation !== intent.generation
+          old.generation !== intent.generation ||
+          !isDeepStrictEqual(old.creation, intent.creation)
         )
           throw new Error("storage: recovery intent identity cannot change");
         if (old.stage === "durable" && intent.stage === "prepared")

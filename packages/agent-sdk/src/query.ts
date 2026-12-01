@@ -35,7 +35,7 @@ import { runtimeFor, selectModel, thinkingLevel } from "./runtime.ts";
 import { TranscriptMirror, validateId } from "./session-store.ts";
 import {
   agentDirectory,
-  type ChildRecord,
+  type ChildSession,
   type OpenedSession,
   openSession,
   rewindFiles,
@@ -122,7 +122,7 @@ class AgentQuery implements Query {
   private tasks = new Tasks((event) => this.taskEvent(event));
   private opened?: OpenedSession;
   private mirror?: TranscriptMirror;
-  private childRecord?: ChildRecord;
+  private childRecord?: ChildSession;
   private unsubscribeTasks?: () => void;
   private hostTaskTerminal = new Set<string>();
   private accounting: Accounting;
@@ -133,7 +133,7 @@ class AgentQuery implements Query {
   private assistantId: string = randomUUID();
   private unsubscribe?: () => void;
   private abortListener: () => void;
-  constructor(params: QueryParams, childRecord?: ChildRecord, budget?: { cost: number }) {
+  constructor(params: QueryParams, childRecord?: ChildSession, budget?: { cost: number }) {
     this.childRecord = childRecord;
     this.accounting = new Accounting(budget);
     assertSupportedOptions(params, ["prompt", "options"], "query");
@@ -272,7 +272,7 @@ class AgentQuery implements Query {
       const primary = options.agent ? options.agents?.[options.agent] : undefined;
       if (options.agent && !primary) throw new Error(`Unknown agent: ${options.agent}`);
       const selection = primary?.tools ?? (Array.isArray(options.tools) ? options.tools : undefined);
-      const outputDir = join(directory, "tool-output", this.manager.getSessionId());
+      const outputDir = this.manager.getToolOutputDirectory(directory);
       const prepareTools = (loader: ResourceLoader) => {
         this.loader = loader;
         const tools: ToolDefinition[] = [
@@ -388,7 +388,8 @@ class AgentQuery implements Query {
             phase === "before" ? "PreCompact" : "PostCompact",
             {
               session_id: this.manager?.getSessionId() ?? "",
-              transcript_path: this.manager?.getSessionFile() ?? "",
+              transcript_path: this.manager?.getDatabasePath() ?? this.manager?.getSessionFile() ?? "",
+              session_locator: this.manager?.getSessionFile(),
               cwd,
               trigger: data.manual ? "manual" : "auto",
               custom_instructions: data.instructions ?? "",
@@ -687,7 +688,8 @@ class AgentQuery implements Query {
               "SubagentStart",
               {
                 session_id: this.session?.sessionId ?? "",
-                transcript_path: this.manager?.getSessionFile() ?? "",
+                transcript_path: this.manager?.getDatabasePath() ?? this.manager?.getSessionFile() ?? "",
+                session_locator: this.manager?.getSessionFile(),
                 cwd: this.manager?.getCwd() ?? "",
                 agent_id: toolId,
                 agent_type: String(input.subagent_type),
@@ -703,6 +705,7 @@ class AgentQuery implements Query {
                 ? undefined
                 : {
                     parentSessionId: this.manager?.getSessionId() ?? "",
+                    databasePath: this.manager?.getDatabasePath(),
                     agentId: stableUuid(toolId),
                     parentToolUseId: toolId,
                   },
@@ -748,7 +751,8 @@ class AgentQuery implements Query {
                   stop_hook_active: false,
                   last_assistant_message: result,
                   session_id: this.session?.sessionId ?? "",
-                  transcript_path: this.manager?.getSessionFile() ?? "",
+                  transcript_path: this.manager?.getDatabasePath() ?? this.manager?.getSessionFile() ?? "",
+                  session_locator: this.manager?.getSessionFile(),
                   cwd: this.manager?.getCwd() ?? "",
                   agent_id: toolId,
                   agent_type: String(input.subagent_type),
@@ -813,7 +817,8 @@ class AgentQuery implements Query {
             "SessionEnd",
             {
               session_id: this.session.sessionId,
-              transcript_path: this.manager.getSessionFile() ?? "",
+              transcript_path: this.manager.getDatabasePath() ?? this.manager.getSessionFile() ?? "",
+              session_locator: this.manager.getSessionFile(),
               cwd: this.manager.getCwd(),
               reason: this.closed ? "other" : "prompt_input_exit",
             },

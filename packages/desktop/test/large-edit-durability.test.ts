@@ -64,9 +64,9 @@ for (const sizeMiB of [1, 3]) {
         role: "assistant",
         content: [{ text: "done" }],
       });
-      const transcript = await readFile(file, "utf8");
+      const transcript = JSON.stringify(SessionManager.open(file).buildSessionContext());
       SessionManager.open(file);
-      expect(await readFile(file, "utf8")).toBe(transcript);
+      expect(JSON.stringify(SessionManager.open(file).buildSessionContext())).toBe(transcript);
       const change = (results[0].details as unknown as { fileChange: FileChange }).fileChange;
       if (sizeMiB === 1) {
         expect(change.beforeFile).toBeTruthy();

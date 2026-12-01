@@ -1,5 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { parseSessionLocator } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
@@ -12,8 +14,25 @@ it("medium, xhigh and max survive task reload and reach the provider unchanged; 
     done(response);
   });
   const task = await f.host.createSession(f.a.id);
+  const location = parseSessionLocator(f.host.sessionPath(task.id));
+  if (!location) throw new Error("Missing session locator");
+  using observer = new DatabaseSync(location.dbPath, { readOnly: true });
+  const selected = () =>
+    JSON.parse(
+      String(
+        observer
+          .prepare("SELECT data FROM session_entry WHERE session_id=? AND type='runtime/model_selection'")
+          .get(task.id)?.data,
+      ),
+    ).modelSelection;
+  expect(selected()).toEqual({ providerId: "custom", modelId: "fake", options: { reasoningLevel: "off" } });
   for (const reasoning of ["medium", "xhigh", "max"] as const) {
     await f.host.setSessionSelection(task.id, { provider: "custom", modelId: "fake", reasoning });
+    expect(selected()).toEqual({
+      providerId: "custom",
+      modelId: "fake",
+      options: { reasoningLevel: reasoning },
+    });
     await f.host.startRun({ sessionId: task.id, text: reasoning });
     await f.host.activeRuns.get(task.id)?.done;
     expect(f.server.requests.at(-1)?.reasoning_effort).toBe(reasoning);

@@ -1,73 +1,50 @@
-import { closeSync, openSync, readSync } from "node:fs";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { maxSessionEntryBytes, type SessionEntry } from "@zpi-dev/coding-agent";
+import { pipeline } from "node:stream/promises";
+import { maxSessionEntryBytes, readTranscriptLines, type SessionEntry } from "@zpi-dev/coding-agent";
 
 /** Relocate artifacts with bounded records; spool IO yields to the main event loop. */
 export async function stageTranscript(
   source: Iterable<SessionEntry>,
-  transform: (entry: SessionEntry) => Promise<SessionEntry | undefined>,
-): Promise<{ entries: () => Iterable<SessionEntry>; close: () => Promise<void> }> {
+  transform?: (entry: SessionEntry) => Promise<SessionEntry | undefined>,
+): Promise<{
+  path: string;
+  count: number;
+  close: () => Promise<void>;
+}> {
   const directory = await mkdtemp(join(tmpdir(), "zpi-transcript-copy-"));
-  const path = join(directory, "entries.jsonl");
-  const output = await open(path, "wx", 0o600);
-  try {
+  const path = join(directory, "entries.spool");
+  const close = () => rm(directory, { recursive: true, force: true });
+  let count = 0;
+  async function* records() {
     for (const entry of source) {
-      const next = await transform(entry);
+      const next = transform ? await transform(entry) : entry;
       if (!next) continue;
       const bytes = Buffer.from(`${JSON.stringify(next)}\n`);
       if (bytes.length - 1 > maxSessionEntryBytes) throw new Error("storage: 复制记录超过大小限制");
-      let offset = 0;
-      while (offset < bytes.length) {
-        const { bytesWritten } = await output.write(bytes, offset);
-        if (!bytesWritten) throw new Error("storage: Transcript spool write made no progress");
-        offset += bytesWritten;
-      }
+      count++;
+      yield bytes;
     }
-    await output.sync();
+  }
+  try {
+    await pipeline(records(), createWriteStream(path, { flags: "wx", mode: 0o600, flush: true }));
+    return { path, count, close };
   } catch (error) {
-    await output.close();
-    await rm(directory, { recursive: true, force: true });
+    await close();
     throw error;
   }
-  await output.close();
-  return {
-    entries: () => readTranscriptEntries(path),
-    close: () => rm(directory, { recursive: true, force: true }),
-  };
 }
 
 /** Shared bounded reader for unpublished entry spools; the worker owns final validation. */
 export function* readTranscriptEntries(path: string): Iterable<SessionEntry> {
-  const input = openSync(path, "r");
-  const chunk = Buffer.alloc(64 * 1024);
-  const pieces: Buffer[] = [];
-  let pendingBytes = 0;
-  try {
-    for (;;) {
-      const size = readSync(input, chunk);
-      if (!size) break;
-      let start = 0;
-      for (;;) {
-        const end = chunk.indexOf(10, start);
-        if (end < 0 || end >= size) break;
-        const tail = chunk.subarray(start, end);
-        const record = pieces.length ? Buffer.concat([...pieces, tail], pendingBytes + tail.length) : tail;
-        pieces.length = 0;
-        pendingBytes = 0;
-        yield JSON.parse(record.toString("utf8")) as SessionEntry;
-        start = end + 1;
-      }
-      if (start < size) {
-        // readSync reuses chunk, so retained pieces must own their bytes.
-        pieces.push(Buffer.from(chunk.subarray(start, size)));
-        pendingBytes += size - start;
-      }
-      if (pendingBytes > maxSessionEntryBytes) throw new Error("storage: 复制记录超过大小限制");
-    }
-    if (pendingBytes) throw new Error("storage: 复制记录不完整");
-  } finally {
-    closeSync(input);
+  yield* readTranscriptRecords(path, true) as Iterable<SessionEntry>;
+}
+
+export function* readTranscriptRecords(path: string, requireDelimiter = false): Generator<unknown, void> {
+  for (const { text, terminated } of readTranscriptLines(path, "storage: 复制记录超过大小限制")) {
+    if (!terminated && requireDelimiter) throw new Error("storage: 复制记录不完整");
+    yield JSON.parse(text);
   }
 }

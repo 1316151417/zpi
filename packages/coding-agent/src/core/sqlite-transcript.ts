@@ -1,0 +1,376 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@zpi-dev/ai";
+import type { SessionEntry, SessionHeader } from "./session-manager.ts";
+import { openSessionDatabase, withTransaction } from "./session-sqlite/database.ts";
+import {
+  appendEntry,
+  createSession,
+  readEntry,
+  readEntryById,
+  readHeader,
+  readRange,
+  recoverAssistantSteps,
+  sessionProjectId,
+  tailSequence,
+} from "./session-sqlite/entries.ts";
+import {
+  beginAssistantStep,
+  beginCompaction,
+  failCompaction,
+  settleAssistantTool,
+  startAssistantTool,
+} from "./session-sqlite/messages.ts";
+import {
+  clearPromptSnapshot,
+  initializeForkMetadata,
+  promptSnapshot,
+} from "./session-sqlite/runtime-entries.ts";
+import type {
+  IndexedSessionEntry,
+  TranscriptSnapshot,
+  TranscriptState,
+  TranscriptStore,
+} from "./transcript-store.ts";
+
+export function sessionDatabasePath(sessionDir = join(homedir(), ".zpi", "agent", "sessions")): string {
+  const dir = resolve(sessionDir);
+  const product = join(homedir(), ".zpi");
+  if ([join(product, "agent", "sessions"), join(product, "sdk", "sessions")].includes(dir))
+    return join(product, "cli", "db", "db.sqlite");
+  return join(dir, "db", "db.sqlite");
+}
+
+export function sessionLocator(dbPath: string, sessionId: string): string {
+  return `sqlite:${pathToFileURL(resolve(dbPath)).href}#${encodeURIComponent(sessionId)}`;
+}
+export function parseSessionLocator(locator: string) {
+  if (!locator.startsWith("sqlite:file:")) return undefined;
+  const url = new URL(locator.slice(7));
+  if (!url.hash) throw new Error("Missing SQLite session ID");
+  const sessionId = decodeURIComponent(url.hash.slice(1));
+  url.hash = "";
+  return { dbPath: fileURLToPath(url), sessionId };
+}
+
+const connections = new Map<string, WeakRef<DatabaseSync>>();
+const collected = new FinalizationRegistry<string>((path) => {
+  if (!connections.get(path)?.deref()) connections.delete(path);
+});
+export function sessionDatabase(path: string): DatabaseSync {
+  path = resolve(path);
+  const existing = connections.get(path)?.deref();
+  if (existing?.isOpen && existsSync(path)) return existing;
+  const db = openSessionDatabase(path);
+  connections.set(path, new WeakRef(db));
+  collected.register(db, path);
+  return db;
+}
+
+const prefix = "zpi/transcript/";
+export class SqliteTranscriptStore implements TranscriptStore {
+  readonly db: DatabaseSync;
+  readonly sessionId: string;
+  readonly dbPath: string;
+  constructor(db: DatabaseSync, sessionId: string, dbPath: string) {
+    this.db = db;
+    this.sessionId = sessionId;
+    this.dbPath = dbPath;
+  }
+  static create(
+    db: DatabaseSync,
+    header: SessionHeader,
+    dbPath: string,
+    parentId?: string,
+    taskType?: string,
+    sdkAgentId?: string,
+  ) {
+    const id = withTransaction(db, () => {
+      const id = createSession(db, header, parentId, taskType, sdkAgentId);
+      initializeForkMetadata(db, id, parentId, taskType);
+      return id;
+    });
+    return new SqliteTranscriptStore(db, id, dbPath);
+  }
+  getFile() {
+    return sessionLocator(this.dbPath, this.sessionId);
+  }
+  getHeader() {
+    const header = readHeader(this.db, this.sessionId);
+    if (!header) throw Object.assign(new Error("Session not found"), { code: "ENOENT" });
+    return header;
+  }
+  private generationQuery?: StatementSync;
+  generation(): string | undefined {
+    this.generationQuery ??= this.db.prepare(`select coalesce(
+      (select json_extract(data,'$') from session_entry where session_id=? and type='zpi/generation'),
+      json_extract(data,'$.generation'), ?) as generation from session_entry where id=? and type='zpi/header'`);
+    const row = this.generationQuery.get(this.sessionId, this.sessionId, `${this.sessionId}:zpi-header`);
+    return row && String(row.generation);
+  }
+  snapshot(): TranscriptSnapshot {
+    return {
+      generation: this.generation() ?? this.sessionId,
+      endSeq: tailSequence(this.db, this.sessionId),
+    };
+  }
+  private check(view: TranscriptSnapshot) {
+    const current = this.snapshot();
+    if (current.generation !== view.generation || view.endSeq > current.endSeq || view.endSeq < 0)
+      throw new Error("Stale transcript snapshot");
+    return current;
+  }
+  readRange(start: number, end: number, view: TranscriptSnapshot, types?: readonly SessionEntry["type"][]) {
+    this.check(view);
+    return readRange(this.db, this.sessionId, start, Math.min(end, view.endSeq), types);
+  }
+  readEntryById(id: string, view: TranscriptSnapshot) {
+    this.check(view);
+    const found = readEntryById(this.db, this.sessionId, id);
+    return found && found.seq <= view.endSeq ? found : undefined;
+  }
+  getTail(view: TranscriptSnapshot) {
+    this.check(view);
+    return readEntry(this.db, this.sessionId, view.endSeq);
+  }
+  private latest(
+    view: TranscriptSnapshot,
+    types: SessionEntry["type"][],
+    predicate = "",
+    args: SQLInputValue[] = [],
+  ) {
+    const row = this.db
+      .prepare(`select data from session_entry where session_id=? and type in (${types.map(() => "?").join(",")})
+      and json_extract(data,'$.seq')<=? ${predicate} order by rowid desc limit 1`)
+      .get(this.sessionId, ...types.map((type) => prefix + type), view.endSeq, ...args);
+    return row ? JSON.parse(String(row.data)) : undefined;
+  }
+  getStateAt(view: TranscriptSnapshot): TranscriptState {
+    const current = this.check(view);
+    // Desktop v2 kept composer choices in its catalog. At the current tail the native
+    // session facts own those choices, even before the first assistant response.
+    const desktop =
+      view.endSeq === current.endSeq
+        ? this.db
+            .prepare(`select s.title,s.title_source,e.data from session s
+      join session_entry h on h.id=s.id||':zpi-header' and json_extract(h.data,'$.version')=2
+      left join session_entry e on e.id=s.id||':runtime-model-selection' where s.id=?`)
+            .get(this.sessionId)
+        : undefined;
+    const selection = desktop?.data ? JSON.parse(String(desktop.data)).modelSelection : undefined;
+    const model = this.latest(
+      view,
+      ["model_change", "message"],
+      "and (type=? or json_extract(data,'$.role')='assistant')",
+      [`${prefix}model_change`],
+    );
+    const level = this.latest(view, ["thinking_level_change"]);
+    const thinking = selection?.options?.reasoningLevel ?? level?.thinkingLevel;
+    return {
+      model:
+        selection?.providerId && selection?.modelId
+          ? { provider: selection.providerId, modelId: selection.modelId }
+          : model
+            ? { provider: model.provider, modelId: model.modelId ?? model.model }
+            : null,
+      thinkingLevel: thinking ?? "off",
+      lastThinkingLevel:
+        thinking === "off"
+          ? (this.latest(view, ["thinking_level_change"], "and json_extract(data,'$.thinkingLevel')!='off'")
+              ?.thinkingLevel ?? "medium")
+          : (thinking ?? "medium"),
+      hasThinkingEntry: Boolean(selection?.options?.reasoningLevel || level),
+      lastMessageSeq: this.latest(view, ["message"])?.seq ?? 0,
+      lastCompactionSeq: this.latest(view, ["compaction"])?.seq ?? 0,
+      name:
+        desktop && ["generated", "custom"].includes(String(desktop.title_source))
+          ? String(desktop.title)
+          : this.latest(view, ["session_info"])?.name,
+    };
+  }
+  getContextPlan(view: TranscriptSnapshot) {
+    this.check(view);
+    const meta = this.latest(view, ["compaction"]);
+    if (!meta) return { snapshot: view, firstKeptSeq: 1 };
+    const compaction = readEntryById(this.db, this.sessionId, meta.id);
+    const boundary = readEntryById(this.db, this.sessionId, meta.firstKeptEntryId);
+    if (!boundary || !compaction || boundary.seq >= compaction.seq)
+      throw new Error("Invalid compaction boundary");
+    return { snapshot: view, firstKeptSeq: boundary.seq, compaction };
+  }
+  *readUnresolvedToolJournals(view: TranscriptSnapshot): Iterable<SessionEntry[]> {
+    this.check(view);
+    const rows = this.db
+      .prepare(`select json_extract(data,'$.data.id') as journal,
+      json_extract(data,'$.data.committed') as committed, json_extract(data,'$.data.anchorId') as anchor
+      from session_entry where session_id=? and type=? and json_extract(data,'$.customType')='zpi.streaming_tools'
+      and json_extract(data,'$.seq')<=? order by rowid`)
+      .iterate(this.sessionId, `${prefix}custom`, view.endSeq);
+    const pending = new Map<string, string | null>();
+    for (const row of rows) {
+      if (row.committed) pending.delete(String(row.journal));
+      else if (!pending.has(String(row.journal)))
+        pending.set(String(row.journal), row.anchor === null ? null : String(row.anchor));
+    }
+    if (!pending.size) return;
+    const first = Math.min(
+      ...Array.from(pending.values(), (id) => (id && this.readEntryById(id, view)?.seq) || 1),
+    );
+    yield Array.from(this.readRange(first, view.endSeq, view), ({ entry }: IndexedSessionEntry) => entry);
+  }
+  promptSnapshot(
+    provider: string,
+    model: string,
+    system: import("./transcript-store.ts").PromptSystemMessage[],
+  ) {
+    return promptSnapshot(this.db, this.sessionId, provider, model, system);
+  }
+  beginCompaction(id: string, trigger: "auto" | "manual") {
+    beginCompaction(this.db, this.sessionId, id, trigger);
+  }
+  failCompaction(id: string, reason: string) {
+    failCompaction(this.db, this.sessionId, id, reason);
+  }
+  private assistantId?: string;
+  recoverAssistantSteps() {
+    recoverAssistantSteps(this.db, this.sessionId);
+  }
+  beginAssistantStep(message: AssistantMessage) {
+    this.assistantId = beginAssistantStep(this.db, this.sessionId, message);
+  }
+  startAssistantTool(call: ToolCall, index?: number) {
+    if (this.assistantId) startAssistantTool(this.db, this.sessionId, this.assistantId, call, index);
+  }
+  settleAssistantTool(result: ToolResultMessage) {
+    if (this.assistantId) settleAssistantTool(this.db, this.sessionId, this.assistantId, result);
+  }
+  admitInput(message: UserMessage, delivery: "startNow" | "guide" | "queue") {
+    const id = message.inputId;
+    if (!id) throw new Error("Missing input ID");
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : message.content
+            .filter((c) => c.type === "text")
+            .map((c) => c.text)
+            .join("\n");
+    const now = Date.now();
+    this.db
+      .prepare(`insert into session_input(id,session_id,kind,delivery,payload,admitted_sequence,status,time_created,time_updated)
+      values(?,?,'sendText',?,?,(select coalesce(max(admitted_sequence),-1)+1 from session_input where session_id=?),'admitted',?,?)
+      on conflict(id) do update set delivery=case when excluded.delivery='startNow' then session_input.delivery else excluded.delivery end,time_updated=excluded.time_updated
+      where session_input.session_id=excluded.session_id and session_input.status='admitted'`)
+      .run(
+        id,
+        this.sessionId,
+        delivery,
+        JSON.stringify({ text, ...(Array.isArray(message.content) ? { content: message.content } : {}) }),
+        this.sessionId,
+        now,
+        now,
+      );
+    const row = this.db.prepare("select session_id,status from session_input where id=?").get(id);
+    if (row?.session_id !== this.sessionId || row.status !== "admitted")
+      throw new Error("Input ID already consumed");
+  }
+  pendingInputs() {
+    return this.db
+      .prepare(
+        "select id from session_input where session_id=? and status='admitted' order by admitted_sequence",
+      )
+      .all(this.sessionId)
+      .map((row) => String(row.id));
+  }
+  settleInputs(ids: readonly string[], status: "cancelled" | "discarded" | "failed", reason?: string) {
+    if (!ids.length) return;
+    withTransaction(this.db, () => {
+      const stmt = this.db.prepare(
+        "update session_input set status=?,status_reason=?,time_updated=? where session_id=? and id=? and status='admitted'",
+      );
+      for (const id of ids) stmt.run(status, reason ?? null, Date.now(), this.sessionId, id);
+    });
+  }
+  append(entry: SessionEntry) {
+    if (!existsSync(this.dbPath) && this.dbPath !== ":memory:")
+      throw new Error("Session database no longer exists");
+    const input =
+      entry.type === "message" && entry.message.role === "user" ? entry.message.inputId : undefined;
+    if (entry.type === "compaction") {
+      withTransaction(this.db, () => {
+        appendEntry(this.db, this.sessionId, entry);
+        clearPromptSnapshot(this.db, this.sessionId);
+      });
+      return;
+    }
+    if (!input) {
+      appendEntry(this.db, this.sessionId, entry, this.assistantId);
+      return;
+    }
+    withTransaction(this.db, () => {
+      appendEntry(this.db, this.sessionId, entry);
+      const messageID = this.latest(this.snapshot(), ["message"])?.messageId;
+      this.db
+        .prepare(`update session_input set status='promoted',promoted_message_id=?,promoted_sequence=(
+        select coalesce(max(promoted_sequence),-1)+1 from session_input where session_id=?),time_updated=?
+        where session_id=? and id=? and status='admitted'`)
+        .run(messageID ?? entry.id, this.sessionId, Date.now(), this.sessionId, input);
+    });
+  }
+  replace(header: SessionHeader, entries: Iterable<SessionEntry>) {
+    if (header.id !== this.getHeader().id) throw new Error("Cannot replace another session's transcript");
+    withTransaction(this.db, () => {
+      // A rewind can read its own source. Finish that read before replacing any rows.
+      this.db.exec(
+        "create temp table if not exists zpi_replace_entries (seq integer primary key, data text not null)",
+      );
+      this.db.exec("delete from temp.zpi_replace_entries");
+      const stage = this.db.prepare("insert into temp.zpi_replace_entries(data) values(?)");
+      for (const entry of entries) stage.run(JSON.stringify(entry));
+      // Prior projections may refer to messages or system prompts removed by the replacement.
+      clearPromptSnapshot(this.db, this.sessionId);
+      this.db.prepare("delete from message where session_id=?").run(this.sessionId);
+      this.db
+        .prepare(
+          "delete from session_entry where session_id=? and (type glob 'zpi/transcript/*' or type in ('runtime/model_selection','zpi/generation','zpi/compacting','zpi/pending_write'))",
+        )
+        .run(this.sessionId);
+      // Moving a draft changes workspace identity. Editing history in its existing workspace does not.
+      this.db
+        .prepare("update session set path=?, directory=?, project_id=? where id=? and directory<>?")
+        .run(header.cwd, header.cwd, sessionProjectId(header.cwd), this.sessionId, header.cwd);
+      this.db
+        .prepare(`update session set time_updated=?, time_compacting=null, title_message_id=null,
+          title=case when title_source in ('custom','first_input') then 'Untitled session' else title end,
+          title_source=case when title_source='custom' then 'first_input' else title_source end where id=?`)
+        .run(Date.now(), this.sessionId);
+      this.db
+        .prepare("update session_input set promoted_message_id=null where session_id=? and status='promoted'")
+        .run(this.sessionId);
+      for (const row of this.db.prepare("select data from temp.zpi_replace_entries order by seq").iterate()) {
+        const entry: SessionEntry = JSON.parse(String(row.data));
+        appendEntry(this.db, this.sessionId, entry);
+        if (entry.type === "message" && entry.message.role === "user" && entry.message.inputId)
+          this.db
+            .prepare(
+              "update session_input set promoted_message_id=(select json_extract(data,'$.messageId') from session_entry where id=?) where session_id=? and id=? and status='promoted'",
+            )
+            .run(JSON.stringify([this.sessionId, entry.id]), this.sessionId, entry.message.inputId);
+      }
+      this.db
+        .prepare(`update session_input set status='discarded',status_reason='transcript_replaced',time_updated=?
+        where session_id=? and status='promoted' and promoted_message_id is null`)
+        .run(Date.now(), this.sessionId);
+      this.db.exec("delete from temp.zpi_replace_entries");
+      const now = Date.now();
+      this.db
+        .prepare(
+          "insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,'zpi/generation',?,?,?)",
+        )
+        .run(randomUUID(), this.sessionId, now, now, JSON.stringify(randomUUID()));
+    });
+  }
+}

@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
@@ -353,36 +355,41 @@ it("shutdown surfaces subagent failure only after other live owners and resource
   }
 });
 
-it("shutdown reports all cleanup errors after attempting every history index", async () => {
+it("shutdown reports unrecovered writes from each session alongside other owners' cleanup errors", async () => {
   const f = await fixture();
-  await run(f, "seed");
   const other = await f.host.createSession(null);
-  const owner = f.host as unknown as { indexes: Map<string, { flush(): void }> };
-  const firstError = new Error("subagent cleanup failed");
-  const firstIndexError = new Error("first index failed");
-  const secondIndexError = new Error("second index failed");
-  const subagentClose = vi.spyOn(f.host.plugins.collaboration, "close").mockRejectedValue(firstError);
-  const firstIndex = vi
-    .spyOn(owner.indexes.get(f.session.id) as { flush(): void }, "flush")
-    .mockImplementation(() => {
-      throw firstIndexError;
-    });
-  const secondIndex = vi
-    .spyOn(owner.indexes.get(other.id) as { flush(): void }, "flush")
-    .mockImplementation(() => {
-      throw secondIndexError;
-    });
+  const cache = new DatabaseSync(join(f.dir, "history.sqlite"));
+  const pluginError = new Error("subagent cleanup failed");
+  const subagentClose = vi.spyOn(f.host.plugins.collaboration, "close").mockRejectedValue(pluginError);
   try {
+    cache.exec(
+      "CREATE TRIGGER fail_append BEFORE INSERT ON transcript_entries BEGIN SELECT RAISE(ABORT, NEW.entry_id); END",
+    );
+    const ids = [f.session.id, other.id];
+    for (const id of ids) {
+      const index = f.host["indexes"].get(id);
+      if (!index) throw new Error("Missing fixture history index");
+      await expect(
+        index.appendAsync({
+          id,
+          parentId: index.data.parentId,
+          timestamp: new Date(0).toISOString(),
+          type: "message",
+          message: { role: "user", content: "pending", timestamp: 0 },
+        }),
+      ).rejects.toThrow(id);
+      await expect(index.flush()).rejects.toThrow(id);
+    }
     await expect(f.host.close()).rejects.toMatchObject({
-      errors: expect.arrayContaining([firstError, firstIndexError, secondIndexError]),
+      errors: expect.arrayContaining([
+        pluginError,
+        ...ids.map((id) => expect.objectContaining({ message: id })),
+      ]),
     });
-    expect(firstIndex).toHaveBeenCalled();
-    expect(secondIndex).toHaveBeenCalled();
     expect(f.host.activeRuns.size).toBe(0);
   } finally {
+    cache.close();
     subagentClose.mockRestore();
-    firstIndex.mockRestore();
-    secondIndex.mockRestore();
     await f.host.close();
   }
 });

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -419,20 +420,20 @@ Original prompt`,
     expect(await fs.readFile(original.filePath, "utf8")).toBe("Original");
     expect(await fs.readFile(other.filePath, "utf8")).toBe("Other");
   });
-  it.skipIf(process.platform === "darwin")(
-    "selects one casefold duplicate deterministically and diagnoses it without changing files",
-    async () => {
-      await put("review.md", "Lowercase");
-      await put("Review.md", "Uppercase");
-      await put("tools/a.md", "Nested lowercase");
-      await put("Tools/A.md", "Nested uppercase");
-      const result = await store.list();
-      expect(result.commands.map((command) => command.name)).toEqual(["/Review", "/Tools/A"]);
-      expect(result.diagnostics.filter((item) => item.code === "duplicate_name")).toHaveLength(2);
-      expect(await fs.readFile(join(root, "review.md"), "utf8")).toBe("Lowercase");
-      expect(await fs.readFile(join(root, "tools/a.md"), "utf8")).toBe("Nested lowercase");
-    },
-  );
+  it("selects one casefold duplicate deterministically and diagnoses it without changing files", async ({
+    skip,
+  }) => {
+    await put("review.md", "Lowercase");
+    if (existsSync(join(root, "Review.md"))) skip("Requires a case-sensitive filesystem");
+    await put("Review.md", "Uppercase");
+    await put("tools/a.md", "Nested lowercase");
+    await put("Tools/A.md", "Nested uppercase");
+    const result = await store.list();
+    expect(result.commands.map((command) => command.name)).toEqual(["/Review", "/Tools/A"]);
+    expect(result.diagnostics.filter((item) => item.code === "duplicate_name")).toHaveLength(2);
+    expect(await fs.readFile(join(root, "review.md"), "utf8")).toBe("Lowercase");
+    expect(await fs.readFile(join(root, "tools/a.md"), "utf8")).toBe("Nested lowercase");
+  });
   it("retains editable legacy names with an invocation diagnostic", async () => {
     await put("tools/Legacy Name.md", "Legacy");
     const result = await store.list();

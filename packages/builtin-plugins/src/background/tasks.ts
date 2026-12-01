@@ -143,13 +143,17 @@ export class BackgroundTasks {
         signal?.throwIfAborted();
         if (this.closing) throw new Error("busy: 后台任务正在关闭");
         if (!params.command.trim()) return textResult("");
-        const directory = join(this.dir, "agent", "tool-output", sessionId);
+        const directory =
+          context?.sessionManager.getToolOutputDirectory(join(this.dir, "agent"), sessionId) ??
+          join(this.dir, "agent", "tool-output", sessionId);
         await mkdir(directory, { recursive: true });
         const taskId = `exec_${randomUUID()}`;
         const outputPath = join(directory, `${taskId}.log`);
         const file = await open(outputPath, "wx", 0o600);
         const environment = getShellEnv();
         for (const key of [
+          "PI_SESSION_LOCATOR",
+          "ZPI_SESSION_LOCATOR",
           "PI_SESSION_ID",
           "PI_SESSION_FILE",
           "PI_PROVIDER",
@@ -164,7 +168,10 @@ export class BackgroundTasks {
           delete environment[key];
         environment.ZPI_SESSION_ID = sessionId;
         const sessionFile = context?.sessionManager.getSessionFile();
-        if (sessionFile) environment.ZPI_SESSION_FILE = sessionFile;
+        if (sessionFile) {
+          environment.ZPI_SESSION_FILE = context?.sessionManager.getDatabasePath() ?? sessionFile;
+          environment.ZPI_SESSION_LOCATOR = sessionFile;
+        }
         if (context?.model) {
           environment.ZPI_PROVIDER = context.model.provider;
           environment.ZPI_MODEL = context.model.id;

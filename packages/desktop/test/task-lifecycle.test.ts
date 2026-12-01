@@ -1,8 +1,9 @@
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
+import { readHistory, sessionStoreAt } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 it("cache failure before accepting a run preserves the draft and releases the running state", async () => {
@@ -38,12 +39,12 @@ it("running tasks reject archive/restore/delete while metadata rename and pin pr
   const first = await f.host.startRun({ sessionId: id, text: "original input" });
   await expect.poll(() => f.host.getSessionSnapshot(id).view.runs[0].orderedBlocks.length).toBe(1);
   const before = f.host.getSessionSnapshot(id).view.runs;
-  const file = join(f.dir, "agent", "sessions", f.a.id, `${id}.jsonl`);
-  const context = await readFile(file, "utf8");
+  const file = f.host.sessionPath(id);
+  const context = readHistory(file);
   f.host.renameSession(id, "手动任务名");
   f.host.setSessionPinned(id, true);
   expect(f.host.getSessionSnapshot(id).view.runs).toEqual(before);
-  expect(await readFile(file, "utf8")).toEqual(context);
+  expect(readHistory(file)).toEqual(context);
   await expect(f.host.archiveSession(id)).rejects.toThrow("请先停止运行");
   await expect(f.host.restoreSession(id)).rejects.toThrow("请先停止运行");
   await expect(f.host.deleteSession(id)).rejects.toThrow("请先停止运行");
@@ -103,14 +104,17 @@ it("damaged tasks are listed for deletion, cannot restore, and deletion removes 
     done(response);
   });
   const id = (await f.host.createSession(f.a.id)).id;
+  const file = f.host.sessionPath(id);
   await f.host.close();
-  const file = join(f.dir, "agent", "sessions", f.a.id, `${id}.jsonl`);
   const attachments = join(f.dir, "agent", "attachments", id);
   const snapshots = join(f.dir, "agent", "tool-output", id);
   await mkdir(attachments, { recursive: true });
   await mkdir(snapshots, { recursive: true });
   await writeFile(join(snapshots, "before.txt"), "snapshot");
-  await writeFile(file, "broken header\n");
+  const store = sessionStoreAt(file);
+  store.db
+    .prepare("UPDATE session_entry SET data=? WHERE session_id=? AND type='zpi/header'")
+    .run("broken header", id);
   const reopened = new SessionHost(f.dir, f.settings, join(f.dir, "agent"), undefined, undefined);
   await reopened.init();
   cleanup.push(() => reopened.close());
@@ -120,13 +124,8 @@ it("damaged tasks are listed for deletion, cannot restore, and deletion removes 
   reopened.saveDraft(id, { text: "draft", selection: [1, 1], fileReferences: [], revision: 1 });
   await writeFile(join(attachments, "orphan.png"), "image");
   await reopened.deleteSession(id);
-  for (const path of [
-    file,
-    `${file}.index.json`,
-    attachments,
-    snapshots,
-    join(f.dir, "drafts", `${id}.json`),
-  ])
+  expect(store.db.prepare("SELECT 1 FROM session WHERE id=?").get(id)).toBeUndefined();
+  for (const path of [attachments, snapshots, join(f.dir, "drafts", `${id}.json`)])
     await expect(access(path)).rejects.toThrow();
   expect(reopened.listArchivedSessions()).toEqual([]);
   expect(f.settings.state.listProjects().some((p) => p.path === f.a.path)).toBe(true);

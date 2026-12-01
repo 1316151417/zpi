@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaultMemorySettings } from "@zpi-dev/builtin-plugins/memory/types";
 import { SessionManager } from "@zpi-dev/coding-agent";
@@ -6,6 +6,7 @@ import { expect, test, vi } from "vitest";
 import { chunk, done, fakeModel, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
 test("a successful history edit invalidates old memory evidence after the replacement commits", async () => {
   const f = await fixture();
@@ -18,8 +19,8 @@ test("a successful history edit invalidates old memory evidence after the replac
   const invalidation = vi
     .spyOn(f.host.plugins.longMemory, "invalidateSource")
     .mockImplementation(async (id) => {
-      expect(f.host.sessionPath(id)).not.toBe(previousPath);
-      transcriptAtInvalidation = await readFile(f.host.sessionPath(id), "utf8");
+      expect(f.host.sessionPath(id)).toBe(previousPath);
+      transcriptAtInvalidation = readHistory(f.host.sessionPath(id));
       return invalidate(id);
     });
   await f.host.editUserMessage(f.session.id, original.runId, { text: "REPLACEMENT PREFERENCE" });
@@ -37,14 +38,14 @@ test("a rejected history edit retains the original history and does not withdraw
   const original = f.host.getSessionSnapshot(f.session.id).view.runs.at(-1);
   if (!original) throw new Error("Expected original run");
   const previousPath = f.host.sessionPath(f.session.id);
-  const bytes = await readFile(previousPath);
+  const bytes = readHistory(previousPath);
   const invalidation = vi.spyOn(f.host.plugins.longMemory, "invalidateSource");
   await expect(f.host.editUserMessage(f.session.id, original.runId, { text: "/compact" })).rejects.toThrow(
     "历史消息不能替换为 /compact",
   );
   expect(invalidation).not.toHaveBeenCalled();
   expect(f.host.sessionPath(f.session.id)).toBe(previousPath);
-  expect(await readFile(previousPath)).toEqual(bytes);
+  expect(readHistory(previousPath)).toEqual(bytes);
 });
 
 test("deleting a conversation withdraws its memory source before removing durable history", async () => {
@@ -55,7 +56,7 @@ test("deleting a conversation withdraws its memory source before removing durabl
     .spyOn(f.host.plugins.longMemory, "invalidateSource")
     .mockImplementation(async (id) => {
       expect(f.settings.state.getTask(id)).toBeDefined();
-      expect(await readFile(f.host.sessionPath(id), "utf8")).toContain("A source to delete.");
+      expect(readHistory(f.host.sessionPath(id))).toContain("A source to delete.");
       return invalidate(id);
     });
   await f.host.deleteSession(f.session.id);

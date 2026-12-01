@@ -1,6 +1,6 @@
 {
   "name": "@zpi-dev/workspace",
-  "version": "0.3.47",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -11,6 +11,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit && biome check .",
+    "migrate:sessions": "tsx --conditions=development scripts/migrate-sessions.ts",
     "format": "biome check --write .",
     "test:unit": "npm run test:safety && vitest run",
     "test:desktop": "npm run test:safety && npm run build && node scripts/test-desktop.ts",

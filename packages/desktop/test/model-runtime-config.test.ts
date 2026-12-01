@@ -133,7 +133,12 @@ test("ChatGPT selects Responses and retains its lazy request-time credential get
     baseUrl: "https://models.example/v1",
     apiKey: "",
     getApiKey,
-    models: expectedModels().map((model) => ({ ...model, api: "openai-responses", auth: "chatgpt" })),
+    models: expectedModels().map((model) => ({
+      ...model,
+      name: model.id,
+      api: "openai-responses",
+      auth: "chatgpt",
+    })),
   });
   expect(getApiKey).not.toHaveBeenCalled();
   expect(await configured.getApiKey?.()).toBe("first-token");

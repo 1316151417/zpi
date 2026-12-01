@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Page } from "@playwright/test";
 import { StateStore } from "../packages/desktop/src/main/state-store.ts";
 import { openStorageGeneration } from "../packages/desktop/src/main/storage-generation.ts";
@@ -18,12 +18,17 @@ export function seedHistory(
   options: Parameters<typeof seedStoredHistory>[4] = {},
 ) {
   const storage = openStorageGeneration(dir, (directory) => {
-    new StateStore(join(directory, "state.sqlite")).close();
+    new StateStore(join(directory, "state.sqlite"), join(dir, "v2", "tasks-index.sqlite")).close();
   });
   try {
-    const state = new StateStore(join(storage.directory, "state.sqlite"));
+    const state = new StateStore(
+      join(storage.directory, "state.sqlite"),
+      join(dir, "v2", "tasks-index.sqlite"),
+    );
     try {
-      return seedStoredHistory(state, storage.directory, cwd, calls, options);
+      if (options?.projectId && !state.listProjects().some((p) => p.id === options.projectId))
+        state.upsertProject({ id: options.projectId, name: basename(cwd), path: cwd, updatedAt: Date.now() });
+      return seedStoredHistory(state, storage.directory, cwd, calls, options, dir);
     } finally {
       state.close();
     }

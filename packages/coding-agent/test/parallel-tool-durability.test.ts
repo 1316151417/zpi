@@ -1,4 +1,4 @@
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createAgentSession,
@@ -9,6 +9,7 @@ import {
 import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { chunk, deferred, done, fakeConfig, fakeServer, send } from "../../../tests/fake-server.ts";
+import { copySession, storedRows } from "./helpers/session-database.ts";
 import { cleanup, directory } from "./helpers/session-fixture.ts";
 
 for (const writeFirst of [true, false]) {
@@ -87,8 +88,8 @@ for (const writeFirst of [true, false]) {
         ),
       ).toEqual(calls.map((call) => call.id));
       // Copy only durable bytes, as if the process died while the other call was pending.
-      const snapshot = join(cwd, "crash-snapshot.jsonl");
-      await copyFile(manager.getSessionFile() as string, snapshot);
+      const copy = copySession(manager, join(cwd, "crash-snapshot.sqlite"));
+      const snapshot = copy.getSessionFile() as string;
       const recovered = SessionManager.open(snapshot).buildSessionContext().messages;
       const results = recovered.filter((message) => message.role === "toolResult");
       expect(results.map((message) => message.toolCallId)).toEqual(calls.map((call) => call.id));
@@ -97,9 +98,9 @@ for (const writeFirst of [true, false]) {
         isError: true,
         details: { reason: "unknown_execution_state" },
       });
-      const recoveredBytes = await readFile(snapshot, "utf8");
+      const recoveredBytes = storedRows(copy);
       SessionManager.open(snapshot);
-      expect(await readFile(snapshot, "utf8")).toBe(recoveredBytes);
+      expect(storedRows(copy)).toEqual(recoveredBytes);
       expect(executions).toBe(1);
       await writeFile(join(cwd, "created.txt"), "inspected after interruption");
       const resumed = await createAgentSession({

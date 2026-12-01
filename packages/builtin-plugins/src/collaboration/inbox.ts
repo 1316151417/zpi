@@ -17,7 +17,7 @@ export class CollaborationInbox {
     if (!active || active.aborted) return false;
     if (active.session?.steer(text)) return true;
     const pending = this.pending.get(id) ?? [];
-    pending.push({ sessionId: id, text });
+    pending.push({ sessionId: id, deliveryId: randomUUID(), text });
     this.pending.set(id, pending);
     return true;
   }
@@ -74,6 +74,7 @@ export class CollaborationInbox {
               )
             : input.text,
           {
+            fromInbox: true,
             queueOnly: !!input.subagentNotification && !input.backgroundNotification,
             inputId: input.deliveryId,
           },

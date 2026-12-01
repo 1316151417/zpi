@@ -107,6 +107,7 @@ export class AgentSession {
   private hooks: SessionHooks;
   private manager: SessionManager;
   private steering: import("@zpi-dev/ai").UserMessage[] = [];
+  private queuedFollowUps = new WeakSet<import("@zpi-dev/ai").UserMessage>();
   private pendingMessages: import("@zpi-dev/ai").UserMessage[] = [];
   private allTools: Map<string, AgentTool>;
   private listeners = new Set<(event: AgentSessionEvent) => void>();
@@ -204,8 +205,10 @@ export class AgentSession {
         messages: manager.buildSessionContext().messages,
         tools: activeTools,
       },
-      streamFn: (m, c, o) => {
+      streamFn: async (m, c, o) => {
+        c = await this.manager.prepareRequest(m, c);
         extensions.beforeModelRequest?.(m, c);
+        await this.manager.beginAssistantStep(emptyAssistant(m));
         return this.streamWithRecovery(m, c, o);
       },
       transformContext: async (messages) => {
@@ -641,6 +644,7 @@ export class AgentSession {
   private async summarize(manual: boolean, instructions: string, signal?: AbortSignal): Promise<void> {
     const id = randomUUID();
     const origin = manual ? "manual" : "auto";
+    await this.manager.beginCompaction(id, origin);
     this.notify({ type: "compaction", id, status: "running", origin });
     try {
       await this.onCompaction?.("before", { manual, instructions }, signal);
@@ -648,6 +652,7 @@ export class AgentSession {
       await this.onCompaction?.("after", { manual, instructions }, signal);
       this.notify({ type: "compaction", id, status: "completed", origin });
     } catch (error) {
+      await this.manager.failCompaction(id, error instanceof Error ? error.message : String(error));
       this.notify({
         type: "compaction",
         id,
@@ -878,6 +883,12 @@ export class AgentSession {
     } catch (e) {
       return Promise.reject(e);
     }
+    const input: import("@zpi-dev/ai").UserMessage = {
+      role: "user",
+      content: options.images?.length ? [{ type: "text", text }, ...options.images] : text,
+      timestamp: Date.now(),
+      ...(options.inputId ? { inputId: options.inputId } : {}),
+    };
     this.active = "prompt";
     this.hooks.beginRun();
     this.performance.begin();
@@ -888,6 +899,7 @@ export class AgentSession {
     this.compactController = new AbortController();
     this.running = Promise.resolve()
       .then(async () => {
+        if (input.inputId) this.manager.admitInput(input, "startNow");
         if (this.abortRequested) return;
         const signal = this.compactController?.signal;
         const hookMessages = await this.hooks.preparePrompt(text, signal);
@@ -896,15 +908,7 @@ export class AgentSession {
         if (signal?.aborted) return;
         await this.checkCompaction(signal, true);
         if (signal?.aborted) return;
-        await this.agent.prompt([
-          ...hookMessages,
-          {
-            role: "user",
-            content: options.images?.length ? [{ type: "text", text }, ...options.images] : text,
-            timestamp: Date.now(),
-            ...(options.inputId ? { inputId: options.inputId } : {}),
-          },
-        ]);
+        await this.agent.prompt([...hookMessages, input]);
         while (!signal?.aborted) {
           const last = this.messages.findLast((message) => message.role === "assistant");
           if (last?.role === "assistant" && (await this.waitForRetry(last, signal))) {
@@ -922,6 +926,10 @@ export class AgentSession {
             await this.agent.prompt(this.steering.splice(0));
             continue;
           }
+          if (this.pendingMessages.some((message) => this.queuedFollowUps.has(message)) && !signal?.aborted) {
+            await this.agent.prompt(this.pendingMessages.splice(0));
+            continue;
+          }
           if (!compacted) break;
           await this.agent.continue();
         }
@@ -937,8 +945,16 @@ export class AgentSession {
         this.retryCurrentRequest = undefined;
         this.active = undefined;
         this.running = undefined;
+        const unconsumed = [input, ...this.steering, ...this.pendingMessages].flatMap((message) =>
+          message.inputId ? [message.inputId] : [],
+        );
         this.steering = [];
         this.pendingMessages = [];
+        this.manager.settleInputs(
+          unconsumed,
+          this.abortRequested ? "cancelled" : "discarded",
+          this.abortRequested ? "turn_cancelled" : "turn_ended",
+        );
         this.notify({ type: "agent_settled" });
       });
     return this.running;
@@ -948,6 +964,8 @@ export class AgentSession {
     text: string,
     options: {
       queueOnly?: boolean;
+      /** The host inbox retains this notification if the current generation ends. */
+      fromInbox?: boolean;
       inputId?: string;
       userGuide?: UserGuide;
       images?: ImageContent[];
@@ -958,15 +976,22 @@ export class AgentSession {
     if ((!text.trim() && !options.images?.length) || (!options.queueOnly && text.length > 100000))
       throw new Error("Invalid steering input");
     if (this.active !== "prompt" || this.disposed || this.abortRequested) return false;
-    (options.queueOnly ? this.pendingMessages : this.steering).push({
+    const message: import("@zpi-dev/ai").UserMessage = {
       role: "user",
       content: options.images?.length
         ? [{ type: "text", text: withReferences(text, options.fileReferences) }, ...options.images]
         : withReferences(text, options.fileReferences),
       timestamp: Date.now(),
-      ...(options.inputId ? { inputId: options.inputId } : {}),
+      inputId: options.inputId ?? randomUUID(),
       ...(options.userGuide ? { userGuide: options.userGuide } : {}),
-    });
+    };
+    if (!options.fromInbox) {
+      this.manager.admitInput(message, options.queueOnly ? "queue" : "guide");
+      // An identified queue command schedules a follow-up turn. Opportunistic mail
+      // supplied to steer(queueOnly) is consumed only if the current turn continues.
+      if (options.queueOnly && options.inputId) this.queuedFollowUps.add(message);
+    }
+    (options.queueOnly ? this.pendingMessages : this.steering).push(message);
     return true;
   }
   async abort(): Promise<void> {

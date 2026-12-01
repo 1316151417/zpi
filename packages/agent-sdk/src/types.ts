@@ -164,7 +164,9 @@ export type HookEvent =
   | "PostCompact";
 export interface BaseHookInput {
   session_id: string;
+  /** Local SQLite database path when the session has local storage. */
   transcript_path: string;
+  session_locator?: string;
   cwd: string;
 }
 export interface SessionStartHookInput extends BaseHookInput {

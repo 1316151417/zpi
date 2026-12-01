@@ -1,22 +1,27 @@
-import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
-import type { SessionEntry, SessionHeader } from "@zpi-dev/coding-agent";
-import { type GenerationHooks, HistoryIndex, type HistoryMetadata } from "./history-index.ts";
-import type { HistoryCommand } from "./history-worker.ts";
+import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
+import type { PromptSystemMessage } from "@zpi-dev/coding-agent";
+import { type SessionEntry, type SessionHeader, sessionLocator } from "@zpi-dev/coding-agent";
+import { HistoryIndex, type HistoryMetadata, type OnHistoryReplaced } from "./history-index.ts";
+import type { ForkHistory, HistoryCommand } from "./history-worker.ts";
+import { stageTranscript } from "./transcript-copy.ts";
 
 /** Owns the only history writer. The main process uses a separate read-only cache connection. */
 export class HistoryStorage {
   private worker?: Worker;
   private reader?: DatabaseSync;
+  private sessions?: DatabaseSync;
   private starting?: Promise<void>;
-  private closed = false;
+  private closing?: Promise<void>;
+  private workerFailure?: Error;
   private sequence = 0;
   private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   private readonly database: string;
-  constructor(database: string) {
+  readonly sessionDatabase: string;
+  constructor(database: string, sessionDatabase = join(dirname(database), "cli", "db", "db.sqlite")) {
+    this.sessionDatabase = sessionDatabase;
     this.database = database;
   }
   start(): Promise<void> {
@@ -26,7 +31,7 @@ export class HistoryStorage {
           import.meta.url.endsWith(".ts") ? "./history-worker.ts" : "./history-worker.js",
           import.meta.url,
         ),
-        { workerData: { database: this.database } },
+        { workerData: { database: this.database, sessionDatabase: this.sessionDatabase } },
       );
       this.worker.on("message", (message: { id: number; result?: unknown; error?: string }) => {
         const job = this.pending.get(message.id);
@@ -36,19 +41,24 @@ export class HistoryStorage {
         else job.resolve(message.result);
       });
       const fail = (error: Error) => {
-        this.closed = true;
-        for (const job of this.pending.values()) job.reject(error);
+        this.workerFailure ??= error;
+        for (const job of this.pending.values()) job.reject(this.workerFailure);
         this.pending.clear();
       };
       this.worker.on("error", fail);
-      this.worker.on("exit", (code) => fail(new Error(`storage: History worker exited (${code})`)));
+      this.worker.on("exit", (code) => {
+        if (!this.closing || this.pending.size) fail(new Error(`storage: History worker exited (${code})`));
+      });
       await this.request<void>({ type: "init" });
       this.reader = new DatabaseSync(this.database, { readOnly: true });
+      this.sessions = new DatabaseSync(this.sessionDatabase);
+      this.sessions.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000");
     })();
     return this.starting;
   }
   request<T = HistoryMetadata>(command: HistoryCommand): Promise<T> {
-    if (!this.worker || (this.closed && command.type !== "close"))
+    if (this.workerFailure) return Promise.reject(this.workerFailure);
+    if (!this.worker || (this.closing && command.type !== "close"))
       return Promise.reject(new Error("storage: History worker is unavailable"));
     return new Promise<T>((resolve, reject) => {
       const id = ++this.sequence;
@@ -61,11 +71,30 @@ export class HistoryStorage {
       }
     });
   }
-  async open(path: string, hooks?: GenerationHooks, header?: SessionHeader): Promise<WorkerHistoryIndex> {
+  async open(
+    path: string,
+    onReplaced?: OnHistoryReplaced,
+    header?: SessionHeader,
+    parentId?: string,
+    taskType?: string,
+    fork?: ForkHistory,
+    expectedId?: string,
+  ): Promise<WorkerHistoryIndex> {
     await this.start();
-    const metadata = await this.request(header ? { type: "create", path, header } : { type: "load", path });
-    if (!this.reader) throw new Error("storage: Missing history reader");
-    return new WorkerHistoryIndex(metadata, this.reader, this, hooks);
+    const metadata = await this.request(
+      header
+        ? {
+            type: "create",
+            path: sessionLocator(this.sessionDatabase, header.id),
+            header,
+            parentId,
+            taskType,
+            fork,
+          }
+        : { type: "load", path, parentId, taskType, expectedId },
+    );
+    if (!this.reader || !this.sessions) throw new Error("storage: Missing history reader");
+    return new WorkerHistoryIndex(metadata, this.reader, this.sessions, this, onReplaced);
   }
   async forget(path: string): Promise<void> {
     await this.request<void>({ type: "forget", path });
@@ -73,17 +102,25 @@ export class HistoryStorage {
   async forgetTask(taskId: string): Promise<void> {
     await this.request<void>({ type: "forget-task", taskId });
   }
-  async close(): Promise<void> {
-    if (!this.starting) return;
+  close(): Promise<void> {
+    this.closing ??= this.closeResources().finally(() => {
+      this.closing = undefined;
+    });
+    return this.closing;
+  }
+  private async closeResources(): Promise<void> {
+    if (!this.worker) return;
     try {
       await this.starting;
-      if (!this.closed) {
-        this.closed = true;
-        await this.request<void>({ type: "close" });
-      }
+      // Commands already posted run before close, including writes whose acknowledgements are pending.
+      const errors = await this.request<Error[]>({ type: "close" });
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, "Failed to persist session history");
     } finally {
       this.reader?.close();
-      await this.worker?.terminate();
+      this.sessions?.close();
+      await this.worker.terminate();
+      this.sessions = undefined;
       this.reader = undefined;
       this.worker = undefined;
     }
@@ -92,12 +129,40 @@ export class HistoryStorage {
 
 export class WorkerHistoryIndex extends HistoryIndex {
   private readonly storage: HistoryStorage;
-  private readonly hooks?: GenerationHooks;
-  constructor(metadata: HistoryMetadata, db: DatabaseSync, storage: HistoryStorage, hooks?: GenerationHooks) {
-    super(metadata.path, db, undefined, true);
+  constructor(
+    metadata: HistoryMetadata,
+    db: DatabaseSync,
+    sessions: DatabaseSync,
+    storage: HistoryStorage,
+    onReplaced?: OnHistoryReplaced,
+  ) {
+    super(metadata.path, db, onReplaced, true, sessions);
     this.storage = storage;
-    this.hooks = hooks;
     this.adoptMetadata(metadata);
+  }
+  override promptSnapshot(provider: string, model: string, system: PromptSystemMessage[]) {
+    return this.storage.request<PromptSystemMessage[]>({
+      type: "prompt-snapshot",
+      path: this.path,
+      provider,
+      model,
+      system,
+    });
+  }
+  override beginCompaction(id: string, trigger: "manual" | "auto") {
+    return this.storage.request<void>({ type: "compact-start", path: this.path, id, trigger });
+  }
+  override failCompaction(id: string, reason: string) {
+    return this.storage.request<void>({ type: "compact-fail", path: this.path, id, reason });
+  }
+  override beginAssistantStep(message: AssistantMessage) {
+    return this.storage.request<void>({ type: "assistant-start", path: this.path, message });
+  }
+  override startAssistantTool(call: ToolCall, index?: number) {
+    return this.storage.request<void>({ type: "tool-start", path: this.path, call, index });
+  }
+  override settleAssistantTool(result: ToolResultMessage) {
+    return this.storage.request<void>({ type: "tool-settle", path: this.path, result });
   }
   override append(): never {
     throw new Error("storage: History writes must be awaited");
@@ -108,7 +173,7 @@ export class WorkerHistoryIndex extends HistoryIndex {
   override async load(): Promise<void> {
     this.adoptMetadata(await this.storage.request({ type: "load", path: this.path }));
   }
-  override async flush(): Promise<void> {
+  async flush(): Promise<void> {
     this.adoptMetadata(await this.storage.request({ type: "flush", path: this.path }));
   }
   async appendAsync(entry: SessionEntry): Promise<void> {
@@ -119,29 +184,20 @@ export class WorkerHistoryIndex extends HistoryIndex {
     entries: Iterable<SessionEntry>,
     options?: { remapIds?: boolean },
   ): Promise<void> {
-    const token = randomUUID();
-    const path = join(dirname(this.path), `${header.id}.generation-${randomUUID()}.jsonl`);
-    this.hooks?.prepare(this.path, path, header);
-    let metadata: HistoryMetadata;
+    const staged = await stageTranscript(entries);
     try {
-      await this.storage.request<void>({
-        type: "stage-start",
-        token,
-        path,
-        header,
-        remapIds: options?.remapIds,
-      });
-      // One acknowledged record at a time bounds queued structured clones and spool memory.
-      for (const entry of entries) await this.storage.request<void>({ type: "stage-entry", token, entry });
-      metadata = await this.storage.request({ type: "stage-finish", token });
-    } catch (error) {
-      await this.storage.request<void>({ type: "stage-cancel", token }).catch(() => {});
-      throw error;
+      this.adoptMetadata(
+        await this.storage.request({
+          type: "replace",
+          path: this.path,
+          header,
+          spool: staged.path,
+          remapIds: options?.remapIds,
+        }),
+      );
+      this.onReplaced?.(this.path, this.getHeader());
     } finally {
-      // Worker exit cannot acknowledge cancellation; reclaim its owned spool here too.
-      await rm(`${path}.${token}.entries.tmp`, { force: true });
+      await staged.close();
     }
-    this.hooks?.commit(this.path, path, metadata.data.header, metadata.data.size);
-    this.adoptMetadata(metadata);
   }
 }

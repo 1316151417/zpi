@@ -1,22 +1,27 @@
-import { randomUUID } from "node:crypto";
-import { closeSync, createReadStream, fsyncSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
-import { contentText, isJsonObject } from "@zpi-dev/ai";
+import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
+import { contentText, isJsonObject, type UserMessage } from "@zpi-dev/ai";
 import type {
   IndexedSessionEntry,
+  PromptSystemMessage,
   TranscriptContextPlan,
   TranscriptSnapshot,
   TranscriptState,
   TranscriptStore,
 } from "@zpi-dev/coding-agent";
 import {
+  importTranscriptRecords,
   maxSessionEntryBytes,
+  openSessionDatabase,
+  parseSessionLocator,
   type SessionEntry,
   type SessionHeader,
-  syncDirectory,
+  SqliteTranscriptStore,
 } from "@zpi-dev/coding-agent";
 import { entryFileChange } from "./file-changes.ts";
+import { readTranscriptRecords } from "./transcript-copy.ts";
 import { deleteTranscriptIndex, ensureTranscriptSchema, transcriptPathKey } from "./transcript-schema.ts";
 import {
   decodeTranscriptEntry,
@@ -30,10 +35,7 @@ export interface Span {
   start: number;
   end: number;
 }
-export interface GenerationHooks {
-  prepare(oldPath: string, newPath: string, header: SessionHeader): void;
-  commit(oldPath: string, newPath: string, header: SessionHeader, watermark: number): void;
-}
+export type OnHistoryReplaced = (path: string, header: SessionHeader) => void;
 export interface RunBoundary {
   start: Span;
   end?: Span;
@@ -41,26 +43,23 @@ export interface RunBoundary {
   auxiliary?: boolean;
   runId: string;
 }
-export interface IndexData {
+interface IndexData {
   header: TranscriptHeader;
   parentId: string | null;
   size: number;
-  modified: number;
   cacheRead: number;
   cacheInput: number;
   lastActivityAt?: number;
-  diagnostic?: string;
 }
 export interface HistoryMetadata {
   path: string;
   data: IndexData;
   seq: number;
-  currentRun: string;
-  state: TranscriptState;
 }
 type Row = Record<string, string | number | null>;
 // Rebuild truncated search projections without changing the authoritative transcript or SQL schema.
-const projectionVersion = "reasoning-v2-search-v2";
+const projectionVersion = "sqlite-session-v1";
+const pageByteLimit = 2 * 1024 * 1024;
 const initialState = (): TranscriptState => ({
   model: null,
   thinkingLevel: "off",
@@ -72,34 +71,60 @@ const initialState = (): TranscriptState => ({
 const isThinkingLevel = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 128 && value === value.trim();
 
-/** JSONL is authoritative. SQLite stores normalized offsets and small derived projections only. */
+/** Desktop run boundaries and view projections can be rebuilt from the CLI session database. */
 export class HistoryIndex implements TranscriptStore {
   data!: IndexData;
   readBytes = 0;
   private seq = 0;
   private currentRun = "";
-  private writeError?: unknown;
+  writeError?: Error;
   private state = initialState();
   path: string;
   readonly db: DatabaseSync;
   key: string;
-  private generationHooks?: GenerationHooks;
+  protected readonly onReplaced?: OnHistoryReplaced;
   private missingDerivedTables = false;
   private batchStatements?: Map<string, StatementSync>;
-  constructor(path: string, db: DatabaseSync, generationHooks?: GenerationHooks, readOnly = false) {
-    this.generationHooks = generationHooks;
+  private source!: SqliteTranscriptStore;
+  private readonly sessionDb: DatabaseSync;
+  private readonly sessionDbPath: string;
+  private readonly ownsSessionDb: boolean;
+  constructor(
+    path: string,
+    db: DatabaseSync,
+    onReplaced?: OnHistoryReplaced,
+    readOnly = false,
+    sessions?: DatabaseSync,
+  ) {
+    this.onReplaced = onReplaced;
     this.path = path;
     this.db = db;
     this.key = transcriptPathKey(db, path);
     this.missingDerivedTables = ensureTranscriptSchema(db, readOnly);
+    const location = parseSessionLocator(path);
+    this.sessionDbPath =
+      location?.dbPath ??
+      sessions?.location() ??
+      join(dirname(db.location() ?? path), "cli", "db", "db.sqlite");
+    this.sessionDb = sessions ?? openSessionDatabase(this.sessionDbPath);
+    this.ownsSessionDb = !sessions;
+    if (location && this.sessionDb.prepare("SELECT 1 FROM session WHERE id=?").get(location.sessionId))
+      this.source = new SqliteTranscriptStore(this.sessionDb, location.sessionId, this.sessionDbPath);
+  }
+  close(): void {
+    if (this.ownsSessionDb) this.sessionDb.close();
+  }
+  private bindSource(source: SqliteTranscriptStore): void {
+    this.source = source;
+    this.path = source.getFile();
+    this.key = transcriptPathKey(this.db, this.path);
   }
   publishedMetadata(): HistoryMetadata {
+    if (this.writeError) throw this.writeError;
     return {
       path: this.path,
       data: this.data,
       seq: this.seq,
-      currentRun: this.currentRun,
-      state: this.state,
     };
   }
   protected adoptMetadata(value: HistoryMetadata): void {
@@ -107,8 +132,6 @@ export class HistoryIndex implements TranscriptStore {
     this.path = value.path;
     this.data = value.data;
     this.seq = value.seq;
-    this.currentRun = value.currentRun;
-    this.state = value.state;
     this.writeError = undefined;
   }
   private prepare(sql: string): StatementSync {
@@ -144,31 +167,16 @@ export class HistoryIndex implements TranscriptStore {
     path: string,
     db: DatabaseSync,
     header: SessionHeader,
-    generationHooks?: GenerationHooks,
+    onReplaced?: OnHistoryReplaced,
+    sessions?: DatabaseSync,
+    parentId?: string,
+    taskType?: string,
   ): HistoryIndex {
-    const value = validateTranscriptHeader({ ...header, version: 2, generation: randomUUID() });
-    const fd = openSync(path, "wx", 0o600);
-    try {
-      writeSync(fd, `${JSON.stringify(value)}\n`);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    syncDirectory(dirname(path));
-    const index = HistoryIndex.fresh(path, db);
-    index.generationHooks = generationHooks;
-    return index;
-  }
-  static fresh(path: string, db: DatabaseSync): HistoryIndex {
-    const index = new HistoryIndex(path, db);
-    const stat = statSync(path);
-    if (stat.size > maxSessionEntryBytes) throw new Error("storage: fresh requires a header-only file");
-    const line = index.readBytesAt(0, stat.size).toString("utf8");
-    if (!line.endsWith("\n") || line.trim().includes("\n"))
-      throw new Error("storage: fresh requires a header-only file");
-    index.reset(validateTranscriptHeader(JSON.parse(line)), stat.size);
-    index.flush();
-    index.missingDerivedTables = false;
+    const index = new HistoryIndex(path, db, onReplaced, false, sessions);
+    index.bindSource(
+      SqliteTranscriptStore.create(index.sessionDb, header, index.sessionDbPath, parentId, taskType),
+    );
+    index.refresh();
     return index;
   }
   private reset(header: TranscriptHeader, size = 0): void {
@@ -178,129 +186,97 @@ export class HistoryIndex implements TranscriptStore {
     this.seq = 0;
     this.currentRun = "";
     this.state = initialState();
-    this.data = { header, parentId: null, size, modified: 0, cacheRead: 0, cacheInput: 0 };
+    this.data = { header, parentId: null, size, cacheRead: 0, cacheInput: 0 };
   }
-  async load(): Promise<void> {
-    const stat = statSync(this.path);
+  async load(parentId?: string, taskType?: string, expectedId?: string, recover = true): Promise<void> {
+    if (expectedId && this.source && this.source.getHeader().id !== expectedId)
+      throw new Error("storage: Session identity mismatch");
+    const legacyKey = this.source ? undefined : this.key;
+    if (!this.source) {
+      if (!existsSync(this.path)) throw new Error("storage: Missing legacy session file");
+      const records = readTranscriptRecords(this.path);
+      try {
+        const header = validateTranscriptHeader(records.next().value);
+        if (expectedId && header.id !== expectedId) throw new Error("storage: Session identity mismatch");
+        const sourcePath = this.path;
+        function* entries(): Iterable<SessionEntry> {
+          let seq = 0;
+          let parentId: string | null = null;
+          for (const row of records) {
+            const entry = decodeTranscriptEntry(row);
+            if (!isJsonObject(row) || row.seq !== ++seq || entry.parentId !== parentId)
+              throw new Error("storage: Invalid legacy transcript sequence/chain");
+            parentId = entry.id;
+            yield entry;
+          }
+        }
+        this.bindSource(
+          importTranscriptRecords(this.sessionDb, this.sessionDbPath, sourcePath, header, entries(), {
+            parentId,
+            taskType,
+          }),
+        );
+      } finally {
+        records.return(undefined);
+      }
+    }
+    if (recover) this.source.recoverAssistantSteps();
+    this.trackWrite(() => this.refresh(legacyKey));
+  }
+  private refresh(legacyKey?: string): void {
+    const snapshot = this.source.snapshot();
+    const header = validateTranscriptHeader({
+      ...this.source.getHeader(),
+      version: 2,
+      generation: snapshot.generation,
+    });
     const cached = this.one("SELECT * FROM transcript_state WHERE path=?");
-    const indexedTail = this.one(
+    const tail = this.one(
       "SELECT seq,entry_id,offset,length FROM transcript_entries WHERE path=? ORDER BY seq DESC LIMIT 1",
     );
-    if (
-      cached &&
-      !this.missingDerivedTables &&
-      Number(cached.seq) === Number(indexedTail?.seq ?? 0) &&
-      (cached.parent_id ?? null) === (indexedTail?.entry_id ?? null) &&
-      Number.isSafeInteger(cached.size) &&
-      Number(cached.size) > 0 &&
-      Number(cached.size) <= stat.size &&
-      (!indexedTail || Number(indexedTail.offset) + Number(indexedTail.length) === Number(cached.size)) &&
-      cached.inode === `${stat.dev}:${stat.ino}` &&
-      (Number(cached.size) < stat.size || Number(cached.modified) === stat.mtimeMs)
-    ) {
-      try {
+    const headerSize = Buffer.byteLength(JSON.stringify(header)) + 1;
+    this.transaction(() => {
+      const current =
+        !this.missingDerivedTables &&
+        cached &&
+        cached.generation === `${snapshot.generation}:${projectionVersion}` &&
+        cached.header === JSON.stringify(header) &&
+        cached.seq === (tail?.seq ?? 0) &&
+        Number(cached.seq) <= snapshot.endSeq &&
+        cached.parent_id === (tail?.entry_id ?? null) &&
+        cached.size === (tail ? Number(tail.offset) + Number(tail.length) : headerSize);
+      if (current) {
+        this.seq = Number(cached.seq);
+        this.currentRun = String(cached.current_run);
         this.data = {
-          header: validateTranscriptHeader(JSON.parse(String(cached.header))),
+          header,
           parentId: cached.parent_id as string | null,
           size: Number(cached.size),
-          modified: Number(cached.modified),
           cacheRead: Number(cached.cache_read),
           cacheInput: Number(cached.cache_input),
           lastActivityAt: cached.activity === null ? undefined : Number(cached.activity),
         };
-        if (cached.generation !== `${this.data.header.generation}:${projectionVersion}`)
-          throw new Error("storage: Outdated transcript projections");
-        this.seq = Number(cached.seq);
-        this.currentRun = String(cached.current_run);
-        this.state = this.getStateAt(this.snapshot());
-        this.getState();
-        // A small tail check detects truncation/replacement at the published boundary.
-        if (this.data.size && this.readBytesAt(this.data.size - 1, 1)[0] !== 10)
-          throw new Error("storage: Indexed boundary mismatch");
-        if (this.data.size === stat.size) return;
-      } catch {
-        // Malformed derived rows never justify changing or discarding JSONL authority.
-        this.reset(undefined as unknown as TranscriptHeader);
-      }
-    } else {
-      this.reset(undefined as unknown as TranscriptHeader);
-    }
-    let position = this.data.size;
-    const pieces: Buffer[] = [];
-    let pendingSize = 0;
-    for await (const chunk of createReadStream(this.path, { start: position, highWaterMark: 64 * 1024 })) {
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      this.readBytes += bytes.length;
-      const previousPosition = position;
-      this.transaction(() => {
-        let start = 0;
-        for (;;) {
-          const newline = bytes.indexOf(10, start);
-          if (newline < 0) break;
-          const part = bytes.subarray(start, newline);
-          const length = pendingSize + part.length;
-          const record = pieces.length ? Buffer.concat([...pieces, part], length) : part;
-          this.consume(record, position, position + length + 1);
-          position += length + 1;
-          pieces.length = 0;
-          pendingSize = 0;
-          start = newline + 1;
-        }
-        if (start < bytes.length) {
-          pieces.push(bytes.subarray(start));
-          pendingSize += bytes.length - start;
-        }
-        if (pendingSize > maxSessionEntryBytes) throw new Error("storage: Entry exceeds 8 MiB");
-        if (position !== previousPosition && this.data.header) this.flush();
-      });
-    }
-    if (pendingSize) {
-      const pending = Buffer.concat(pieces, pendingSize);
-      // A complete valid final record may have lost only its newline. Validate and
-      // index it transactionally before repairing that delimiter; malformed bytes
-      // are preserved for explicit repair, never truncated or silently skipped.
-      try {
-        JSON.parse(pending.toString("utf8"));
-      } catch {
-        throw new Error(
-          `storage: Unterminated transcript record at byte ${position}; recovery requires explicit repair`,
-        );
-      }
-      this.transaction(() => {
-        this.consume(pending, position, position + pending.length + 1);
-        const fd = openSync(this.path, "a");
         try {
-          writeSync(fd, "\n");
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
+          this.state = this.getStateAt(this.snapshot());
+          if (this.seq === snapshot.endSeq && !legacyKey) return;
+        } catch {
+          // Invalid checkpoint JSON belongs only to the derived projection.
+          this.reset(header, headerSize);
         }
-        this.flush();
-      });
-    }
-    if (!this.data.header) throw new Error("storage: Missing transcript header");
-    this.flush();
+      } else this.reset(header, headerSize);
+      this.batchStatements = new Map();
+      try {
+        for (const { entry } of this.source.readRange(this.seq + 1, snapshot.endSeq, snapshot))
+          this.ingest(entry);
+        this.saveProjectionState();
+        if (legacyKey && legacyKey !== this.key) deleteTranscriptIndex(this.db, legacyKey);
+      } finally {
+        this.batchStatements = undefined;
+      }
+    });
     this.missingDerivedTables = false;
   }
-  private consume(bytes: Buffer, start: number, end: number): void {
-    if (bytes.length > maxSessionEntryBytes) throw new Error("storage: Entry exceeds 8 MiB");
-    let row: unknown;
-    try {
-      row = JSON.parse(bytes.toString("utf8"));
-    } catch {
-      throw new Error(`storage: Invalid JSONL at byte ${start}`);
-    }
-    if (start === 0) {
-      this.data.header = validateTranscriptHeader(row);
-      this.data.size = end;
-      return;
-    }
-    const entry = decodeTranscriptEntry(row);
-    if (!isJsonObject(row) || row.seq !== this.seq + 1 || entry.parentId !== this.data.parentId)
-      throw new Error(`storage: Invalid transcript sequence/chain at byte ${start}`);
-    this.ingest(entry, start, end);
-  }
-  ingest(
+  private ingest(
     entry: SessionEntry,
     start = this.data.size,
     end = start + Buffer.byteLength(JSON.stringify(encodeTranscriptEntry(entry, this.seq + 1))) + 1,
@@ -522,38 +498,33 @@ export class HistoryIndex implements TranscriptStore {
       throw new Error("storage: Duplicate entry ID");
     if (entry.type === "compaction" && !this.readEntryById(entry.firstKeptEntryId, this.snapshot()))
       throw new Error("storage: Missing compaction retained boundary");
-    if (statSync(this.path).size !== this.data.size)
-      throw new Error("storage: Unindexed transcript tail; reopen before writing");
-    const line = Buffer.from(`${JSON.stringify(encodeTranscriptEntry(entry, this.seq + 1))}\n`);
-    if (line.length - 1 > maxSessionEntryBytes) throw new Error("storage: Entry exceeds 8 MiB");
-    const fd = openSync(this.path, "a");
-    try {
-      let offset = 0;
-      while (offset < line.length) offset += writeSync(fd, line, offset);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    try {
+    const length = Buffer.byteLength(JSON.stringify(encodeTranscriptEntry(entry, this.seq + 1))) + 1;
+    if (length - 1 > maxSessionEntryBytes) throw new Error("storage: Entry exceeds 8 MiB");
+    this.trackWrite(() => {
+      this.source.append(entry);
       this.transaction(() => {
-        this.ingest(entry, this.data.size, this.data.size + line.length);
-        this.flush();
+        this.ingest(entry, this.data.size, this.data.size + length);
+        this.saveProjectionState();
       });
+    });
+  }
+  private trackWrite(write: () => void): void {
+    try {
+      write();
+      this.writeError = undefined;
     } catch (error) {
-      this.writeError = error;
+      this.writeError = error instanceof Error ? error : new Error(String(error));
       throw error;
     }
   }
-  flush(): void {
-    const stat = statSync(this.path);
-    this.data.modified = stat.mtimeMs;
+  private saveProjectionState(): void {
     this.run(
       "INSERT OR REPLACE INTO transcript_state VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
       `${this.data.header.generation}:${projectionVersion}`,
       JSON.stringify(this.data.header),
       this.data.size,
-      stat.mtimeMs,
-      `${stat.dev}:${stat.ino}`,
+      Date.now(),
+      this.snapshot().generation,
       this.seq,
       this.data.parentId,
       this.currentRun,
@@ -561,6 +532,44 @@ export class HistoryIndex implements TranscriptStore {
       this.data.cacheInput,
       this.data.lastActivityAt ?? null,
     );
+  }
+  promptSnapshot(
+    provider: string,
+    model: string,
+    system: PromptSystemMessage[],
+  ): PromptSystemMessage[] | Promise<PromptSystemMessage[]> {
+    return this.source.promptSnapshot(provider, model, system);
+  }
+  beginCompaction(id: string, trigger: "manual" | "auto"): void | Promise<void> {
+    return this.source.beginCompaction(id, trigger);
+  }
+  failCompaction(id: string, reason: string): void | Promise<void> {
+    return this.source.failCompaction(id, reason);
+  }
+  beginAssistantStep(message: AssistantMessage): void | Promise<void> {
+    return this.source.beginAssistantStep(message);
+  }
+  startAssistantTool(call: ToolCall, index?: number): void | Promise<void> {
+    return this.source.startAssistantTool(call, index);
+  }
+  settleAssistantTool(result: ToolResultMessage): void | Promise<void> {
+    return this.source.settleAssistantTool(result);
+  }
+  admitInput(message: UserMessage, delivery: "startNow" | "guide" | "queue") {
+    if (message.inputId && this.source.pendingInputs().includes(message.inputId)) return;
+    this.source.admitInput(message, delivery);
+  }
+  settleInputs(ids: readonly string[], status: "cancelled" | "discarded" | "failed", reason?: string) {
+    this.source.settleInputs(ids, status, reason);
+  }
+  // The desktop retains its paused queue across reopen. Clear interrupted startNow/guide admissions only.
+  pendingInputs(): string[] {
+    return this.sessionDb
+      .prepare(
+        "SELECT id FROM session_input WHERE session_id=? AND status='admitted' AND delivery='startNow' ORDER BY admitted_sequence",
+      )
+      .all(this.getHeader().id)
+      .map((row) => String(row.id));
   }
   getHeader(): SessionHeader {
     return this.data.header;
@@ -610,50 +619,90 @@ export class HistoryIndex implements TranscriptStore {
     const row = this.one("SELECT * FROM transcript_entries WHERE path=? AND seq=?", seq);
     return row ? this.readIndexedEntry(row) : undefined;
   }
-  private readIndexedEntry(row: Row): IndexedSessionEntry {
-    const seq = Number(row.seq);
-    const value = JSON.parse(this.readBytesAt(Number(row.offset), Number(row.length)).toString("utf8"));
-    const entry = decodeTranscriptEntry(value);
-    if (value.seq !== seq || entry.id !== row.entry_id)
-      throw new Error("storage: Transcript index boundary mismatch");
-    return { seq, entry };
-  }
-  private requiredEntryAt(seq: number): SessionEntry {
-    const indexed = this.entryAt(seq);
-    if (!indexed) throw new Error("storage: Missing transcript index entry");
-    return indexed.entry;
+  private readIndexedEntry(row: Row, snapshot = this.snapshot()): IndexedSessionEntry {
+    const result = this.source.readEntryById(String(row.entry_id), snapshot);
+    if (!result || result.seq !== row.seq) throw new Error("storage: Session index boundary mismatch");
+    this.readBytes += Number(row.length);
+    return result;
   }
   readEntryById(id: string, snapshot: TranscriptSnapshot): IndexedSessionEntry | undefined {
     this.check(snapshot);
     const row = this.one(
-      "SELECT seq FROM transcript_entries WHERE path=? AND entry_id=? AND seq<=?",
+      "SELECT seq,entry_id,length FROM transcript_entries WHERE path=? AND entry_id=? AND seq<=?",
       id,
       snapshot.endSeq,
     );
-    return row ? this.entryAt(Number(row.seq)) : undefined;
+    return row ? this.readIndexedEntry(row, snapshot) : undefined;
   }
-  *readRange(
-    startSeq: number,
-    endSeq: number,
+  // Finish the native cursor before yielding to a caller that may write on the same connection.
+  private readIndexedBatch(
+    rows: Row[],
     snapshot: TranscriptSnapshot,
+    types?: readonly SessionEntry["type"][],
+  ) {
+    if (!rows.length) return [];
+    const first = Number(rows[0].seq);
+    const last = Number(rows[rows.length - 1].seq);
+    const entries = Array.from(
+      this.source.readRange(Math.min(first, last), Math.max(first, last), snapshot, types),
+    );
+    if (first > last) entries.reverse();
+    if (entries.length !== rows.length) throw new Error("storage: Session index boundary mismatch");
+    for (const [i, row] of rows.entries()) {
+      if (entries[i].seq !== row.seq || entries[i].entry.id !== row.entry_id)
+        throw new Error("storage: Session index boundary mismatch");
+      this.readBytes += Number(row.length);
+    }
+    return entries;
+  }
+  readRange(
+    start: number,
+    end: number,
+    snapshot: TranscriptSnapshot,
+    types?: readonly SessionEntry["type"][],
+  ) {
+    return this.indexedRange(start, Math.min(end, snapshot.endSeq), snapshot, false, types);
+  }
+  readReverse(snapshot: TranscriptSnapshot) {
+    return this.indexedRange(1, snapshot.endSeq, snapshot, true);
+  }
+  private *indexedRange(
+    start: number,
+    end: number,
+    snapshot: TranscriptSnapshot,
+    reverse: boolean,
     types?: readonly SessionEntry["type"][],
   ): Iterable<IndexedSessionEntry> {
     this.check(snapshot);
     if (types?.length === 0) return;
-    let seq = startSeq;
-    while (seq <= Math.min(endSeq, snapshot.endSeq)) {
+    const filter = types ? ` AND type IN (${types.map(() => "?").join(",")})` : "";
+    const sql = `SELECT seq,entry_id,length FROM transcript_entries WHERE path=? AND seq BETWEEN ? AND ?${filter} ORDER BY seq ${reverse ? "DESC" : "ASC"} LIMIT 128`;
+    let firstRead = true;
+    while (start <= end) {
       this.check(snapshot);
-      const filter = types ? ` AND type IN (${types.map(() => "?").join(",")})` : "";
-      const rows = this.all(
-        `SELECT seq,entry_id,offset,length FROM transcript_entries WHERE path=? AND seq>=? AND seq<=?${filter} ORDER BY seq LIMIT 128`,
-        seq,
-        Math.min(endSeq, snapshot.endSeq),
-        ...(types ?? []),
-      );
+      const rows = this.all(sql, start, end, ...(types ?? []));
       if (!rows.length) return;
-      for (const row of rows) {
-        yield this.readIndexedEntry(row);
-        seq = Number(row.seq) + 1;
+      let bytes = 0;
+      for (const [i, row] of rows.entries()) {
+        bytes += Number(row.length);
+        if (i > 0 && bytes > pageByteLimit) {
+          rows.length = i;
+          break;
+        }
+      }
+      const last = Number(rows[rows.length - 1].seq);
+      if (reverse) end = last - 1;
+      else start = last + 1;
+      // Tail inspection and early-stop searches often consume a single entry.
+      if (firstRead) {
+        firstRead = false;
+        yield this.readIndexedEntry(rows[0], snapshot);
+        rows.shift();
+      }
+      for (const entry of this.readIndexedBatch(rows, snapshot, types)) {
+        if (this.source.generation() !== snapshot.generation)
+          throw new Error("storage: Stale transcript snapshot");
+        yield entry;
       }
     }
   }
@@ -705,32 +754,13 @@ export class HistoryIndex implements TranscriptStore {
       yield entries;
     }
   }
-  private readBytesAt(start: number, length: number): Buffer {
-    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length < 0)
-      throw new Error("storage: Invalid transcript index span");
-    if (length > maxSessionEntryBytes + 1) throw new Error("storage: Read exceeds record budget");
-    const fd = openSync(this.path, "r");
-    const bytes = Buffer.alloc(length);
-    try {
-      let offset = 0;
-      while (offset < length) {
-        const n = readSync(fd, bytes, offset, length - offset, start + offset);
-        if (!n) throw new Error("storage: Truncated transcript");
-        offset += n;
-      }
-      this.readBytes += length;
-      return bytes;
-    } finally {
-      closeSync(fd);
-    }
-  }
   read(span: Span): SessionEntry[] {
     const rows = this.all(
-      "SELECT seq FROM transcript_entries WHERE path=? AND offset>=? AND offset<? ORDER BY seq",
+      "SELECT seq,entry_id,length FROM transcript_entries WHERE path=? AND offset>=? AND offset<? ORDER BY seq",
       span.start,
       span.end,
     );
-    return rows.map((row) => this.requiredEntryAt(Number(row.seq)));
+    return this.readIndexedBatch(rows, this.snapshot()).map(({ entry }) => entry);
   }
   getState(): Record<string, SessionEntry> {
     const result: Record<string, SessionEntry> = {};
@@ -738,20 +768,26 @@ export class HistoryIndex implements TranscriptStore {
       result[String(row.key)] = JSON.parse(String(row.value)) as SessionEntry;
     return result;
   }
+  searchIndexText(): string {
+    const parts: string[] = [];
+    let length = 0;
+    for (const row of this.db
+      .prepare("SELECT text FROM transcript_search WHERE path=? ORDER BY seq")
+      .iterate(this.key)) {
+      const text = String(row.text).trim();
+      if (!text) continue;
+      parts.push(text.slice(0, 200_000 - length));
+      length += text.length + 1;
+      if (length >= 200_000) break;
+    }
+    return parts.join("\n").slice(0, 200_000);
+  }
   *searchTextFor(query: string, limit = 80): Iterable<{ runId: string; text: string }> {
     // Consume one bounded transcript record at a time; the snippet builder can stop early.
     for (const row of this.prepare(
       "SELECT run_id,text FROM transcript_search WHERE path=? AND instr(zpi_lower(text),zpi_lower(?))>0 ORDER BY seq LIMIT ?",
     ).iterate(this.key, query, Math.min(80, Math.max(1, limit))))
       yield { runId: String(row.run_id), text: String(row.text) };
-  }
-  hasSearchText(query: string): boolean {
-    return Boolean(
-      this.one(
-        "SELECT 1 AS found FROM transcript_search WHERE path=? AND instr(zpi_lower(text),zpi_lower(?))>0 LIMIT 1",
-        query,
-      ),
-    );
   }
   findRun(runId: string): RunBoundary | undefined {
     const row = this.one("SELECT * FROM transcript_runs WHERE path=? AND run_id=?", runId);
@@ -786,27 +822,24 @@ export class HistoryIndex implements TranscriptStore {
     if (!Number.isSafeInteger(after) || after < 0 || after > this.seq)
       throw new Error("invalid_input: 历史边界无效");
     if (before <= after + 1) return { entries: [], cursor: null, calls: 0 };
-    const selected: number[] = [];
+    const selected: Row[] = [];
     let bytes = 0;
     let calls = 0;
-    const rows = this.db.prepare(
-      "SELECT seq,length FROM transcript_entries WHERE path=? AND seq<? AND seq>? ORDER BY seq DESC",
-    );
+    const rows =
+      this.db.prepare(`SELECT e.seq,e.entry_id,e.offset,e.length,c.seq AS call_seq FROM transcript_entries e
+      LEFT JOIN transcript_calls c USING(path,seq) WHERE e.path=? AND e.seq<? AND e.seq>? ORDER BY e.seq DESC`);
     for (const value of rows.iterate(this.key, before, after)) {
       const row = value as Row;
-      if (selected.length && bytes + Number(row.length) > 2 * 1024 * 1024) break;
-      selected.push(Number(row.seq));
+      if (selected.length && bytes + Number(row.length) > pageByteLimit) break;
+      selected.push(row);
       bytes += Number(row.length);
-      if (this.one("SELECT seq FROM transcript_calls WHERE path=? AND seq=?", Number(row.seq))) {
-        calls++;
-        if (calls >= count) break;
-      }
+      if (row.call_seq !== null && ++calls >= count) break;
     }
     selected.reverse();
-    const entries = selected.map((seq) => this.requiredEntryAt(seq));
-    const first = selected[0] ?? before;
+    const entries = this.readIndexedBatch(selected, this.snapshot()).map(({ entry }) => entry);
+    const first = Number(selected[0]?.seq ?? before);
     // Prefix the enclosing run for UI grouping, without reading its complete body.
-    const offset = this.one("SELECT offset FROM transcript_entries WHERE path=? AND seq=?", first)?.offset;
+    const offset = selected[0]?.offset;
     if (offset !== undefined) {
       const run = this.one(
         "SELECT start,start_end FROM transcript_runs WHERE path=? AND start<=? ORDER BY start DESC LIMIT 1",
@@ -841,22 +874,6 @@ export class HistoryIndex implements TranscriptStore {
     );
     return row ? Number(row.seq) : undefined;
   }
-  *readReverse(snapshot: TranscriptSnapshot): Iterable<IndexedSessionEntry> {
-    this.check(snapshot);
-    let before = snapshot.endSeq + 1;
-    while (before > 1) {
-      const rows = this.all(
-        "SELECT seq,entry_id,offset,length FROM transcript_entries WHERE path=? AND seq<? ORDER BY seq DESC LIMIT 128",
-        before,
-      );
-      if (!rows.length) return;
-      for (const row of rows) {
-        this.check(snapshot);
-        yield this.readIndexedEntry(row);
-        before = Number(row.seq);
-      }
-    }
-  }
   findAcceptedRun(runId: string): { watermark: number; queueItemId?: string } | undefined {
     const row = this.one(
       "SELECT accepted_end,queue_item_id FROM transcript_runs WHERE path=? AND run_id=? AND accepted_seq IS NOT NULL",
@@ -869,57 +886,14 @@ export class HistoryIndex implements TranscriptStore {
         }
       : undefined;
   }
-  /** Build an unpublished generation with bounded memory and one durability boundary. */
-  static stageGeneration(
-    path: string,
-    db: DatabaseSync,
-    header: SessionHeader,
-    entries: Iterable<SessionEntry>,
-  ): HistoryIndex {
-    const value = validateTranscriptHeader({ ...header, version: 2, generation: randomUUID() });
-    const staged = new HistoryIndex(path, db);
-    const fd = openSync(path, "wx", 0o600);
-    const write = (line: Buffer) => {
-      let offset = 0;
-      while (offset < line.length) {
-        const written = writeSync(fd, line, offset);
-        if (written === 0) throw new Error("storage: Transcript write made no progress");
-        offset += written;
-      }
-    };
-    staged.batchStatements = new Map();
-    try {
-      staged.transaction(() => {
-        const line = Buffer.from(`${JSON.stringify(value)}\n`);
-        if (line.length > maxSessionEntryBytes) throw new Error("storage: Header exceeds 8 MiB");
-        staged.reset(value, line.length);
-        write(line);
-        for (const entry of entries) {
-          const line = Buffer.from(`${JSON.stringify(encodeTranscriptEntry(entry, staged.seq + 1))}\n`);
-          if (line.length - 1 > maxSessionEntryBytes) throw new Error("storage: Entry exceeds 8 MiB");
-          // ingest validates the chain, compaction boundary and unique IDs against this transaction.
-          // A failed iteration leaves only an unpublished file; no partial index transaction survives.
-          staged.ingest(entry, staged.data.size, staged.data.size + line.length);
-          write(line);
-        }
-        fsyncSync(fd);
-        staged.flush();
-      });
-    } finally {
-      staged.batchStatements = undefined;
-      closeSync(fd);
-    }
-    // Persist the new directory entry before the generation hooks can publish its locator.
-    syncDirectory(dirname(path));
-    return staged;
-  }
   replace(header: SessionHeader, entries: Iterable<SessionEntry>): void {
-    const nextPath = join(dirname(this.path), `${header.id}.generation-${randomUUID()}.jsonl`);
-    this.generationHooks?.prepare(this.path, nextPath, header);
-    const staged = HistoryIndex.stageGeneration(nextPath, this.db, header, entries);
-    // Publication changes only the DB locator. The previous immutable generation survives every failure.
-    this.generationHooks?.commit(this.path, nextPath, staged.getHeader(), staged.data.size);
-    this.adoptMetadata(staged.publishedMetadata());
+    const source = this.source;
+    const checked = function* () {
+      for (const entry of entries) yield validateTranscriptEntry(entry);
+    };
+    source.replace(header, checked());
+    this.trackWrite(() => this.refresh());
+    this.onReplaced?.(this.path, this.getHeader());
   }
 }
 function runBoundary(row: Row): RunBoundary {

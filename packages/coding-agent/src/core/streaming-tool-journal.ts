@@ -65,6 +65,10 @@ export class StreamingToolJournal {
       if (!call && isJsonObject(event.args))
         call = { type: "toolCall", id: event.toolCallId, name: event.toolName, arguments: event.args };
       if (call?.type !== "toolCall") throw new Error("Missing closed tool call");
+      const index = this.partial?.content.findIndex(
+        (block) => block.type === "toolCall" && block.id === call.id,
+      );
+      await this.manager.startAssistantTool(call, index === -1 ? undefined : index);
       if (!journal.assistant.content.some((c) => c.type === "toolCall" && c.id === call.id)) {
         journal.assistant.content.push(structuredClone(call));
         await this.save({ ...journal, assistant: { ...journal.assistant, content: [call] }, results: [] });
@@ -83,6 +87,7 @@ export class StreamingToolJournal {
         isError: event.isError,
         timestamp: Date.now(),
       };
+      await this.manager.settleAssistantTool(result);
       const call = journal.assistant.content.find((c) => c.type === "toolCall" && c.id === event.toolCallId);
       await this.save({
         ...journal,

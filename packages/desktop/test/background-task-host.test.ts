@@ -66,6 +66,9 @@ test("desktop Bash and shared controls work with subagents disabled; services ou
     context,
   );
   expect(output.details).toMatchObject({ retrieval_status: "not_ready", task: { task_type: "local_bash" } });
+  await expect
+    .poll(async () => (await f.host.plugins.background.read(f.session.id, task.taskId)).output)
+    .toContain("ready");
   await stopTool.execute("stop", { task_id: task.taskId }, undefined, undefined, context);
   expect(f.host.getSessionSnapshot(f.session.id).view.backgroundTasks?.[0].status).toBe("cancelled");
   await f.host.close();
@@ -199,7 +202,9 @@ test("child services appear in the parent panel and archive cleans them even aft
   expect(task.sessionId).toBe(view.subagents?.[0].childSessionId);
   expect(task.status).toBe("running");
   await expect(f.host.plugins.background.read(f.session.id, task.taskId)).rejects.toThrow("不存在");
-  expect((await f.host.plugins.background.read(task.sessionId, task.taskId)).output).toContain("child-ready");
+  await expect
+    .poll(async () => (await f.host.plugins.background.read(task.sessionId, task.taskId)).output)
+    .toContain("child-ready");
   await f.host.archiveSession(f.session.id);
   expect(f.host.plugins.background.list(task.sessionId)[0].status).toBe("cancelled");
 });

@@ -94,7 +94,8 @@ export async function retryStorageCleanup(
         .get(job.taskId);
       if (!row) throw new Error("storage: cleanup requires a deleted task");
       const task = taskFromRow(row);
-      if (task.sessionFile) state.enqueueCleanup("transcript", task.id, key(task.sessionFile));
+      if (task.sessionFile && !task.sessionFile.startsWith("sqlite:"))
+        state.enqueueCleanup("transcript", task.id, key(task.sessionFile));
       await deleteResources(task.id, task);
       finish(job.kind, job.taskId, job.path);
     });
@@ -103,6 +104,10 @@ export async function retryStorageCleanup(
     .pendingCleanup()
     .filter((job) => job.kind === "transcript" && (!onlyTask || job.taskId === onlyTask))) {
     await attempt(job, async () => {
+      if (job.path.startsWith("sqlite:")) {
+        finish(job.kind, job.taskId, job.path);
+        return;
+      }
       const file = absolute(job.path);
       // Re-read references per attempt. Archived tasks count as live, and all unresolved intents protect files.
       if (
@@ -117,7 +122,7 @@ export async function retryStorageCleanup(
           )
       )
         throw new Error("storage: cleanup deferred: transcript still referenced by task or recovery intent");
-      if (await managedPath(sessions, file)) {
+      if (!state.importedTranscript(file) && (await managedPath(sessions, file))) {
         const deleted = state.db
           .prepare("SELECT * FROM tasks WHERE id=? AND deleted_at IS NOT NULL")
           .get(job.taskId);

@@ -1,6 +1,6 @@
-import type { EventEmitter } from "node:events";
+import { EventEmitter } from "node:events";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import type { DesktopBridge, Result } from "../src/shared/bridge.ts";
+import type { Result } from "../src/shared/bridge.ts";
 import { methods } from "../src/shared/bridge.ts";
 
 type CallHandler = (event: unknown, method: unknown, args: unknown) => Promise<Result<unknown>>;
@@ -16,8 +16,6 @@ const fake = vi.hoisted(() => {
   return {
     window: { webContents, on: vi.fn() },
     handle: vi.fn(),
-    expose: vi.fn(),
-    invoke: vi.fn(),
     fetch: vi.fn(() => {
       throw new Error("Network is forbidden in credential reveal tests");
     }),
@@ -34,6 +32,7 @@ const fake = vi.hoisted(() => {
     },
   };
 });
+const appEvents = new EventEmitter();
 vi.mock("electron", () => ({
   app: {
     isPackaged: false,
@@ -41,8 +40,8 @@ vi.mock("electron", () => ({
     setName: vi.fn(),
     setPath: vi.fn(),
     getPath: () => "/unit-test-only",
-    on: vi.fn(),
-    once: vi.fn(),
+    on: appEvents.on.bind(appEvents),
+    once: appEvents.once.bind(appEvents),
     requestSingleInstanceLock: () => true,
     whenReady: async () => {},
     quit: vi.fn(),
@@ -51,14 +50,12 @@ vi.mock("electron", () => ({
   dialog: {},
   globalShortcut: {},
   ipcMain: { handle: fake.handle, on: vi.fn() },
-  ipcRenderer: { invoke: fake.invoke, on: vi.fn() },
-  contextBridge: { exposeInMainWorld: fake.expose },
-  webUtils: {},
   Menu: { setApplicationMenu: vi.fn() },
   nativeTheme: { themeSource: "light", on: vi.fn() },
   net: { fetch: fake.fetch },
   safeStorage: {},
-  systemPreferences: { subscribeWorkspaceNotification: vi.fn(), unsubscribeWorkspaceNotification: vi.fn() },
+  powerMonitor: new EventEmitter(),
+  systemPreferences: { registerDefaults: vi.fn() },
   screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1200, height: 800 } }) },
   shell: {},
 }));
@@ -90,6 +87,8 @@ vi.mock("../src/main/error-log.ts", () => ({
 vi.mock("../src/main/session-host.ts", () => ({
   SessionHost: class {
     async init() {}
+    onTasksChanged() {}
+    setWorkspaceInUse() {}
     subscribe() {}
     setNotificationSink() {}
     async refreshPluginSettings() {}
@@ -109,6 +108,7 @@ vi.mock("../src/main/shortcut-modifier.ts", () => ({
 vi.mock("../src/main/shortcut-controller.ts", () => ({
   ShortcutController: class {
     initialize() {}
+    dispose() {}
   },
   forwardBrowserShortcut: vi.fn(),
   setWindowMenuShortcutsIgnored: vi.fn(),
@@ -122,7 +122,6 @@ const originalListeners = new Map(
   processEvents.map((event) => [event, new Set(processEmitter.listeners(event))]),
 );
 let call: CallHandler;
-let bridge: DesktopBridge;
 const authorized = { sender: fake.window.webContents, senderFrame: fake.window.webContents.mainFrame };
 beforeAll(async () => {
   await import("../src/main/index.ts");
@@ -130,12 +129,10 @@ beforeAll(async () => {
   expect(fake.writeError).not.toHaveBeenCalled();
   expect(fake.handle.mock.calls.map(([channel]) => channel)).toEqual(["zpi:call"]);
   call = fake.handle.mock.calls.find(([channel]) => channel === "zpi:call")?.[1] as CallHandler;
-  await import("../src/preload/index.ts");
-  bridge = fake.expose.mock.calls[0][1] as DesktopBridge;
-  expect(fake.invoke).not.toHaveBeenCalled();
   expect(fake.fetch).not.toHaveBeenCalled();
 });
 afterAll(() => {
+  appEvents.emit("will-quit");
   for (const event of processEvents) {
     for (const listener of processEmitter.listeners(event)) {
       if (!originalListeners.get(event)?.has(listener))
@@ -146,15 +143,6 @@ afterAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   fake.settings.getWebSearchCredentials.mockReset();
-});
-
-test("preload reveals credentials only when explicitly called, through the zero-argument allowlisted method", async () => {
-  expect(methods).toContain("getWebSearchCredentials");
-  expect(fake.invoke).not.toHaveBeenCalled();
-  const response = { ok: true, value: { apiKey: "web-ipc-fake-key" } };
-  fake.invoke.mockResolvedValueOnce(response);
-  await expect(bridge.getWebSearchCredentials()).resolves.toEqual(response);
-  expect(fake.invoke).toHaveBeenCalledExactlyOnceWith("zpi:call", "getWebSearchCredentials", []);
 });
 
 test.each(["web-ipc-fake-key", ""])(

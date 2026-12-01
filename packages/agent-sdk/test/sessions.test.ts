@@ -1,13 +1,31 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant, type JsonObject } from "@zpi-dev/ai";
-import { type FileChange, SessionManager } from "@zpi-dev/coding-agent";
+import {
+  type FileChange,
+  migrateSessionDirectory,
+  parseSessionLocator,
+  SessionManager,
+  sdkChildSessionId,
+} from "@zpi-dev/coding-agent";
 import { afterEach, expect, test } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
+import { storedRows } from "../../coding-agent/test/helpers/session-database.ts";
 import { messageUuids, stableUuid } from "../src/messages.ts";
-import { getSessionInfo, getSessionMessages, listSessions, rewindFiles } from "../src/sessions.ts";
+import { InMemorySessionStore, projectKey, transcriptEntries } from "../src/session-store.ts";
+import {
+  getSessionInfo,
+  getSessionMessages,
+  getSubagentMessages,
+  listSessions,
+  listSubagents,
+  openSession,
+  rewindFiles,
+  sessionPath,
+} from "../src/sessions.ts";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -23,6 +41,107 @@ async function fixture() {
   await target.appendCustomEntryAsync("sdk.tag", "tagged");
   return { root, directory, target, zpi: { agentDir: root } };
 }
+
+test("equal 256-character child IDs under different parents retain their public IDs and isolated output directories", async () => {
+  const f = await fixture();
+  const agentId = "a".repeat(256);
+  const parents = ["p".repeat(256), "q".repeat(256)];
+  const outputs = new Set<string>();
+  for (const id of parents) {
+    const options = { zpi: f.zpi };
+    const root = await openSession({ ...options, sessionId: id }, f.root);
+    const child = await openSession(options, f.root, {
+      parentSessionId: id,
+      agentId,
+      parentToolUseId: "delegate",
+    });
+    try {
+      expect(root.manager.getSessionId()).toBe(id);
+      await mkdir(root.manager.getToolOutputDirectory(f.root), { recursive: true });
+      const manager = child.manager;
+      expect(manager.getHeader().id).toBe(agentId);
+      const locator = sessionPath(id, f.zpi, agentId);
+      expect(manager.getSessionFile()).toBe(locator);
+      expect(parseSessionLocator(locator)?.sessionId).toBe(sdkChildSessionId(id, agentId));
+      const directory = manager.getToolOutputDirectory(f.root);
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "result"), id);
+      outputs.add(directory);
+      manager.appendMessage({ role: "user", content: id, timestamp: 1 });
+      manager.replaceEntries(manager.getEntries());
+      expect(SessionManager.open(locator).getSessionId()).toBe(agentId);
+      expect(await listSubagents(id, options)).toEqual([agentId]);
+      expect(await getSubagentMessages(id, agentId, options)).toMatchObject([
+        { session_id: id, message: { content: id } },
+      ]);
+    } finally {
+      await child.cleanup();
+      await root.cleanup();
+    }
+  }
+  expect(outputs.size).toBe(2);
+});
+
+test("migration and remote restore retain an older child's distinct header ID and subkey", async () => {
+  const f = await fixture();
+  const id = "archived",
+    agentId = "worker",
+    originalId = "original-fork-header";
+  const parent = SessionManager.inMemory(f.root, { id });
+  const child = SessionManager.inMemory(f.root, { id: originalId });
+  child.appendMessage({ role: "user", content: "Archived", timestamp: 1 });
+  const legacy = join(f.directory, id, "subagents");
+  await mkdir(legacy, { recursive: true });
+  for (const [path, manager] of [
+    [join(f.directory, `${id}.jsonl`), parent],
+    [join(legacy, "agent-worker.jsonl"), child],
+  ] as const)
+    await writeFile(
+      path,
+      `${[manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+  const direct = SessionManager.open(join(legacy, "agent-worker.jsonl"));
+  expect(direct.getHeader()).toEqual(child.getHeader());
+  expect(direct.getSessionFile()).toBe(sessionPath(id, f.zpi, agentId));
+  expect(migrateSessionDirectory(f.directory)).toBe(2);
+  expect(migrateSessionDirectory(f.directory)).toBe(2);
+  expect(await listSubagents(id, { zpi: f.zpi })).toEqual([agentId]);
+  expect(SessionManager.open(sessionPath(id, f.zpi, agentId)).getHeader()).toEqual(child.getHeader());
+
+  const sessionStore = new InMemorySessionStore();
+  const key = { projectKey: projectKey(f.root), sessionId: id };
+  await sessionStore.append(key, transcriptEntries(parent));
+  await sessionStore.append({ ...key, subpath: "subagents/agent-worker" }, transcriptEntries(child));
+  const opened = await openSession(
+    { resume: id, sessionStore, zpi: { agentDir: join(f.root, "remote") } },
+    f.root,
+  );
+  try {
+    const dbPath = opened.manager.getDatabasePath();
+    if (!dbPath) throw new Error("Missing local restore database");
+    const restored = SessionManager.openById(dbPath, sdkChildSessionId(id, agentId));
+    expect(restored.getHeader()).toEqual(child.getHeader());
+    expect(restored.getEntries()).toEqual(child.getEntries());
+    const spawned = await openSession({ sessionStore, zpi: f.zpi }, f.root, {
+      parentSessionId: id,
+      parentToolUseId: "next",
+      agentId: "remote-child",
+      databasePath: dbPath,
+    });
+    try {
+      expect(spawned.manager.getDatabasePath()).toBe(dbPath);
+      expect(spawned.manager.getHeader().id).toBe("remote-child");
+      expect(spawned.manager.getEntries()[0]).toMatchObject({
+        data: { parentSessionId: id, agentId: "remote-child", parentToolUseId: "next" },
+      });
+      expect(await listSubagents(id, { zpi: f.zpi })).toEqual([agentId]);
+    } finally {
+      await spawned.cleanup();
+    }
+  } finally {
+    await opened.cleanup();
+  }
+});
 
 test("ID lookup ignores list limits and unrelated corrupt histories, and never creates a missing session", async () => {
   const f = await fixture();
@@ -45,8 +164,10 @@ test("listing limits matching directories by recency before opening unused histo
   SessionManager.create(join(f.root, "other"), f.directory, { id: "foreign" });
   const corrupt = join(f.directory, "corrupt.jsonl");
   await writeFile(corrupt, "corrupt session\n");
-  await utimes(join(f.directory, "foreign.jsonl"), 300, 300);
-  await utimes(join(f.directory, "target.jsonl"), 200, 200);
+  const db = new DatabaseSync(f.target.getDatabasePath() as string);
+  db.prepare("update session set time_updated = ? where id = ?").run(300_000, "foreign");
+  db.prepare("update session set time_updated = ? where id = ?").run(200_000, "target");
+  db.close();
   await utimes(corrupt, 100, 100);
   expect(await listSessions({ zpi: f.zpi, dir: f.root, limit: 1 })).toMatchObject([{ sessionId: "target" }]);
   expect(await listSessions({ zpi: f.zpi, limit: 1 })).toMatchObject([{ sessionId: "foreign" }]);
@@ -202,12 +323,11 @@ test("historical reads do not run recovery or append to a live tool journal", as
     assistant,
     results: [],
   } as unknown as import("@zpi-dev/ai").JsonValue);
-  const path = f.target.getSessionFile() as string,
-    before = await readFile(path, "utf8");
+  const before = storedRows(f.target);
   await getSessionInfo("target", { zpi: f.zpi });
   await getSessionMessages("target", { zpi: f.zpi });
   await listSessions({ zpi: f.zpi });
-  expect(await readFile(path, "utf8")).toBe(before);
+  expect(storedRows(f.target)).toEqual(before);
 });
 
 test("store-backed pages hydrate only the matching sessions needed for the requested window", async () => {

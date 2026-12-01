@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { fixture as contextFixture, png, run } from "./helpers/context-fixture.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 it.each(["max", "balanced"])(
@@ -46,7 +47,7 @@ it("fork copies only the chosen completed boundary, retains context after restar
   await f.host.startRun({ sessionId: parent.id, text: "second" });
   await f.host.activeRuns.get(parent.id)?.done;
   const path = f.host.sessionPath(parent.id);
-  const before = await readFile(path, "utf8");
+  const before = readHistory(path);
   const child = await f.host.forkSession(parent.id, first.runId);
   expect(child.projectId).toBe(parent.projectId);
   expect(f.host.getSessionSnapshot(child.id).view.forkOrigin).toEqual({
@@ -54,7 +55,7 @@ it("fork copies only the chosen completed boundary, retains context after restar
     runId: first.runId,
   });
   expect(f.host.getSessionSnapshot(child.id).view.runs.map((run) => run.userMessage)).toEqual(["first"]);
-  expect(await readFile(path, "utf8")).toBe(before);
+  expect(readHistory(path)).toBe(before);
   await f.host.close();
   const restored = new SessionHost(f.dir, f.settings, join(f.dir, "agent"), undefined, undefined);
   await restored.init();
@@ -130,13 +131,13 @@ it.each(["report.csv", "report.pdf"])(
     });
     await f.host.activeRuns.get(parent.id)?.done;
     const parentFile = f.host.sessionPath(parent.id);
-    const parentTranscript = await readFile(parentFile, "utf8");
+    const parentTranscript = readHistory(parentFile);
     const child = await f.host.forkSession(parent.id, first.runId);
     const copied = (await f.host.readAttachment(child.id, attachment.id)).metadata;
     if (!("path" in copied)) throw new Error("Expected copied file attachment");
     currentPath = copied.path;
     expect(currentPath).not.toBe(attachment.path);
-    expect(await readFile(parentFile, "utf8")).toBe(parentTranscript);
+    expect(readHistory(parentFile)).toBe(parentTranscript);
     const childFile = f.host.sessionPath(child.id);
     const messages = (raw: string) =>
       raw
@@ -146,9 +147,7 @@ it.each(["report.csv", "report.pdf"])(
         .filter((entry) => entry.type === "message")
         .map((entry) => entry.message);
     const originalMessages = messages(parentTranscript);
-    expect(messages(await readFile(childFile, "utf8")).slice(0, originalMessages.length)).toEqual(
-      originalMessages,
-    );
+    expect(messages(readHistory(childFile)).slice(0, originalMessages.length)).toEqual(originalMessages);
     await f.host.deleteSession(parent.id);
     expect(existsSync(attachment.path)).toBe(false);
     await f.host.close();

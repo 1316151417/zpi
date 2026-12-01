@@ -1,16 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { assertSupportedOptions } from "@zpi-dev/ai";
 import {
   applyFileRewind,
   decodeSessionTranscript,
   type FileChange,
-  parseSessionTranscript,
+  forkSessionTitle,
+  importLegacyTranscript,
+  openSessionDatabase,
   planFileRewind,
   type SessionEntry,
   SessionManager,
+  SqliteTranscriptStore,
+  sdkChildSessionId,
+  sessionDatabase,
+  sessionDatabasePath,
+  sessionLocator,
+  withTransaction,
 } from "@zpi-dev/coding-agent";
 import { assistantMessage, messageText, messageUuids, userMessage } from "./messages.ts";
 import {
@@ -78,14 +88,40 @@ export interface ChildRecord {
   parentToolUseId: string;
   parentAgentId?: string;
 }
+export type ChildSession = ChildRecord & { databasePath?: string };
 export const agentDirectory = (options?: { agentDir?: string }) =>
   resolve(options?.agentDir ?? join(homedir(), ".zpi", "sdk"));
-export function sessionPath(id: string, options?: { agentDir?: string }, agentId?: string): string {
+const legacyDir = (options?: { agentDir?: string }) => join(agentDirectory(options), "sessions");
+const databasePath = (options?: { agentDir?: string }) => sessionDatabasePath(legacyDir(options));
+export function sessionPath(id: string, options?: { agentDir?: string }, agentId?: string) {
   validateId(id);
   if (agentId !== undefined) validateId(agentId, "agent ID");
-  return agentId === undefined
-    ? join(agentDirectory(options), "sessions", `${id}.jsonl`)
-    : join(agentDirectory(options), "sessions", id, "subagents", `agent-${agentId}.jsonl`);
+  return sessionLocator(databasePath(options), agentId === undefined ? id : sdkChildSessionId(id, agentId));
+}
+function localStore(id: string, options?: { agentDir?: string }, agentId?: string) {
+  const dbPath = databasePath(options),
+    db = sessionDatabase(dbPath);
+  const key = agentId === undefined ? id : sdkChildSessionId(id, agentId);
+  const path =
+    agentId === undefined
+      ? join(legacyDir(options), `${id}.jsonl`)
+      : join(legacyDir(options), id, "subagents", `agent-${agentId}.jsonl`);
+  const present = db.prepare("select time_deleted from session where id=?").get(key);
+  if (present) return present.time_deleted === null ? new SqliteTranscriptStore(db, key, dbPath) : undefined;
+  if (!existsSync(path)) return undefined;
+  const store = importLegacyTranscript(
+    db,
+    dbPath,
+    path,
+    agentId === undefined
+      ? { expectedId: id }
+      : { parentId: id, taskType: "subagent_child", sdkAgentId: agentId },
+  );
+  if (agentId === undefined && store.sessionId !== id)
+    throw new Error("Session ID does not match transcript");
+  return db.prepare("select 1 from session where id=? and time_deleted is null").get(store.sessionId)
+    ? store
+    : undefined;
 }
 function validateOptions(options: ListSessionsOptions & { includeSystemMessages?: boolean }): void {
   assertSupportedOptions(
@@ -158,9 +194,29 @@ async function exclusive<T>(id: string, options: SessionMutationOptions, run: ()
   }
 }
 function validateTranscript(records: SessionStoreEntry[], id: string) {
-  const parsed = decodeSessionTranscript(records);
+  const parsed = decodeSessionTranscript(
+    records.map((record) => {
+      if (record.uuid !== record.id) return record;
+      const { uuid: _uuid, ...native } = record;
+      return native;
+    }),
+  );
   if (parsed.header.id !== id) throw new Error("Invalid sessionStore transcript header");
   return parsed;
+}
+function writeTranscript(
+  db: DatabaseSync,
+  dbPath: string,
+  { header, entries }: ReturnType<typeof validateTranscript>,
+  parentId?: string,
+  taskType?: string,
+  agentId?: string,
+) {
+  return withTransaction(db, () => {
+    const store = SqliteTranscriptStore.create(db, header, dbPath, parentId, taskType, agentId);
+    for (const entry of entries) store.append(entry);
+    return store;
+  });
 }
 function decode(records: SessionStoreEntry[], id: string): SessionManager {
   const { header, entries } = validateTranscript(records, id);
@@ -189,27 +245,20 @@ async function load(
     if (typeof headerId !== "string") throw new Error("Invalid subagent header");
     manager = decode(entries, headerId);
   } else {
-    const path = sessionPath(id, options.zpi, agentId);
     try {
-      if (writable) manager = SessionManager.open(path);
-      else {
-        const { header, entries } = parseSessionTranscript(await readFile(path, "utf8"));
-        manager = SessionManager.inMemory(header.cwd, { id: header.id }, entries);
-      }
+      const local = localStore(id, options.zpi, agentId);
+      if (!local) return undefined;
+      manager = SessionManager.fromStore(local, undefined, writable);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      if (writable) throw error;
       throw new Error(`Corrupt session: ${error instanceof Error ? error.message : String(error)}`, {
         cause: error,
       });
     }
-    if (agentId === undefined && manager.getSessionId() !== id)
-      throw new Error("Session ID does not match transcript");
   }
   if (options.dir && resolve(manager.getCwd()) !== resolve(options.dir)) return undefined;
   return manager;
 }
-function info(manager: SessionManager, mtime: number, size?: number): SDKSessionInfo {
+function info(manager: SessionManager, mtime: number): SDKSessionInfo {
   const entries = manager.getEntries(),
     first = entries.find((e) => e.type === "message" && e.message.role === "user"),
     title = entries.findLast((e) => e.type === "session_info"),
@@ -221,9 +270,50 @@ function info(manager: SessionManager, mtime: number, size?: number): SDKSession
     customTitle: title?.type === "session_info" ? title.name : undefined,
     firstPrompt,
     lastModified: mtime,
-    ...(size === undefined ? {} : { fileSize: size }),
     cwd: manager.getCwd(),
     ...(tag?.type === "custom" && typeof tag.data === "string" ? { tag: tag.data } : {}),
+  };
+}
+function localInfo(id: string, options: SessionMutationOptions, mtime?: number): SDKSessionInfo | undefined {
+  let store: SqliteTranscriptStore | undefined;
+  let cwd: string;
+  try {
+    store = localStore(id, options.zpi);
+    if (!store) return undefined;
+    cwd = store.getHeader().cwd;
+  } catch (error) {
+    throw new Error(`Corrupt session: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
+  if (options.dir && resolve(cwd) !== resolve(options.dir)) return undefined;
+  const { db, sessionId } = store;
+  const first = db
+    .prepare(
+      "select json_extract(data,'$.id') as id from session_entry where session_id=? and type='zpi/transcript/message' and json_extract(data,'$.role')='user' order by rowid limit 1",
+    )
+    .get(sessionId);
+  const title = db
+    .prepare("select title as name,title_source as source,time_updated from session where id=?")
+    .get(sessionId);
+  const tag = db
+    .prepare(
+      "select json_extract(data,'$.data') as tag from session_entry where session_id=? and type='zpi/transcript/custom' and json_extract(data,'$.customType')='sdk.tag' order by rowid desc limit 1",
+    )
+    .get(sessionId);
+  const entry = first ? store.readEntryById(String(first.id), store.snapshot())?.entry : undefined;
+  const firstPrompt = entry?.type === "message" ? messageText(entry.message) : undefined;
+  const displayTitle =
+    title?.source === "custom" || title?.source === "generated" ? String(title.name) : undefined;
+  const customTitle = title?.source === "custom" ? displayTitle : undefined;
+  return {
+    sessionId,
+    summary: displayTitle ?? firstPrompt?.slice(0, 120) ?? "",
+    customTitle,
+    firstPrompt,
+    cwd,
+    lastModified: mtime ?? Number(title?.time_updated),
+    ...(typeof tag?.tag === "string" ? { tag: tag.tag } : {}),
   };
 }
 export async function listSessions(options: ListSessionsOptions = {}): Promise<SDKSessionInfo[]> {
@@ -287,19 +377,35 @@ export async function listSessions(options: ListSessionsOptions = {}): Promise<S
       }
     }
   } else {
-    const root = join(agentDirectory(options.zpi), "sessions");
-    const files = await readdir(root).catch((e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") return [];
-      throw e;
-    });
-    const candidates = await Promise.all(
-      files
-        .filter((f) => f.endsWith(".jsonl"))
-        .map(async (f) => ({ id: f.slice(0, -6), stats: await stat(join(root, f)) })),
+    const db = sessionDatabase(databasePath(options.zpi));
+    const root = legacyDir(options.zpi);
+    const candidates = new Map<string, number>();
+    const archives = new Set(
+      existsSync(root)
+        ? readdirSync(root, { withFileTypes: true })
+            .filter((f) => f.isFile() && f.name.endsWith(".jsonl"))
+            .map((f) => f.name.slice(0, -6))
+        : [],
     );
-    for (const row of candidates.sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs)) {
-      const manager = await load(row.id, options);
-      if (manager) rows.push(info(manager, row.stats.mtimeMs, row.stats.size));
+    for (const row of db
+      .prepare("select id,time_updated,time_deleted,directory,task_type from session")
+      .iterate()) {
+      const id = String(row.id);
+      archives.delete(id);
+      if (
+        row.task_type !== "subagent_child" &&
+        row.time_deleted === null &&
+        (!options.dir || resolve(options.dir) === row.directory)
+      )
+        candidates.set(id, Number(row.time_updated));
+    }
+    // Only unimported archives still use filesystem modification times.
+    for (const id of archives) candidates.set(id, statSync(join(root, `${id}.jsonl`)).mtimeMs);
+    for (const [id, mtime] of Array.from(candidates).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    )) {
+      const session = localInfo(id, options, Math.trunc(mtime));
+      if (session) rows.push(session);
       if (options.limit !== undefined && rows.length >= (options.offset ?? 0) + options.limit) break;
     }
   }
@@ -313,12 +419,13 @@ export async function getSessionInfo(
   id: string,
   options: GetSessionInfoOptions = {},
 ): Promise<SDKSessionInfo | undefined> {
+  if (!options.sessionStore) {
+    validateId(id);
+    validateOptions(options);
+    return localInfo(id, options);
+  }
   const manager = await load(id, options);
   if (!manager) return undefined;
-  if (!options.sessionStore) {
-    const stats = await stat(sessionPath(id, options.zpi));
-    return info(manager, stats.mtimeMs, stats.size);
-  }
   // The store may omit a listing capability; transcript ISO timestamps are not storage mtimes.
   const listSummaries = options.sessionStore.listSessionSummaries?.bind(options.sessionStore);
   const listStored = options.sessionStore.listSessions?.bind(options.sessionStore);
@@ -335,12 +442,11 @@ export async function getSessionInfo(
   return info(manager, rows.find((r) => r.sessionId === id)?.mtime ?? 0);
 }
 function messages(
-  manager: SessionManager,
+  entries: SessionEntry[],
   sessionId: string,
   options: GetSessionMessagesOptions,
 ): SessionMessage[] {
-  const entries = manager.getEntries(),
-    ids = messageUuids(entries);
+  const ids = messageUuids(entries);
   const parent = entries.find((e) => e.type === "custom" && e.customType === "sdk.parent");
   const data =
     parent?.type === "custom"
@@ -380,12 +486,61 @@ export async function getSessionMessages(
   id: string,
   options: GetSessionMessagesOptions = {},
 ): Promise<SessionMessage[]> {
-  const manager = await load(id, options);
-  return manager ? messages(manager, id, options) : [];
+  return messagePage(id, options);
+}
+async function messagePage(
+  id: string,
+  options: GetSessionMessagesOptions,
+  agentId?: string,
+): Promise<SessionMessage[]> {
+  validateId(id);
+  if (agentId !== undefined) validateId(agentId, "agent ID");
+  validateOptions(options);
+  if (options.sessionStore) {
+    const manager = await load(id, options, agentId);
+    return manager ? messages(manager.getEntries(), id, options) : [];
+  }
+  const store = localStore(id, options.zpi, agentId);
+  if (!store || (options.dir && resolve(store.getHeader().cwd) !== resolve(options.dir))) return [];
+  const { db, sessionId } = store;
+  // Older SDK clients recorded public message UUIDs in separate sdk.user entries.
+  // Their text-based association spans pages and must be replayed across the cutoff.
+  const legacy = db
+    .prepare(
+      "select 1 from session_entry where session_id=? and type='zpi/transcript/custom' and json_extract(data,'$.customType')='sdk.user' limit 1",
+    )
+    .get(sessionId);
+  if (legacy) return messages(SessionManager.fromStore(store, undefined, false).getEntries(), id, options);
+  const snapshot = store.snapshot();
+  const entries: SessionEntry[] = [];
+  const parent = db
+    .prepare(
+      "select json_extract(data,'$.id') as id from session_entry where session_id=? and type='zpi/transcript/custom' and json_extract(data,'$.customType')='sdk.parent' order by rowid limit 1",
+    )
+    .get(sessionId);
+  const appendRow = (entryId: unknown) => {
+    const record = store.readEntryById(String(entryId), snapshot);
+    if (!record) throw new Error("Missing indexed transcript entry");
+    entries.push(record.entry);
+  };
+  if (parent) appendRow(parent.id);
+  const query =
+    db.prepare(`select json_extract(data,'$.id') as id from session_entry where session_id=? and type='zpi/transcript/message'
+    and json_extract(data,'$.seq')<=? and (? or json_extract(data,'$.role')<>'system') order by rowid limit ? offset ?`);
+  for (const row of query.iterate(
+    sessionId,
+    snapshot.endSeq,
+    Number(options.includeSystemMessages === true),
+    options.limit ?? -1,
+    options.offset ?? 0,
+  ))
+    appendRow(row.id);
+  return messages(entries, id, { includeSystemMessages: options.includeSystemMessages });
 }
 function assertSdkMutation(manager: SessionManager): void {
-  if (manager.getEntries().some((entry) => entry.type === "custom" && entry.customType === "zpi.agent_call"))
-    throw new Error("Desktop sessions require their owning host service");
+  for (const entry of manager.iterateEntries(["custom"]))
+    if (entry.type === "custom" && entry.customType === "zpi.agent_call")
+      throw new Error("Desktop sessions require their owning host service");
 }
 async function mutation(
   id: string,
@@ -396,10 +551,10 @@ async function mutation(
     const manager = await load(id, options, undefined, true);
     if (!manager) throw new Error("Session not found or does not belong to dir");
     assertSdkMutation(manager);
-    const before = manager.getEntries().length;
+    const store = options.sessionStore;
+    const before = store ? manager.getEntries().length : 0;
     await change(manager);
     await manager.flushAsync();
-    const store = options.sessionStore;
     if (store)
       await orderedStoreWrite(store, storeKey(id, options), () =>
         storeCall(
@@ -447,24 +602,27 @@ async function subagentIds(id: string, options: ListSubagentsOptions): Promise<s
     for (const subpath of paths) validateKey({ ...storeKey(id, options), subpath });
     return [...new Set(paths.map((p) => p.slice("subagents/agent-".length)))].sort();
   }
-  paths = await readdir(join(agentDirectory(options.zpi), "sessions", id, "subagents")).catch(
-    (e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") return [];
-      throw e;
-    },
-  );
-  return paths
-    .filter((p) => /^agent-[a-zA-Z0-9_-]+\.jsonl$/.test(p))
-    .map((p) => p.slice(6, -6))
-    .sort();
+  const db = sessionDatabase(databasePath(options.zpi));
+  const dir = join(legacyDir(options.zpi), id, "subagents");
+  if (existsSync(dir))
+    for (const file of readdirSync(dir, { withFileTypes: true })) {
+      const match = /^agent-([a-zA-Z0-9_-]+)\.jsonl$/.exec(file.name);
+      if (file.isFile() && match) localStore(id, options.zpi, match[1]);
+    }
+  return db
+    .prepare(`select coalesce(json_extract(h.data,'$.sdkAgentId'),json_extract(h.data,'$.id')) as agent
+    from session s join session_entry h on h.id=s.id||':zpi-header' and h.session_id=s.id
+    where s.parent_id=? and s.task_type='subagent_child' and s.time_deleted is null and json_type(h.data,'$.id')='text'
+    order by agent`)
+    .all(id)
+    .map((row) => String(row.agent));
 }
 export async function getSubagentMessages(
   id: string,
   agentId: string,
   options: GetSubagentMessagesOptions = {},
 ): Promise<SessionMessage[]> {
-  const manager = await load(id, options, agentId);
-  return manager ? messages(manager, id, options) : [];
+  return messagePage(id, options, agentId);
 }
 export async function deleteSession(id: string, options: SessionMutationOptions = {}): Promise<void> {
   await exclusive(id, options, async () => {
@@ -485,8 +643,11 @@ export async function deleteSession(id: string, options: SessionMutationOptions 
         storeCall("sessionStore.delete", () => remove(storeKey(id, options)), options.loadTimeoutMs),
       );
     } else {
-      await rm(join(agentDirectory(options.zpi), "sessions", id), { recursive: true, force: true });
-      await rm(sessionPath(id, options.zpi), { force: true });
+      await subagentIds(id, options);
+      const db = sessionDatabase(databasePath(options.zpi));
+      db.prepare(
+        "update session set time_deleted=? where id=? or (parent_id=? and task_type='subagent_child')",
+      ).run(Date.now(), id, id);
     }
   });
 }
@@ -554,30 +715,28 @@ export async function forkSession(
     const selected = all.slice(0, index + 1);
     const { entries: remapped, calls: mapping } = forkEntries(selected);
     target.replaceEntries(remapped);
-    if (options.title) target.appendSessionInfo(options.title);
+    const sourceDb = options.sessionStore ? undefined : sessionDatabase(databasePath(options.zpi));
+    const parentTitle = sourceDb?.prepare("select title from session where id=?").get(id)?.title;
+    if (options.title || typeof parentTitle === "string")
+      target.appendSessionInfo(options.title ?? forkSessionTitle(String(parentTitle)));
     const childAgents = await subagentIds(id, options);
+    const completedCalls = new Set<string>();
+    for (const entry of selected)
+      if (entry.type === "message" && entry.message.role === "toolResult")
+        completedCalls.add(entry.message.toolCallId);
     const children: { id: string; entries: SessionStoreEntry[] }[] = [];
     for (const agentId of childAgents) {
       const child = await load(id, options, agentId);
       if (!child) continue;
-      const parent = child.getEntries().find((e) => e.type === "custom" && e.customType === "sdk.parent");
+      const childEntries = child.getEntries();
+      const parent = childEntries.find((e) => e.type === "custom" && e.customType === "sdk.parent");
       const link = parent?.type === "custom" ? (parent.data as unknown as ChildRecord) : undefined;
-      if (
-        !link ||
-        !mapping.has(link.parentToolUseId) ||
-        !selected.some(
-          (e) =>
-            e.type === "message" &&
-            e.message.role === "toolResult" &&
-            e.message.toolCallId === link.parentToolUseId,
-        )
-      )
-        continue;
+      if (!link || !completedCalls.has(link.parentToolUseId)) continue;
       const newAgentId = mapping.get(link.parentToolUseId);
-      if (!newAgentId) throw new Error("Invalid fork tool association");
-      const clone = SessionManager.inMemory(child.getCwd(), { id: randomUUID() });
+      if (!newAgentId) continue;
+      const clone = SessionManager.inMemory(child.getCwd(), { id: newAgentId });
       clone.replaceEntries(
-        forkEntries(child.getEntries()).entries.map((e) =>
+        forkEntries(childEntries).entries.map((e) =>
           e.type === "custom" && e.customType === "sdk.parent"
             ? {
                 ...e,
@@ -596,9 +755,10 @@ export async function forkSession(
     await target.flushAsync();
     const store = options.sessionStore;
     const written: SessionKey[] = [];
+    const transcripts = [{ id: undefined, entries: transcriptEntries(target) }, ...children];
     try {
-      for (const transcript of [...children, { id: undefined, entries: transcriptEntries(target) }]) {
-        if (store) {
+      if (store) {
+        for (const transcript of transcripts) {
           const key = storeKey(targetId, options, transcript.id);
           written.push(key);
           await orderedStoreWrite(store, key, () =>
@@ -608,14 +768,25 @@ export async function forkSession(
               options.loadTimeoutMs,
             ),
           );
-        } else {
-          const path = sessionPath(targetId, options.zpi, transcript.id);
-          if (transcript.id !== undefined) await mkdir(dirname(path), { recursive: true });
-          await writeFile(path, `${transcript.entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, {
-            mode: 0o600,
-            flag: "wx",
-          });
         }
+      } else {
+        const dbPath = databasePath(options.zpi),
+          db = sessionDatabase(dbPath);
+        withTransaction(db, () => {
+          for (const transcript of transcripts) {
+            const childId = transcript.id;
+            writeTranscript(
+              db,
+              dbPath,
+              validateTranscript(transcript.entries, childId ?? targetId),
+              childId === undefined ? id : targetId,
+              childId === undefined ? "fork" : "subagent_child",
+              childId,
+            );
+            if (childId === undefined && options.title === undefined)
+              db.prepare("update session set title_source='generated' where id=?").run(targetId);
+          }
+        });
       }
     } catch (error) {
       if (store) {
@@ -628,8 +799,6 @@ export async function forkSession(
               ),
             ),
           );
-      } else {
-        await rm(join(agentDirectory(options.zpi), "sessions", targetId), { recursive: true, force: true });
       }
       throw Object.assign(
         new Error(
@@ -642,14 +811,6 @@ export async function forkSession(
     return { sessionId: targetId };
   });
 }
-function materialized(entries: SessionStoreEntry[]): string {
-  return `${entries
-    .map((entry) => {
-      const { uuid, ...native } = entry;
-      return JSON.stringify(uuid === entry.id ? native : entry);
-    })
-    .join("\n")}\n`;
-}
 export interface OpenedSession {
   manager: SessionManager;
   key?: SessionKey;
@@ -658,7 +819,7 @@ export interface OpenedSession {
 export async function openSession(
   options: Options,
   cwd: string,
-  child?: ChildRecord,
+  child?: ChildSession,
   signal?: AbortSignal,
 ): Promise<OpenedSession> {
   const helper: SessionMutationOptions = {
@@ -701,6 +862,15 @@ export async function openSession(
   const recordId = child?.parentSessionId ?? id ?? options.sessionId ?? randomUUID();
   const release = child ? () => {} : reserve(recordId, helper);
   let temporary: string | undefined;
+  let restoredDb: ReturnType<typeof openSessionDatabase> | undefined;
+  const cleanup = async () => {
+    try {
+      if (restoredDb?.isOpen) restoredDb.close();
+      if (temporary) await rm(temporary, { recursive: true, force: true });
+    } finally {
+      release();
+    }
+  };
   try {
     let manager: SessionManager;
     const key = options.sessionStore ? storeKey(recordId, helper, child?.agentId) : undefined;
@@ -714,63 +884,74 @@ export async function openSession(
       );
       if (existing?.length) throw new Error("Session already exists in sessionStore; use resume");
     }
-    if (id && store && key) {
-      const entries = await storeCall(
-        "sessionStore.load",
-        () => store.load(key),
-        options.loadTimeoutMs,
-        signal,
-      );
-      if (entries !== null && entries.length > 0) {
-        validateTranscript(entries, id);
-        temporary = await mkdtemp(join(tmpdir(), "zpi-sdk-restore-"));
-        const path = join(temporary, `${id}.jsonl`);
-        await writeFile(path, materialized(entries), { mode: 0o600 });
-        const listKeys = store.listSubkeys?.bind(store);
-        if (listKeys)
-          for (const subpath of await storeCall(
-            "sessionStore.listSubkeys",
-            () => listKeys(storeKey(recordId, helper)),
+    const entries =
+      id && store && key
+        ? await storeCall("sessionStore.load", () => store.load(key), options.loadTimeoutMs, signal)
+        : undefined;
+    if (id && store && key && entries?.length) {
+      const { header, entries: records } = validateTranscript(entries, id);
+      temporary = await mkdtemp(join(tmpdir(), "zpi-sdk-restore-"));
+      const dbPath = join(temporary, "db.sqlite");
+      restoredDb = openSessionDatabase(dbPath);
+      const restored = writeTranscript(restoredDb, dbPath, { header: { ...header, cwd }, entries: records });
+      const listKeys = store.listSubkeys?.bind(store);
+      if (listKeys) {
+        const subkeys = await storeCall(
+          "sessionStore.listSubkeys",
+          () => listKeys(key),
+          options.loadTimeoutMs,
+          signal,
+        );
+        for (const subpath of subkeys) {
+          const childKey = { ...key, subpath };
+          validateKey(childKey);
+          const childRecords = await storeCall(
+            "sessionStore.load",
+            () => store.load(childKey),
             options.loadTimeoutMs,
             signal,
-          )) {
-            validateKey({ ...key, subpath });
-            const data = await storeCall(
-              "sessionStore.load",
-              () => store.load({ ...key, subpath }),
-              options.loadTimeoutMs,
-              signal,
-            );
-            if (data) {
-              const headerId = data[0]?.id;
-              if (typeof headerId !== "string") throw new Error("Invalid subagent header");
-              validateTranscript(data, headerId);
-              const childPath = join(temporary, id, `${subpath}.jsonl`);
-              await mkdir(dirname(childPath), { recursive: true });
-              await writeFile(childPath, materialized(data), {
-                mode: 0o600,
-              });
-            }
-          }
-        manager = SessionManager.open(path, undefined, cwd);
-      } else manager = SessionManager.open(sessionPath(id, options.zpi), undefined, cwd);
-    } else if (id) manager = SessionManager.open(sessionPath(id, options.zpi), undefined, cwd);
-    else if (child) {
-      const path = sessionPath(child.parentSessionId, options.zpi, child.agentId);
-      await mkdir(dirname(path), { recursive: true });
-      const header = {
-        type: "session",
-        version: 1,
-        format: "zpi",
-        id: child.agentId,
-        timestamp: new Date().toISOString(),
-        cwd: resolve(cwd),
-      };
-      await writeFile(path, `${JSON.stringify(header)}\n`, { mode: 0o600, flag: "wx" });
-      manager = SessionManager.open(path);
-      await manager.appendCustomEntryAsync("sdk.parent", { ...child });
-    } else
-      manager = SessionManager.create(cwd, join(agentDirectory(options.zpi), "sessions"), { id: recordId });
+          );
+          if (!childRecords?.length) continue;
+          const childHeaderId = childRecords[0].id;
+          if (typeof childHeaderId !== "string") throw new Error("Invalid subagent header");
+          const child = validateTranscript(childRecords, childHeaderId);
+          writeTranscript(
+            restoredDb,
+            dbPath,
+            child,
+            id,
+            "subagent_child",
+            subpath.slice("subagents/agent-".length),
+          );
+        }
+      }
+      manager = SessionManager.fromStore(restored);
+    } else if (id) {
+      const local = localStore(id, options.zpi);
+      if (!local) throw new Error("Session not found");
+      manager = SessionManager.open(local.getFile(), undefined, cwd);
+    } else if (child) {
+      const { databasePath: parentDatabase, ...link } = child;
+      validateId(link.parentSessionId);
+      validateId(link.agentId, "agent ID");
+      const dbPath = parentDatabase ?? databasePath(options.zpi),
+        db = sessionDatabase(dbPath);
+      manager = withTransaction(db, () => {
+        const header = SessionManager.inMemory(cwd, { id: link.agentId }).getHeader();
+        const local = SessionManager.fromStore(
+          SqliteTranscriptStore.create(
+            db,
+            header,
+            dbPath,
+            link.parentSessionId,
+            "subagent_child",
+            link.agentId,
+          ),
+        );
+        local.appendCustomEntry("sdk.parent", link);
+        return local;
+      });
+    } else manager = SessionManager.create(cwd, legacyDir(options.zpi), { id: recordId });
     if (options.resumeSessionAt && !options.forkSession) {
       if (options.sessionStore) throw new Error("resumeSessionAt with sessionStore requires forkSession");
       const entries = manager.getEntries(),
@@ -782,17 +963,10 @@ export async function openSession(
     return {
       manager,
       key,
-      cleanup: async () => {
-        try {
-          if (temporary) await rm(temporary, { recursive: true, force: true });
-        } finally {
-          release();
-        }
-      },
+      cleanup,
     };
   } catch (e) {
-    release();
-    if (temporary) await rm(temporary, { recursive: true, force: true });
+    await cleanup();
     throw e;
   }
 }

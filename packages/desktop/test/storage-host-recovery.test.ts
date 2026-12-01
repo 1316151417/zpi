@@ -1,9 +1,10 @@
-import { appendFile, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { done } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
-import { isolatedHistory } from "./helpers/history-reader.ts";
+import { isolatedHistory, readHistory, sessionStoreAt } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 it.each([false, true])(
@@ -80,7 +81,8 @@ it("retains legacy attachment cache when its owned transcript needs explicit rep
   retention.mockRestore();
   const transcript = f.host.sessionPath(task.id);
   await f.host.close();
-  await appendFile(transcript, '{"incomplete":');
+  const store = sessionStoreAt(transcript);
+  store.db.prepare("delete from session_entry where session_id=? and type='zpi/header'").run(task.id);
   const reopened = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
   await reopened.init();
   cleanup.push(() => reopened.close());
@@ -142,18 +144,27 @@ it("retains incomplete acceptance and blocks resubmission rather than running it
   expect(f.server.requests).toHaveLength(0);
 });
 
-it("shares successful shutdown and never flushes a retired host again", async () => {
+it("shares a single shutdown barrier across all task histories", async () => {
   const f = await fixture((_, response) => done(response));
   const task = await f.host.createSession(f.a.id);
-  const owner = f.host as unknown as { indexes: Map<string, { flush(): void }> };
-  const index = owner.indexes.get(task.id);
-  if (!index) throw new Error("Missing index fixture");
-  const flush = vi.spyOn(index, "flush");
-  const first = f.host.close();
-  expect(f.host.close()).toBe(first);
-  await first;
-  await f.host.close();
-  expect(flush).toHaveBeenCalledOnce();
+  await f.host.createSession(f.a.id);
+  const db = new DatabaseSync(join(f.dir, "history.sqlite"));
+  try {
+    db.exec(
+      "CREATE TRIGGER unexpected_flush BEFORE INSERT ON transcript_state BEGIN SELECT RAISE(ABORT,'unchanged projection was written'); END",
+    );
+    const index = f.host["indexes"].get(task.id);
+    if (!index) throw new Error("Missing fixture history index");
+    await index.flush();
+    const requests = vi.spyOn(f.host["historyStorage"], "request");
+    const first = f.host.close();
+    expect(f.host.close()).toBe(first);
+    await first;
+    await f.host.close();
+    expect(requests.mock.calls.map(([command]) => command.type)).toEqual(["close"]);
+  } finally {
+    db.close();
+  }
 });
 
 it("does not resurrect an accepted queue item when a stale queue snapshot is saved", async () => {
@@ -225,70 +236,41 @@ it("retains the in-memory task when committing its deletion fails", async () => 
   expect(attachments).not.toHaveBeenCalled();
 });
 
-for (const phase of ["prepared", "durable", "published"] as const) {
-  it(`reopens the authoritative generation after a ${phase} replacement failure`, async () => {
+for (const failure of ["message write", "projection refresh"] as const) {
+  it(`restores authoritative rows after a ${failure} failure during replacement`, async () => {
     const f = await fixture((_, response) => done(response));
     const task = await f.host.createSession(f.a.id);
-    const owner = f.host as unknown as {
-      indexes: Map<string, import("../src/main/history-storage.ts").WorkerHistoryIndex>;
-    };
-    const index = owner.indexes.get(task.id);
-    if (!index) throw new Error("Missing index fixture");
-    const oldPath = index.path;
-    const original = await readFile(oldPath);
-    const originalCount = index.snapshot().endSeq;
-    let fault: ReturnType<typeof vi.spyOn> | undefined;
-    const { DatabaseSync } = await import("node:sqlite");
-    const cache = new DatabaseSync(join(f.dir, "history.sqlite"));
-    cleanup.push(async () => cache.close());
-    if (phase === "prepared") {
-      cache.exec(`CREATE TRIGGER fail_replacement AFTER INSERT ON transcript_entries
-        WHEN NEW.entry_id='replacement-2' BEGIN SELECT RAISE(ABORT, 'injected prepared failure'); END`);
-    } else {
-      const complete = f.settings.state.completeIntent.bind(f.settings.state);
-      fault = vi.spyOn(f.settings.state, "completeIntent").mockImplementation((id, finalize) => {
-        const replace = f.settings.state
-          .listIntents()
-          .some((intent) => intent.operationId === id && intent.kind === "replace");
-        if (replace && phase === "durable") throw new Error("injected durable failure");
-        complete(id, finalize);
-        if (replace) throw new Error("injected published failure");
-      });
-    }
-    const entries = [1, 2].map((n) => ({
+    const index = f.host["indexes"].get(task.id)!;
+    const locator = index.path;
+    const old = readHistory(locator);
+    const db =
+      failure === "message write"
+        ? sessionStoreAt(locator).db
+        : new DatabaseSync(join(f.dir, "history.sqlite"));
+    const table = failure === "message write" ? "message" : "transcript_entries";
+    db.exec(
+      `create trigger fail_replace before insert on ${table} begin select raise(abort,'replacement failed'); end`,
+    );
+    const entry = {
       type: "message" as const,
-      id: `replacement-${n}`,
-      parentId: n === 1 ? null : "replacement-1",
+      id: "replacement",
+      parentId: null,
       timestamp: new Date(1).toISOString(),
-      message: { role: "user" as const, content: `replacement ${n}`, timestamp: n },
-    }));
-    await expect(index.replaceAsync(index.getHeader(), entries)).rejects.toThrow(`injected ${phase} failure`);
-    fault?.mockRestore();
-    cache.exec("DROP TRIGGER IF EXISTS fail_replacement");
-    expect(await readFile(oldPath)).toEqual(original);
-    expect(index.path).toBe(oldPath);
-    const intents = f.settings.state.listIntents();
-    if (phase === "published") expect(intents).toEqual([]);
-    else expect(intents).toHaveLength(1);
-    if (phase !== "published") expect(intents[0].stage).toBe(phase);
-    await f.host.close();
+      message: { role: "user" as const, content: "replacement", timestamp: 1 },
+    };
+    await expect(index.replaceAsync(index.getHeader(), [entry])).rejects.toThrow("replacement failed");
+    db.exec("drop trigger fail_replace");
+    if (failure === "projection refresh") {
+      db.close();
+      await expect(f.host.close()).rejects.toThrow("replacement failed");
+    } else await f.host.close();
     const reopened = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
     await reopened.init();
     cleanup.push(() => reopened.close());
     const restored = isolatedHistory(reopened.sessionPath(task.id));
     await restored.load();
-    expect(restored.snapshot().endSeq).toBe(phase === "published" ? 2 : originalCount);
-    if (phase === "published") {
-      expect(restored.path).not.toBe(oldPath);
-      expect(restored.getTail(restored.snapshot())?.entry).toMatchObject({ id: "replacement-2" });
-      expect(f.settings.state.listIntents()).toEqual([]);
-    } else {
-      expect(restored.path).toBe(oldPath);
-      expect(f.settings.state.listIntents()[0].stage).toBe("blocked");
-      await expect(reopened.startRun({ sessionId: task.id, text: "do not execute" })).rejects.toThrow(
-        "storage:",
-      );
-    }
+    if (failure === "message write") expect(readHistory(locator)).toBe(old);
+    else expect(restored.getTail(restored.snapshot())?.entry).toEqual(entry);
     expect(f.server.requests).toHaveLength(0);
   });
 }

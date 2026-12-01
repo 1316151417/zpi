@@ -1204,3 +1204,8 @@ These small public icons reproduce the user-reported missing source icons. Downl
 `sources.json` records the original URL, actual Content-Type, byte length and SHA-256. The first four are rejected by the former MIME/format gate; the JPEG was already shown correctly. Two additional screenshot samples cover a multi-frame ICO and WebP served as binary/octet-stream. Tests replay these response bytes through mock transport and the real bounded decoder, with no live requests.
 
 The logos and marks belong to their respective publishers. These files are regression test inputs only, not application UI assets.
+
+The default SQLite session store adapts ZCode commit a4b4445141eb7d3b3e99eada9292775383bfc44e,
+apps/zcode-cli/packages/adapters/src/storage/session-store and packages/shared/src/sqlite-migrations.
+ZPI selects the tables used by its runtime and maintains its own checksummed migrations. ZPI adapts the runner for its synchronous
+SDK, and maps its message and transcript APIs onto the session schema. Apache License 2.0 applies.

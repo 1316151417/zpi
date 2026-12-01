@@ -1,26 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  appendFileSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { ThinkingLevel } from "@zpi-dev/agent";
 import type { JsonValue, Message, SystemMessage, Usage } from "@zpi-dev/ai";
 import { assertSupportedOptions, getCurrentTools, isJsonObject } from "@zpi-dev/ai";
+import { importLegacyTranscript, openLegacyTranscript } from "./legacy-sessions.ts";
 import { applyMicrocompactBoundary, microcompactClearedIds } from "./microcompact.ts";
+import { isSessionEntry, maxSessionEntryBytes, validateMessage } from "./record-validation.ts";
 import {
-  isSessionEntry,
-  maxSessionEntryBytes,
-  parseSessionTranscript,
-  validateMessage,
-} from "./record-validation.ts";
+  parseSessionLocator,
+  SqliteTranscriptStore,
+  sessionDatabase,
+  sessionDatabasePath,
+} from "./sqlite-transcript.ts";
 import { recoverStreamedToolJournal } from "./streaming-tool-journal.ts";
 import type {
   SessionCurrentState,
@@ -78,7 +71,7 @@ export class SessionManager {
   private currentState?: SessionCurrentState;
   private contextCache?: { generation: string; endSeq: number; context: SessionContext };
   private entries: SessionEntry[] = [];
-  private file?: string;
+
   private storageError?: Error;
   private appendQueue: Promise<unknown> = Promise.resolve();
   private lastEntry?: SessionEntry;
@@ -100,14 +93,20 @@ export class SessionManager {
     };
   }
   /** Open an already validated indexed store without reading historical message bodies. */
-  static fromStore(store: TranscriptStore, currentState?: SessionCurrentState): SessionManager {
+  static fromStore(
+    store: TranscriptStore,
+    currentState?: SessionCurrentState,
+    recover = true,
+  ): SessionManager {
     const header = store.getHeader();
     const manager = new SessionManager(header.cwd, header.id);
     manager.header = header;
-    manager.file = store.getFile();
     manager.store = store;
     manager.currentState = currentState;
-    recoverStreamedToolJournal(manager);
+    if (recover) {
+      if (store instanceof SqliteTranscriptStore) store.recoverAssistantSteps();
+      recoverStreamedToolJournal(manager);
+    }
     return manager;
   }
   static async openAsync(
@@ -120,7 +119,8 @@ export class SessionManager {
     return this.currentState !== undefined;
   }
   getCurrentState(): Pick<TranscriptState, "model" | "thinkingLevel" | "lastThinkingLevel" | "name"> {
-    if (this.store && !this.currentState) throw new Error("Indexed session requires current-state reader");
+    if (this.store && !(this.store instanceof SqliteTranscriptStore) && !this.currentState)
+      throw new Error("Indexed session requires current-state reader");
     return this.currentState?.get() ?? this.getStateAt();
   }
   getStateAt(snapshot?: TranscriptSnapshot): TranscriptState {
@@ -136,13 +136,13 @@ export class SessionManager {
       name: this.entries.findLast((e) => e.type === "session_info")?.name,
     };
   }
-  *iterateEntries(): Iterable<SessionEntry> {
+  *iterateEntries(types?: readonly SessionEntry["type"][]): Iterable<SessionEntry> {
     if (!this.store) {
-      yield* this.entries;
+      for (const entry of this.entries) if (!types || types.includes(entry.type)) yield entry;
       return;
     }
     const snapshot = this.store.snapshot();
-    for (const { entry } of this.store.readRange(1, snapshot.endSeq, snapshot)) yield entry;
+    for (const { entry } of this.store.readRange(1, snapshot.endSeq, snapshot, types)) yield entry;
   }
   readEntryById(id: string): SessionEntry | undefined {
     return this.store
@@ -183,10 +183,11 @@ export class SessionManager {
     assertSupportedOptions(options, ["id"], "SessionManager.create");
     const manager = new SessionManager(cwd, options.id);
     if (!/^[a-zA-Z0-9_-]+$/.test(manager.header.id)) throw new Error("Invalid session id");
-    manager.file = join(sessionDir, `${manager.header.id}.jsonl`);
-    mkdirSync(sessionDir, { recursive: true });
-    writeFileSync(manager.file, `${JSON.stringify(manager.header)}\n`, { flag: "wx", mode: 0o600 });
-    return manager;
+    const dbPath = sessionDatabasePath(sessionDir);
+    const db = sessionDatabase(dbPath);
+    const legacy = join(sessionDir, `${manager.header.id}.jsonl`);
+    if (existsSync(legacy)) importLegacyTranscript(db, dbPath, legacy, { expectedId: manager.header.id });
+    return SessionManager.fromStore(SqliteTranscriptStore.create(db, manager.header, dbPath));
   }
   static inMemory(
     cwd = process.cwd(),
@@ -199,19 +200,85 @@ export class SessionManager {
     m.entries = structuredClone(entries);
     return m;
   }
-  static open(path: string, _sessionDir?: string, cwdOverride?: string): SessionManager {
-    const raw = readFileSync(path, "utf8");
-    const { header, entries, repairTo } = parseSessionTranscript(raw, { repairIncompleteTail: true });
-    if (repairTo !== undefined) {
-      copyFileSync(path, `${path}.corrupt-${Date.now()}-${randomUUID()}`);
-      writeFileSync(path, repairTo, { mode: 0o600 });
-    } else if (!raw.endsWith("\n")) appendFileSync(path, "\n");
-    const m = new SessionManager(cwdOverride ?? header.cwd, header.id);
-    m.header = { ...header, cwd: cwdOverride ?? header.cwd };
-    m.file = path;
-    m.entries = entries;
-    recoverStreamedToolJournal(m);
-    return m;
+  static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager {
+    const locator = parseSessionLocator(path);
+    const store = locator
+      ? new SqliteTranscriptStore(sessionDatabase(locator.dbPath), locator.sessionId, locator.dbPath)
+      : openLegacyTranscript(path, sessionDir);
+    const manager = SessionManager.fromStore(store);
+    if (cwdOverride) manager.header = { ...manager.header, cwd: cwdOverride };
+    return manager;
+  }
+  static openById(dbPath: string, id: string, recover = true): SessionManager {
+    return SessionManager.fromStore(
+      new SqliteTranscriptStore(sessionDatabase(dbPath), id, dbPath),
+      undefined,
+      recover,
+    );
+  }
+  getDatabasePath(): string | undefined {
+    const locator = this.store?.getFile();
+    return locator ? parseSessionLocator(locator)?.dbPath : undefined;
+  }
+  getToolOutputDirectory(agentDir: string, owner = this.getSessionId()): string {
+    const locator = owner === this.getSessionId() ? this.getSessionFile() : undefined;
+    const id = (locator && parseSessionLocator(locator)?.sessionId) || owner;
+    // SDK IDs can exceed a filesystem component, and children are scoped by their parent.
+    const key = /^[A-Za-z0-9_-]{1,255}$|^child\.[0-9a-f]{64}$/.test(id)
+      ? id
+      : `session.${createHash("sha256").update(id).digest("hex")}`;
+    return join(agentDir, "tool-output", key);
+  }
+  async beginCompaction(id: string, trigger: "auto" | "manual") {
+    await this.store?.beginCompaction?.(id, trigger);
+  }
+  async failCompaction(id: string, reason: string) {
+    await this.store?.failCompaction?.(id, reason);
+  }
+  async prepareRequest(
+    model: { provider: string; id: string },
+    context: import("@zpi-dev/ai").TranscriptContext,
+  ) {
+    if (!this.store?.promptSnapshot) return context;
+    const prefix: SystemMessage[] = [];
+    for (const message of context.messages) {
+      if (message.role !== "system") break;
+      prefix.push(message);
+    }
+    const system = await this.store.promptSnapshot(
+      model.provider,
+      model.id,
+      prefix.map(({ role, content, cacheControl }) => ({
+        role,
+        content,
+        ...(cacheControl ? { cacheControl } : {}),
+      })),
+    );
+    // Tool declarations and named context patches continue to be supplied by the current runtime.
+    const messages = system.map((message, i) => ({
+      ...prefix[i],
+      timestamp: prefix[i]?.timestamp ?? 0,
+      ...message,
+    }));
+    return { ...context, messages: [...messages, ...context.messages.slice(prefix.length)] };
+  }
+  async beginAssistantStep(message: import("@zpi-dev/ai").AssistantMessage) {
+    await this.store?.beginAssistantStep?.(message);
+  }
+  async startAssistantTool(call: import("@zpi-dev/ai").ToolCall, index?: number) {
+    await this.store?.startAssistantTool?.(call, index);
+  }
+  async settleAssistantTool(result: import("@zpi-dev/ai").ToolResultMessage) {
+    await this.store?.settleAssistantTool?.(result);
+  }
+  admitInput(message: import("@zpi-dev/ai").UserMessage, delivery: "startNow" | "guide" | "queue") {
+    this.store?.admitInput?.(message, delivery);
+  }
+  settleInputs(ids: readonly string[], status: "cancelled" | "discarded" | "failed", reason?: string) {
+    this.store?.settleInputs?.(ids, status, reason);
+  }
+  discardResumedInputs() {
+    this.settleInputs(this.store?.pendingInputs?.() ?? [], "discarded", "session_resumed");
   }
   getSessionId(): string {
     return this.header.id;
@@ -220,22 +287,25 @@ export class SessionManager {
     return { ...this.header };
   }
   getSessionFile(): string | undefined {
-    return this.store ? this.store.getFile() : this.file;
+    return this.store?.getFile();
   }
   getCwd(): string {
     return this.header.cwd;
   }
+  private movedDraftHeader(cwd: string): SessionHeader {
+    const { lastMessageSeq, lastCompactionSeq } = this.getStateAt();
+    if (lastMessageSeq || lastCompactionSeq) throw new Error("Cannot move a session with messages");
+    return { ...this.header, cwd: resolve(cwd) };
+  }
   /** Move a draft into its worktree before any model messages are committed. */
   setCwd(cwd: string): void {
     if (this.storageError) throw this.storageError;
-    if (this.getStateAt().lastMessageSeq || this.getStateAt().lastCompactionSeq)
-      throw new Error("Cannot move a session with messages");
-    const header = { ...this.header, cwd: resolve(cwd) };
+    const header = this.movedDraftHeader(cwd);
     if (this.store) this.store.replace(header, this.iterateEntries());
-    else this.writeTranscript(header, this.entries);
     this.header = header;
   }
   getEntries(): SessionEntry[] {
+    if (this.store instanceof SqliteTranscriptStore) return Array.from(this.iterateEntries());
     if (this.store) throw new Error("Indexed sessions require iterateEntries or getContextEntries");
     return this.entries.slice();
   }
@@ -281,9 +351,7 @@ export class SessionManager {
   setCwdAsync(cwd: string): Promise<void> {
     return this.enqueueWrite(async () => {
       if (!this.store?.replaceAsync) return this.setCwd(cwd);
-      if (this.getStateAt().lastMessageSeq || this.getStateAt().lastCompactionSeq)
-        throw new Error("Cannot move a session with messages");
-      const header = { ...this.header, cwd: resolve(cwd) };
+      const header = this.movedDraftHeader(cwd);
       await this.store.replaceAsync(header, this.iterateEntries());
       this.header = header;
       this.lastEntry = undefined;
@@ -301,55 +369,12 @@ export class SessionManager {
   /** Atomically replace a transcript after a stable fork or conversation rewind. */
   replaceEntries(source: Iterable<SessionEntry>): void {
     if (this.storageError) throw this.storageError;
+    const remapped = remapSessionEntries(source);
     if (this.store) {
-      this.store.replace(this.header, remapSessionEntries(source));
-      this.contextCache = undefined;
+      this.store.replace(this.header, remapped);
       this.lastEntry = undefined;
-      return;
-    }
-    const materialized: SessionEntry[] = Array.isArray(source) ? source : Array.from(source);
-    const ids = new Map(materialized.map((entry) => [entry.id, randomUUID()]));
-    if (ids.size !== materialized.length) throw new Error("Duplicate session entry IDs");
-    let parentId: string | null = null;
-    const entries = materialized.map((entry) => {
-      const id = ids.get(entry.id);
-      if (!id) throw new Error("Invalid session entry identity");
-      const next = { ...structuredClone(entry), id, parentId };
-      if (next.type === "compaction") {
-        const boundary = ids.get(next.firstKeptEntryId);
-        if (!boundary) throw new Error("Invalid compaction boundary");
-        next.firstKeptEntryId = boundary;
-      }
-      if (
-        next.type === "custom" &&
-        next.customType === "zpi.streaming_tools" &&
-        isJsonObject(next.data) &&
-        typeof next.data.anchorId === "string"
-      ) {
-        const anchor = ids.get(next.data.anchorId);
-        if (!anchor) throw new Error("Invalid tool journal anchor");
-        next.data.anchorId = anchor;
-      }
-      if (!isSessionEntry(next) || Buffer.byteLength(JSON.stringify(next)) > maxSessionEntryBytes)
-        throw new Error("Invalid session entry");
-      parentId = next.id;
-      return next;
-    });
-    this.writeTranscript(this.header, entries);
-    this.entries = entries;
+    } else this.entries = Array.from(remapped);
     this.contextCache = undefined;
-  }
-  private writeTranscript(header: SessionHeader, entries: SessionEntry[]): void {
-    if (!this.file) return;
-    const temporary = `${this.file}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, `${[header, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`, {
-        mode: 0o600,
-      });
-      renameSync(temporary, this.file);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
   }
   getMicrocompactClearedIds(): string[] {
     if (!this.store) return this.entries.flatMap(microcompactClearedIds);
@@ -370,6 +395,10 @@ export class SessionManager {
     let start = 1;
     if (compaction) {
       const entry = compaction.entry;
+      if (entry.type === "compaction" && !entry.systemMessage && this.store instanceof SqliteTranscriptStore)
+        return buildSessionContext(
+          Array.from(this.store.readRange(1, view.endSeq, view), ({ entry }) => entry),
+        );
       if (entry.type !== "compaction" || !entry.systemMessage)
         throw new Error("Invalid compaction: system snapshot is required");
       const boundary = this.store.readEntryById(entry.firstKeptEntryId, view);
@@ -441,7 +470,7 @@ export class SessionManager {
     return this.append({ type: "message", message });
   }
   appendModelChange(provider: string, modelId: string): string {
-    if (this.store) {
+    if (this.store && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
       if (!this.currentState) throw new Error("Indexed session requires current-state writer");
       this.currentState.setModel(provider, modelId);
       return "";
@@ -449,7 +478,7 @@ export class SessionManager {
     return this.append({ type: "model_change", provider, modelId });
   }
   appendThinkingLevelChange(thinkingLevel: ThinkingLevel): string {
-    if (this.store) {
+    if (this.store && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
       if (!this.currentState) throw new Error("Indexed session requires current-state writer");
       this.currentState.setThinkingLevel(thinkingLevel);
       return "";
@@ -457,7 +486,7 @@ export class SessionManager {
     return this.append({ type: "thinking_level_change", thinkingLevel });
   }
   appendSessionInfo(name: string): string {
-    if (this.store) {
+    if (this.store && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
       if (!this.currentState) throw new Error("Indexed session requires current-state writer");
       this.currentState.setName(name);
       return "";
@@ -525,10 +554,6 @@ export class SessionManager {
     if (Buffer.byteLength(line) > maxSessionEntryBytes) throw new Error("Session entry exceeds 8 MiB");
     try {
       if (this.store) this.store.append(entry);
-      else if (this.file) {
-        if (!existsSync(dirname(this.file))) throw new Error("Session directory no longer exists");
-        appendFileSync(this.file, `${line}\n`, { mode: 0o600 });
-      }
     } catch (e) {
       this.storageError = new Error(`storage: ${e instanceof Error ? e.message : String(e)}`);
       throw this.storageError;
@@ -643,23 +668,38 @@ function replayMicrocompact(messages: Message[], entries: SessionEntry[]): Messa
 
 /** Stream ID remapping without retaining the whole transcript. */
 export function* remapSessionEntries(source: Iterable<SessionEntry>): Iterable<SessionEntry> {
-  const nonce = randomUUID();
-  const remap = (id: string) =>
-    createHash("sha256").update(nonce).update("\0").update(id).digest("hex").slice(0, 32);
+  const ids = new Map<string, string>();
+  const pendingAnchors = new Map<string, string>();
   let parentId: string | null = null;
   for (const entry of source) {
-    const next: SessionEntry = { ...structuredClone(entry), id: remap(entry.id), parentId };
-    if (next.type === "compaction") next.firstKeptEntryId = remap(next.firstKeptEntryId);
+    if (ids.has(entry.id)) throw new Error("Duplicate session entry IDs");
+    const next: SessionEntry = {
+      ...structuredClone(entry),
+      id: pendingAnchors.get(entry.id) ?? randomUUID(),
+      parentId,
+    };
+    pendingAnchors.delete(entry.id);
+    if (next.type === "compaction") {
+      const boundary = ids.get(next.firstKeptEntryId);
+      if (!boundary) throw new Error("Invalid compaction boundary");
+      next.firstKeptEntryId = boundary;
+    }
+    ids.set(entry.id, next.id);
     if (
       next.type === "custom" &&
       next.customType === "zpi.streaming_tools" &&
       isJsonObject(next.data) &&
       typeof next.data.anchorId === "string"
-    )
-      next.data.anchorId = remap(next.data.anchorId);
+    ) {
+      const original = next.data.anchorId;
+      const anchor = ids.get(original) ?? pendingAnchors.get(original) ?? randomUUID();
+      if (!ids.has(original)) pendingAnchors.set(original, anchor);
+      next.data.anchorId = anchor;
+    }
     if (!isSessionEntry(next) || Buffer.byteLength(JSON.stringify(next)) > maxSessionEntryBytes)
       throw new Error("Invalid session entry");
     parentId = next.id;
     yield next;
   }
+  if (pendingAnchors.size) throw new Error("Invalid tool journal anchor");
 }

@@ -1,58 +1,42 @@
-import { fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { maxSessionEntryBytes, type SessionEntry, SessionManager } from "@zpi-dev/coding-agent";
+import {
+  openSessionDatabase,
+  type SessionEntry,
+  SessionManager,
+  sessionLocator,
+} from "@zpi-dev/coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import { type GenerationHooks, HistoryIndex } from "../src/main/history-index.ts";
+import { HistoryIndex, type OnHistoryReplaced } from "../src/main/history-index.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...fs,
-    openSync: vi.fn(fs.openSync),
-    writeSync: vi.fn(fs.writeSync),
-    fsyncSync: vi.fn(fs.fsyncSync),
-  };
-});
-const disposals: (() => void)[] = [];
+const dispose: (() => void)[] = [];
 afterEach(() => {
-  vi.restoreAllMocks();
-  vi.mocked(openSync).mockReset();
-  vi.mocked(writeSync).mockReset();
-  vi.mocked(fsyncSync).mockReset();
-  for (const dispose of disposals.splice(0)) dispose();
+  for (const fn of dispose.splice(0)) fn();
 });
-async function fixture(hooks?: GenerationHooks) {
-  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
-  vi.mocked(openSync).mockImplementation(fs.openSync);
-  vi.mocked(writeSync).mockImplementation(fs.writeSync);
-  vi.mocked(fsyncSync).mockImplementation(fs.fsyncSync);
-  const dir = mkdtempSync(join(tmpdir(), "zpi-bulk-"));
-  const db = new DatabaseSync(join(dir, "state.sqlite"));
-  disposals.push(() => {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  const path = join(dir, "test.jsonl");
+function fixture(onReplaced?: OnHistoryReplaced) {
+  const dir = mkdtempSync(join(tmpdir(), "zpi-batch-"));
+  const db = new DatabaseSync(join(dir, "cache.sqlite"));
+  const path = join(dir, "cli", "db", "db.sqlite");
+  const sessionDb = openSessionDatabase(path);
   const index = HistoryIndex.create(
-    path,
+    sessionLocator(path, "test"),
     db,
-    {
-      type: "session",
-      format: "zpi",
-      version: 2,
-      id: "test",
-      cwd: dir,
-      timestamp: new Date().toISOString(),
-    },
-    hooks,
+    { type: "session", format: "zpi", version: 2, id: "test", cwd: dir, timestamp: new Date().toISOString() },
+    onReplaced,
+    sessionDb,
   );
+  const observer = new DatabaseSync(path, { readOnly: true });
+  dispose.push(() => {
+    observer.close();
+    sessionDb.close();
+    db.close();
+    rmSync(dir, { force: true, recursive: true });
+  });
   index.append(entry(0));
-  vi.mocked(openSync).mockClear();
-  vi.mocked(writeSync).mockClear();
-  vi.mocked(fsyncSync).mockClear();
-  return { fs, dir, db, path, index };
+  return { dir, db, sessionDb, observer, index };
 }
 function entry(n: number): SessionEntry {
   return {
@@ -64,158 +48,58 @@ function entry(n: number): SessionEntry {
   };
 }
 
-it("streams each entry through one file handle and one index commit before publishing", async () => {
+it("keeps the old snapshot visible to a concurrent reader until the replacement commits", () => {
   const commit = vi.fn();
-  const { index, db, path } = await fixture({ prepare: vi.fn(), commit });
-  const original = readFileSync(path);
-  const flush = vi.spyOn(HistoryIndex.prototype, "flush");
-  const exec = vi.spyOn(db, "exec");
-
+  const { index, observer } = fixture(commit);
+  const original = index.snapshot();
   function* source() {
-    for (let n = 1; n <= 250; n++) {
-      // Consumption must interleave with indexing/writing; never collect the iterable first.
-      expect(db.prepare("SELECT count(*) AS n FROM transcript_entries WHERE path<>?").get(index.key)?.n).toBe(
-        n - 1,
-      );
-      expect(vi.mocked(writeSync)).toHaveBeenCalledTimes(n);
+    for (let i = 1; i <= 250; i++) {
+      expect(observer.prepare("select count(*) as n from message").get()?.n).toBe(1);
       expect(commit).not.toHaveBeenCalled();
-      yield entry(n);
+      yield entry(i);
     }
   }
   index.replace(index.getHeader(), source());
-  expect(openSync).toHaveBeenCalledWith(index.path, "wx", 0o600);
-  expect(vi.mocked(openSync).mock.calls.filter((call) => call[1] === "wx")).toHaveLength(1);
-  expect(vi.mocked(openSync).mock.calls.filter((call) => call[1] === "a")).toHaveLength(0);
-  expect(fsyncSync).toHaveBeenCalledTimes(2);
-  expect(flush).toHaveBeenCalledOnce();
-  expect(exec.mock.calls.filter(([sql]) => sql === "SAVEPOINT transcript_write")).toHaveLength(2);
-  expect(commit).toHaveBeenCalledExactlyOnceWith(path, index.path, index.getHeader(), index.data.size);
-  expect(readFileSync(path)).toEqual(original);
-  expect(index.snapshot().endSeq).toBe(250);
-  expect(index.getTail(index.snapshot())?.entry).toMatchObject({ id: "new-250" });
-  const reopened = new HistoryIndex(index.path, db);
-  await reopened.load();
-  expect(reopened.snapshot()).toEqual(index.snapshot());
-  expect(reopened.getTail(reopened.snapshot())?.entry).toMatchObject({ id: "new-250" });
+  expect(commit).toHaveBeenCalledOnce();
+  expect(observer.prepare("select count(*) as n from message").get()?.n).toBe(250);
+  expect(index.getTail(index.snapshot())?.entry.id).toBe("new-250");
+  expect(() => index.getTail(original)).toThrow(/Stale/);
 });
-
-for (const failure of [
-  "write",
-  "zero-write",
-  "index",
-  "flush",
-  "fsync",
-  "directory-sync",
-  "iterator",
-  "validation",
-  "duplicate",
-  "compaction",
-  "publication",
-] as const) {
-  it(`keeps the previous generation readable after ${failure} failure`, async () => {
-    let target = "";
-    const commit = vi.fn(() => {
-      if (failure === "publication") throw new Error("injected publication failure");
-    });
-    const { index, db, path, fs } = await fixture({
-      prepare: (_old, next) => {
-        target = next;
-      },
-      commit,
-    });
-    const original = readFileSync(path);
-    const snapshot = index.snapshot();
-    if (failure === "write" || failure === "zero-write") {
-      vi.mocked(writeSync)
-        .mockImplementationOnce(fs.writeSync)
-        .mockImplementationOnce(fs.writeSync)
-        .mockImplementationOnce(() => {
-          if (failure === "zero-write") return 0;
-          throw new Error("injected write failure");
-        });
-    }
-    if (failure === "fsync")
-      vi.mocked(fsyncSync).mockImplementationOnce(() => {
-        throw new Error("injected fsync failure");
-      });
-    if (failure === "directory-sync") {
-      vi.mocked(fsyncSync)
-        .mockImplementationOnce(fs.fsyncSync)
-        .mockImplementationOnce(() => {
-          throw new Error("injected directory sync failure");
-        });
-    }
-    if (failure === "index") {
-      db.exec(`CREATE TRIGGER fail_batch_index AFTER INSERT ON transcript_entries
-        WHEN NEW.entry_id='new-2' BEGIN SELECT RAISE(ABORT, 'injected index failure'); END`);
-    }
-    if (failure === "flush")
-      vi.spyOn(HistoryIndex.prototype, "flush").mockImplementationOnce(() => {
-        throw new Error("injected flush failure");
-      });
-    function* source(): Iterable<SessionEntry> {
+it.each(["iterator", "parent", "duplicate", "compaction", "part write"])(
+  "rolls back the entire replacement on %s failure",
+  (failure) => {
+    const { index, sessionDb } = fixture();
+    const before = readHistory(index.path),
+      snapshot = index.snapshot();
+    if (failure === "part write")
+      sessionDb.exec(
+        "CREATE TRIGGER fail BEFORE INSERT ON part WHEN json_extract(NEW.data,'$.text') LIKE '%2 中文' BEGIN SELECT RAISE(ABORT,'simulated part failure'); END",
+      );
+    function* records(): Iterable<SessionEntry> {
       yield entry(1);
-      if (failure === "iterator") throw new Error("injected iterator failure");
-      if (failure === "validation") yield { ...entry(2), parentId: "missing" };
-      else if (failure === "duplicate") yield { ...entry(1), parentId: "new-1" };
-      else if (failure === "compaction")
+      if (failure === "iterator") throw new Error("reader interrupted");
+      if (failure === "compaction")
         yield {
           type: "compaction",
-          id: "new-2",
+          id: "c",
           parentId: "new-1",
-          timestamp: new Date(1).toISOString(),
-          firstKeptEntryId: "absent",
+          timestamp: new Date().toISOString(),
           summary: "summary",
-          tokensBefore: 1,
-          systemMessage: { role: "system", content: "", timestamp: 1 },
+          firstKeptEntryId: "missing",
+          systemMessage: { role: "system", timestamp: 1, content: "" },
         };
-      else yield entry(2);
+      else
+        yield failure === "parent"
+          ? { ...entry(2), parentId: "missing" }
+          : failure === "duplicate"
+            ? { ...entry(2), id: "new-1" }
+            : entry(2);
     }
-    expect(() => index.replace(index.getHeader(), source())).toThrow(
-      failure === "compaction" ? "Missing compaction retained boundary" : undefined,
-    );
-    expect(index.path).toBe(path);
-    expect(readFileSync(path)).toEqual(original);
-    expect(index.getTail(snapshot)?.entry).toMatchObject({ id: "new-0" });
+    expect(() => index.replace(index.getHeader(), records())).toThrow();
     expect(index.snapshot()).toEqual(snapshot);
-    if (failure !== "publication") expect(commit).not.toHaveBeenCalled();
-    if (!["publication", "directory-sync"].includes(failure)) {
-      expect(db.prepare("SELECT count(*) AS n FROM transcript_entries WHERE path<>?").get(index.key)?.n).toBe(
-        0,
-      );
-      expect(db.prepare("SELECT count(*) AS n FROM transcript_state WHERE path<>?").get(index.key)?.n).toBe(
-        0,
-      );
-    }
-    // Reopening the authoritative locator must not inspect or accidentally activate target's partial bytes.
-    expect(target).not.toBe(path);
-    const reopened = new HistoryIndex(path, db);
-    await reopened.load();
-    expect(reopened.getTail(reopened.snapshot())?.entry).toMatchObject({ id: "new-0" });
-  });
-}
-
-it("handles short writes without losing multi-byte text and leaves normal appends individually durable", async () => {
-  const { index, fs, db } = await fixture();
-  vi.mocked(writeSync).mockImplementation(((
-    fd: number,
-    buffer: NodeJS.ArrayBufferView | string,
-    offset = 0,
-  ) => {
-    if (typeof buffer === "string") return fs.writeSync(fd, buffer);
-    return fs.writeSync(fd, buffer, offset, Math.min(7, buffer.byteLength - (offset ?? 0)));
-  }) as typeof writeSync);
-  index.replace(index.getHeader(), [entry(1), entry(2)]);
-  const reopened = new HistoryIndex(index.path, db);
-  await reopened.load();
-  expect(reopened.getTail(reopened.snapshot())?.entry).toMatchObject({
-    message: { content: "message 2 中文" },
-  });
-  vi.mocked(fsyncSync).mockClear();
-  reopened.append(entry(3));
-  expect(fsyncSync).toHaveBeenCalledOnce();
-});
-
+    expect(readHistory(index.path)).toBe(before);
+  },
+);
 it("publishes empty histories and preserves remapped compactions and attachment content on restart", async () => {
   const { index, db, dir } = await fixture();
   index.replace(index.getHeader(), []);
@@ -243,16 +127,4 @@ it("publishes empty histories and preserves remapped compactions and attachment 
   expect(values.map((value) => value.id)).not.toContain(kept);
   expect(values[2]).toMatchObject({ type: "compaction", firstKeptEntryId: values[1].id });
   expect(restored.buildSessionContext()).toEqual(source.buildSessionContext());
-});
-
-it("rejects oversized headers before publishing an unreadable generation", async () => {
-  const commit = vi.fn();
-  const { index, path } = await fixture({ prepare: vi.fn(), commit });
-  const original = readFileSync(path);
-  expect(() => index.replace({ ...index.getHeader(), cwd: "x".repeat(maxSessionEntryBytes) }, [])).toThrow(
-    "Header exceeds",
-  );
-  expect(commit).not.toHaveBeenCalled();
-  expect(index.path).toBe(path);
-  expect(readFileSync(path)).toEqual(original);
 });

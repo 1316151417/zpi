@@ -6,6 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import { chunk, done, fakeServer, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
 const codec = {
   isEncryptionAvailable: () => true,
@@ -133,9 +134,9 @@ it("nullable ownership uses the real workspace for AGENTS, skills, init and tool
   expect(JSON.stringify(skillRequest)).not.toContain("WORKSPACE SKILL");
   expect(JSON.stringify(f.server.requests.at(-1))).toContain("WORKSPACE SKILL");
   expect(JSON.stringify(f.server.requests.at(-1))).toContain("workspace instructions");
-  const file = join(f.dir, "agent", "sessions", "_unassigned", `${s.id}.jsonl`);
+  const file = f.host.sessionPath(s.id);
   expect(f.settings.state.getTask(s.id)?.projectId).toBeNull();
-  expect(await readFile(file, "utf8")).not.toContain('"projectId"');
+  expect(readHistory(file)).not.toContain('"projectId"');
   const restarted = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.workspace, undefined);
   await restarted.init();
   cleanup.push(() => restarted.close());

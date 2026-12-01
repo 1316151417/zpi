@@ -33,7 +33,24 @@ export interface TranscriptContextPlan {
  * Ranges are inclusive, ordered, lazy iterators; no implicit whole-transcript materialization.
  * Append must durably persist the record before publishing its index/watermark.
  */
+export type PromptSystemMessage = Pick<
+  import("@zpi-dev/ai").SystemMessage,
+  "role" | "content" | "cacheControl"
+>;
 export interface TranscriptStore {
+  promptSnapshot?(
+    provider: string,
+    model: string,
+    system: PromptSystemMessage[],
+  ): PromptSystemMessage[] | Promise<PromptSystemMessage[]>;
+  beginCompaction?(id: string, trigger: "auto" | "manual"): void | Promise<void>;
+  failCompaction?(id: string, reason: string): void | Promise<void>;
+  beginAssistantStep?(message: import("@zpi-dev/ai").AssistantMessage): void | Promise<void>;
+  startAssistantTool?(call: import("@zpi-dev/ai").ToolCall, index?: number): void | Promise<void>;
+  settleAssistantTool?(result: import("@zpi-dev/ai").ToolResultMessage): void | Promise<void>;
+  admitInput?(message: import("@zpi-dev/ai").UserMessage, delivery: "startNow" | "guide" | "queue"): void;
+  pendingInputs?(): string[];
+  settleInputs?(ids: readonly string[], status: "cancelled" | "discarded" | "failed", reason?: string): void;
   getHeader(): SessionHeader;
   getFile(): string | undefined;
   snapshot(): TranscriptSnapshot;

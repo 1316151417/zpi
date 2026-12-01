@@ -133,12 +133,12 @@ describe("task list search", () => {
     const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
     await host.init();
     cleanup.push(() => host.close());
-    const hasText = vi.spyOn(HistoryIndex.prototype, "hasSearchText");
+    const searchIndex = vi.spyOn(f.settings.state.taskIndex, "search");
     const searchText = vi.spyOn(HistoryIndex.prototype, "searchTextFor");
     const results = host.searchTasks("最终回复");
     expect(results.map((task) => task.id)).toEqual(ids.reverse().slice(0, 80));
     expect(results.every((task) => task.snippets[0]?.runId === "run-0")).toBe(true);
-    expect(hasText).toHaveBeenCalledTimes(81);
+    expect(searchIndex).toHaveBeenCalledTimes(1);
     expect(searchText).toHaveBeenCalledTimes(80);
   });
 

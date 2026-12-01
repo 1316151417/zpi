@@ -25,6 +25,7 @@ import {
   extractSessionReferences,
   type FileChange,
   FileResourceLoader,
+  forkSessionTitle,
   type HookInvocation,
   HookRunner,
   listCommands,
@@ -34,11 +35,13 @@ import {
   type PromptTemplate,
   parseInput,
   parseMentions,
+  parseSessionLocator,
   patchLineCounts,
   runSessionInput,
   type SessionContributions,
   SessionManager,
   SkillCatalog,
+  sessionLocator,
   snapshotPlugins,
   supportedThinkingLevels,
   validatePluginSnapshot,
@@ -91,7 +94,7 @@ import { ErrorLog } from "./error-log.ts";
 import { copyFileChangeSnapshots, entryFileChange, fileChanges, readFileSnapshot } from "./file-changes.ts";
 import { readFilePreview } from "./file-preview.ts";
 import { applyFileRewind, planFileRewind } from "./file-rewind.ts";
-import type { HistoryIndex } from "./history-index.ts";
+import type { HistoryIndex, OnHistoryReplaced } from "./history-index.ts";
 import { HistoryPerformance, historyPerformance, sideChatGuard } from "./history-performance.ts";
 import { HistoryStorage, type WorkerHistoryIndex } from "./history-storage.ts";
 import { SessionInputQueue } from "./input-queue.ts";
@@ -111,6 +114,7 @@ import type { StorageIntent, TaskState } from "./state-store.ts";
 import type { SettingsStore } from "./storage.ts";
 import { retryStorageCleanup } from "./storage-cleanup.ts";
 import { TaskGroupsStore } from "./task-groups.ts";
+import { loadTaskHistories } from "./task-state.ts";
 import { stageTranscript } from "./transcript-copy.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
@@ -227,6 +231,7 @@ export class SessionHost {
     privateWorktreeRoot = join(homedir(), ".zpi", "worktree"),
     commandShellRunner: CustomCommandShellRunner = runCustomCommandShell,
     responsesProxy?: (url: string) => Promise<string | undefined>,
+    productRoot = dir,
   ) {
     if (existsSync(homeDir)) homeDir = realpathSync(homeDir);
     this.localPlugins = new LocalPlugins(dir, settings.state);
@@ -246,7 +251,10 @@ export class SessionHost {
     this.taskGroups = new TaskGroupsStore(settings.state);
     this.worktreeRoot = privateWorktreeRoot;
     this.dir = dir;
-    this.historyStorage = new HistoryStorage(join(dir, "history.sqlite"));
+    this.historyStorage = new HistoryStorage(
+      join(dir, "history.sqlite"),
+      join(productRoot, "cli", "db", "db.sqlite"),
+    );
     this.errors = errors;
     this.drafts = new DraftStore(settings.state);
     this.requestFetch = requestFetch;
@@ -448,10 +456,49 @@ export class SessionHost {
   }
   async init(): Promise<void> {
     await this.historyStorage.start();
+    // A CLI transaction may have committed before the shell published its task. Reconcile
+    // only the explicit creation intent, never adopt an unrelated session from the CLI database.
+    this.settings.state.bindSessionDatabase(this.historyStorage.sessionDatabase);
+    for (const intent of this.settings.state.listIntents()) {
+      if (intent.kind !== "create" || !intent.creation) continue;
+      const { task, groupId } = intent.creation;
+      if (
+        intent.targetFile !== sessionLocator(this.historyStorage.sessionDatabase, task.id) ||
+        task.id !== intent.taskId
+      )
+        throw new Error("storage: Invalid creation intent target");
+      const committed = this.settings.state.db
+        .prepare("SELECT 1 FROM agent_db.session WHERE id=?")
+        .get(task.id);
+      this.settings.state.completeIntent(intent.operationId, () => {
+        if (!committed) {
+          this.settings.state.db
+            .prepare(
+              "DELETE FROM task_index.tasks WHERE host_id='local' AND task_id=? AND cli_created_at IS NULL",
+            )
+            .run(task.id);
+          return;
+        }
+        this.settings.state.upsertTask(task);
+        if (!task.parentSessionId)
+          this.taskGroups.update(
+            {
+              type: "moveTask",
+              id: task.id,
+              groupId: this.settings.state.getTaskGroups().groups.some((group) => group.id === groupId)
+                ? groupId
+                : null,
+              start: true,
+            },
+            this.settings.state.listTasks().map((row) => this.taskRecord(row)),
+          );
+      });
+    }
     // Validate all task payloads before recovery writes or runtime restoration.
+    const pendingImports = this.settings.state.pendingDesktopImports();
     const tasks = this.settings.state.listTasks();
     this.settings.state.pruneAudit();
-    this.settings.state.recoverRuntime();
+
     // The database owns task identity and location. Unreferenced files are never adopted.
     for (const task of tasks) {
       const record = this.taskRecord(task);
@@ -462,21 +509,45 @@ export class SessionHost {
       this.records.set(task.id, { ...record, running: false });
       // New events must follow the persisted activity watermark after restart.
       this.sequences.set(task.id, record.activitySeq ?? 0);
-      try {
-        const index = await this.historyIndex(this.path(record));
+    }
+    await loadTaskHistories(
+      tasks,
+      async (task, { parentId, taskType }) => {
+        const record = this.record(task.id);
+        const index = await this.historyStorage.open(
+          this.path(record),
+          this.onHistoryReplaced,
+          undefined,
+          parentId,
+          taskType,
+          undefined,
+          task.id,
+        );
         if (index.data.header.id !== task.id) throw new Error("Session identity mismatch");
+        const importPath = !task.sessionFile?.startsWith("sqlite:")
+          ? await realpath(this.path(record))
+          : pendingImports.get(task.id);
+        if (importPath)
+          this.settings.state.completeDesktopImport({ ...task, status: record.status }, index, importPath);
+        if (task.sessionFile !== index.path)
+          this.settings.state.upsertTask({ ...task, status: record.status, sessionFile: index.path });
         this.indexes.set(task.id, index);
-      } catch (error) {
+      },
+      (task, error) => {
         const diagnostic = `storage: ${String(error)}`;
         this.blocked.set(task.id, diagnostic);
         this.record(task.id).diagnostic = diagnostic;
         this.errors.write("session.history", error, { sessionId: task.id });
-      }
+      },
+    );
+    for (const task of tasks)
       this.inputQueue.restore(
         task.id,
         this.settings.state.getQueue(task.id) ?? { items: [], autoDrain: true },
       );
-    }
+    for (const [id, index] of this.indexes)
+      this.settings.state.taskIndex.indexTranscript(this.record(id), index);
+    this.settings.state.recoverRuntime();
     try {
       await this.attachments.cleanUnsent(
         (error, sessionId) => this.errors.write("attachments.cleanup", error, { sessionId }),
@@ -734,8 +805,8 @@ export class SessionHost {
       ? this.projects.map((entry) => (entry.id === p.id ? p : entry))
       : [p, ...this.projects];
     this.settings.state.setProjects(next);
-    this.projects = next;
-    return structuredClone(p);
+    this.projects = this.settings.state.listProjects();
+    return structuredClone(this.project(p.id));
   }
   reorderProjects(input: unknown): void {
     const visible = this.listProjects();
@@ -790,7 +861,7 @@ export class SessionHost {
   private path(record: SessionRecord): string {
     const file = this.settings.state.getTask(record.id)?.sessionFile;
     if (!file) throw new Error("storage: Missing task transcript location");
-    return isAbsolute(file) ? file : join(this.dir, file);
+    return parseSessionLocator(file) || isAbsolute(file) ? file : join(this.dir, file);
   }
   sessionPath(id: string): string {
     return this.path(this.record(id));
@@ -870,21 +941,12 @@ export class SessionHost {
   searchTasks(query: string, workspaceKey: string | null = null): TaskSearchResult[] {
     if (typeof query !== "string" || query.length > 500) throw new Error("invalid_input: 任务查询无效");
     const needle = query.trim().toLocaleLowerCase();
-    const candidates = this.listRecentSessions()
-      .filter((record) => !record.draft && (!workspaceKey || record.cwd === workspaceKey))
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id.localeCompare(a.id));
-    const results: TaskSearchResult[] = [];
-    for (const record of candidates) {
-      const index = this.indexes.get(record.id);
-      if (needle && !record.title.toLocaleLowerCase().includes(needle) && !index?.hasSearchText(needle))
-        continue;
-      results.push({
-        ...record,
-        snippets: needle ? buildTaskSearchSnippets(index?.searchTextFor(needle) ?? [], needle) : [],
-      });
-      if (results.length === 80) break;
-    }
-    return results;
+    return this.settings.state.taskIndex.search(needle, workspaceKey).map((id) => ({
+      ...structuredClone(this.record(id)),
+      snippets: needle
+        ? buildTaskSearchSnippets(this.indexes.get(id)?.searchTextFor(needle) ?? [], needle)
+        : [],
+    }));
   }
   async getTaskSearchChanges(id: string): Promise<TaskSearchChange[]> {
     const writes = this.recordedChanges(id, null);
@@ -936,7 +998,13 @@ export class SessionHost {
   }
   async createSession(
     projectId: string | null,
-    options: { cwd?: string; parentSessionId?: string; groupId?: string | null } = {},
+    options: {
+      cwd?: string;
+      parentSessionId?: string;
+      forkParentId?: string;
+      taskType?: string;
+      groupId?: string | null;
+    } = {},
   ): Promise<SessionRecord> {
     if (options.parentSessionId)
       return this.readWorkspace(options.parentSessionId, () => this.createSessionState(projectId, options));
@@ -944,17 +1012,35 @@ export class SessionHost {
   }
   private async createSessionState(
     projectId: string | null,
-    options: { cwd?: string; parentSessionId?: string; groupId?: string | null },
+    options: {
+      cwd?: string;
+      parentSessionId?: string;
+      groupId?: string | null;
+      taskType?: string;
+      forkParentId?: string;
+    },
+    fork?: {
+      id: string;
+      parentId: string;
+      spool: string;
+      targetEntry?: string;
+      userNote?: string;
+      task: Partial<TaskState>;
+    },
   ): Promise<SessionRecord> {
     if (this.closing) throw new Error("busy: 应用正在关闭");
-    const id = randomUUID();
+    if (
+      options.groupId &&
+      !this.taskGroups.get([...this.records.values()]).groups.some((g) => g.id === options.groupId)
+    )
+      throw new Error("not_found: 任务分组不存在");
+    const id = fork?.id ?? randomUUID();
     const cwd =
       options.cwd ??
       (projectId === null ? join(this.defaultWorkspace, `draft-${id}`) : this.project(projectId).path);
     if (projectId === null) await mkdir(cwd, { recursive: true });
     if (!(await stat(cwd)).isDirectory()) throw new Error("configuration: 工作目录不可用");
-    await mkdir(join(this.dir, "agent", "sessions", projectId ?? "_unassigned"), { recursive: true });
-    const file = join(this.dir, "agent", "sessions", projectId ?? "_unassigned", `${id}.jsonl`);
+    const file = sessionLocator(this.historyStorage.sessionDatabase, id);
     const operationId = randomUUID();
     const createdAt = Date.now();
     const record: SessionRecord = {
@@ -969,30 +1055,50 @@ export class SessionHost {
       cwd,
       ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
     };
+    const task: TaskState = {
+      ...record,
+      sessionFile: file,
+      titleState: "new",
+      currentSelection: this.settings.get().lastSelection ?? undefined,
+      ...fork?.task,
+    };
     this.settings.state.putIntent({
       operationId,
       taskId: id,
       kind: "create",
       stage: "prepared",
-      targetFile: relative(this.dir, file),
+      targetFile: file,
+      creation: { task, groupId: options.groupId ?? null },
     });
     try {
-      const index = await this.historyStorage.open(file, this.generationHooks(), {
-        type: "session",
-        format: "zpi",
-        version: 2,
-        id,
-        cwd,
-        timestamp: new Date(createdAt).toISOString(),
-      });
+      if (!options.parentSessionId && !fork) this.settings.state.taskIndex.reserve(id, cwd, projectId);
+      const index = await this.historyStorage.open(
+        file,
+        this.onHistoryReplaced,
+        {
+          type: "session",
+          format: "zpi",
+          version: 2,
+          id,
+          cwd,
+          timestamp: new Date(createdAt).toISOString(),
+        },
+        options.parentSessionId ?? options.forkParentId,
+        options.taskType ?? (options.parentSessionId ? "subagent_child" : undefined),
+        fork
+          ? {
+              spool: fork.spool,
+              parentId: fork.parentId,
+              commandId: operationId,
+              targetEntry: fork.targetEntry,
+              userNote: fork.userNote,
+            }
+          : undefined,
+      );
       if (this.closing) throw new Error("busy: 应用正在关闭");
       this.settings.state.completeIntent(operationId, () => {
-        this.settings.state.upsertTask({
-          ...record,
-          sessionFile: relative(this.dir, file),
-          titleState: "new",
-          currentSelection: this.settings.get().lastSelection ?? undefined,
-        });
+        const saved = this.settings.state.upsertTask(task);
+        Object.assign(record, this.taskRecord(saved));
         if (!record.parentSessionId)
           this.taskGroups.update({ type: "moveTask", id, groupId: options.groupId ?? null, start: true }, [
             ...this.records.values(),
@@ -1117,92 +1223,72 @@ export class SessionHost {
     const selection = parentTask?.currentSelection;
     const lastThinkingLevel = parentTask?.lastThinkingLevel ?? inherited.lastThinkingLevel;
     const inheritedPerformance = new HistoryPerformance();
-    const child = await this.createSession(parent.projectId, { cwd: this.cwd(parent), parentSessionId: id });
-    const operationId = randomUUID();
-    const originalFile = relative(this.dir, this.path(child));
-    this.settings.state.putIntent({
-      operationId,
-      taskId: child.id,
-      kind: "fork",
-      stage: "prepared",
-      targetFile: originalFile,
-    });
-    try {
-      const entries = function* () {
-        for (const { seq, entry } of source.readRange(1, cutoff, snapshot)) {
-          inheritedPerformance.add(entry);
-          if (entry.type === "message" || entry.type === "compaction") yield entry;
-          else {
-            const state = source.getStateAt({ ...snapshot, endSeq: seq });
-            yield {
-              id: entry.id,
-              parentId: entry.parentId,
-              timestamp: entry.timestamp,
-              type: "custom" as const,
-              customType: "zpi.context_boundary",
-              data: {
-                historyConfiguration: {
-                  model: state.model,
-                  thinkingLevel: state.thinkingLevel,
-                  lastThinkingLevel: state.lastThinkingLevel,
-                  hasThinkingEntry: state.hasThinkingEntry,
-                },
+    const childId = randomUUID();
+    let targetEntry: string | undefined;
+    const entries = function* () {
+      for (const { seq, entry } of source.readRange(1, cutoff, snapshot)) {
+        inheritedPerformance.add(entry);
+        if (entry.type === "message") targetEntry = entry.id;
+        if (entry.type === "message" || entry.type === "compaction") yield entry;
+        else {
+          const state = source.getStateAt({ ...snapshot, endSeq: seq });
+          yield {
+            id: entry.id,
+            parentId: entry.parentId,
+            timestamp: entry.timestamp,
+            type: "custom" as const,
+            customType: "zpi.context_boundary",
+            data: {
+              historyConfiguration: {
+                model: state.model,
+                thinkingLevel: state.thinkingLevel,
+                lastThinkingLevel: state.lastThinkingLevel,
+                hasThinkingEntry: state.hasThinkingEntry,
               },
-            };
-          }
+            },
+          };
         }
-      };
-      const sourceArtifacts = join(this.dir, "agent", "tool-output", id);
-      const targetArtifacts = join(this.dir, "agent", "tool-output", child.id);
-      const staged = await stageTranscript(entries(), async (entry) =>
-        entryFileChange(entry)
-          ? (await copyFileChangeSnapshots([entry], sourceArtifacts, targetArtifacts))[0]
-          : entry,
-      );
-      const inheritedTotals = inheritedPerformance.snapshot;
-      const manager = this.manager(child.id);
-      try {
-        await manager.replaceEntriesAsync(staged.entries());
-      } finally {
-        await staged.close();
       }
-      await manager.appendMessageAsync({
-        role: "user",
-        timestamp: Date.now(),
-        content: sideChatGuard,
-      });
-      this.settings.state.putIntent({
-        operationId,
-        taskId: child.id,
-        kind: "fork",
-        stage: "durable",
-        resultFile: relative(this.dir, this.path(child)),
-        targetFile: originalFile,
-        watermark: this.requiredIndex(child.id).snapshot().endSeq,
-      });
-      this.settings.state.completeIntent(operationId, () => {
-        this.saveTask(child.id, {
-          title: "辅助对话",
-          modelPerformanceTotals: inheritedTotals,
-          sideChatInheritance: {
-            version: 1,
-            childGeneration: this.requiredIndex(child.id).snapshot().generation,
-            parentGeneration: stable.generation,
-            parentEndSeq: cutoff,
-            hiddenEndSeq: this.requiredIndex(child.id).snapshot().endSeq,
-            totals: inheritedTotals,
+    };
+    const sourceArtifacts = join(this.dir, "agent", "tool-output", id);
+    const targetArtifacts = join(this.dir, "agent", "tool-output", childId);
+    const staged = await stageTranscript(entries(), async (entry) =>
+      entryFileChange(entry)
+        ? (await copyFileChangeSnapshots([entry], sourceArtifacts, targetArtifacts))[0]
+        : entry,
+    );
+    const inheritedTotals = inheritedPerformance.snapshot;
+    try {
+      return await this.createSessionState(
+        parent.projectId,
+        { cwd: this.cwd(parent), parentSessionId: id, taskType: "selection_side_chat" },
+        {
+          id: childId,
+          parentId: id,
+          spool: staged.path,
+          targetEntry,
+          userNote: sideChatGuard,
+          task: {
+            title: "辅助对话",
+            modelPerformanceTotals: inheritedTotals,
+            sideChatInheritance: {
+              version: 1,
+              childGeneration: childId,
+              parentGeneration: stable.generation,
+              parentEndSeq: cutoff,
+              hiddenEndSeq: staged.count + 1,
+              totals: inheritedTotals,
+            },
+            titleState: "generated",
+            draft: false,
+            frozenConfiguration: this.configuration(id),
+            currentSelection: selection,
+            lastThinkingLevel,
           },
-          titleState: "manual",
-          draft: false,
-          frozenConfiguration: this.configuration(id),
-          currentSelection: selection,
-          lastThinkingLevel,
-        });
-      });
-      return structuredClone(this.record(child.id));
-    } catch (error) {
-      await this.deleteSession(child.id);
-      throw error;
+        },
+      );
+    } finally {
+      await staged.close();
     }
   }
   async closeSideChat(id: string): Promise<void> {
@@ -1699,8 +1785,7 @@ export class SessionHost {
       index = this.indexes.get(id);
     if (index && (index.data.header.id !== id || index.data.header.cwd !== this.cwd(record)))
       throw new Error("storage: Session ownership mismatch");
-    if (!index || index.data.diagnostic)
-      throw new Error(index?.data.diagnostic ?? "storage: Missing history index");
+    if (!index) throw new Error("storage: Missing history index");
     let view = this.views.get(id);
     if (!view) {
       const page = index.page(undefined, 10, this.sideChatInheritance(id)?.hiddenEndSeq ?? 0);
@@ -2453,99 +2538,83 @@ export class SessionHost {
     if (!hasAnswer) throw new Error("invalid_input: 此回复没有可分叉的完整正文");
     await this.ensureSessionResources(id);
     const inherited = index.getStateAt(snapshot);
-    const child = await this.createSession(parent.projectId, { cwd: this.cwd(parent) });
-    const operationId = randomUUID();
-    const originalFile = relative(this.dir, this.path(child));
-    this.settings.state.putIntent({
-      operationId,
-      taskId: child.id,
-      kind: "fork",
-      stage: "prepared",
-      targetFile: originalFile,
-    });
-    try {
-      const relocated = new Map<string, string>();
-      const source = function* () {
-        for (const { entry } of index.readRange(1, end, snapshot)) yield entry;
-      };
-      const staged = await stageTranscript(source(), async (entry) => {
-        const copied = (
-          await copyFileChangeSnapshots(
-            [entry],
-            join(this.dir, "agent", "tool-output", id),
-            join(this.dir, "agent", "tool-output", child.id),
-          )
-        )[0];
-        if (
-          copied.type === "custom" &&
-          copied.customType === "zpi.run" &&
-          isJsonObject(copied.data) &&
-          Array.isArray(copied.data.attachments)
-        ) {
-          const ids = copied.data.attachments.flatMap((image) =>
-            isJsonObject(image) && typeof image.id === "string" ? [image.id] : [],
-          );
-          const paths = await this.attachments.copyTo(id, child.id, ids);
-          for (const [from, to] of paths) relocated.set(from, to);
-          for (const image of copied.data.attachments)
-            if (isJsonObject(image) && typeof image.path === "string")
-              image.path = paths.get(image.path) ?? image.path;
-        }
-        if (copied.type === "message" && copied.message.role === "user" && copied.message.userGuide) {
-          const metadata = copied.message.userGuide.attachments;
-          const paths = await this.attachments.copyTo(
-            id,
-            child.id,
-            metadata.map((image) => image.id),
-          );
-          for (const [from, to] of paths) relocated.set(from, to);
-          for (const image of metadata) if ("path" in image) image.path = paths.get(image.path) ?? image.path;
-        }
-        return copied;
-      });
-      const manager = this.manager(child.id);
-      try {
-        await manager.replaceEntriesAsync(staged.entries());
-      } finally {
-        await staged.close();
+    const childId = randomUUID();
+    let targetEntry: string | undefined;
+    const relocated = new Map<string, string>();
+    const source = function* () {
+      for (const { entry } of index.readRange(1, end, snapshot)) {
+        if (entry.type === "message") targetEntry = entry.id;
+        yield entry;
       }
-      if (relocated.size)
-        await manager.appendMessageAsync({
-          role: "user",
-          timestamp: Date.now(),
-          content: `File attachments were copied for this fork. Use these current paths instead of the historical paths:\n${[...relocated].map(([from, to]) => `${JSON.stringify(from)} -> ${JSON.stringify(to)}`).join("\n")}`,
-        });
-      const model = inherited.model ? this.settings.getModel(inherited.model) : undefined;
-      this.settings.state.putIntent({
-        operationId,
-        taskId: child.id,
-        kind: "fork",
-        stage: "durable",
-        resultFile: relative(this.dir, this.path(child)),
-        targetFile: originalFile,
-        watermark: this.requiredIndex(child.id).snapshot().endSeq,
-      });
-      this.settings.state.completeIntent(operationId, () => {
-        this.saveTask(child.id, {
-          title: `Fork of ${parent.title}`.slice(0, 200),
-          titleState: "manual",
-          draft: false,
-          status,
-          frozenConfiguration: this.configuration(id),
-          fork: { sessionId: id, runId },
-          currentSelection: inherited.model
-            ? { ...inherited.model, reasoning: toPreset(inherited.thinkingLevel, model) }
-            : this.settings.state.getTask(id)?.currentSelection,
-          lastThinkingLevel: inherited.lastThinkingLevel,
-          ...(parent.worktree
-            ? { worktree: structuredClone(parent.worktree), newWorktree: parent.newWorktree }
-            : {}),
-        });
-      });
-      return structuredClone(this.record(child.id));
-    } catch (error) {
-      await this.deleteSession(child.id);
-      throw error;
+    };
+    const staged = await stageTranscript(source(), async (entry) => {
+      const copied = (
+        await copyFileChangeSnapshots(
+          [entry],
+          join(this.dir, "agent", "tool-output", id),
+          join(this.dir, "agent", "tool-output", childId),
+        )
+      )[0];
+      if (
+        copied.type === "custom" &&
+        copied.customType === "zpi.run" &&
+        isJsonObject(copied.data) &&
+        Array.isArray(copied.data.attachments)
+      ) {
+        const ids = copied.data.attachments.flatMap((image) =>
+          isJsonObject(image) && typeof image.id === "string" ? [image.id] : [],
+        );
+        const paths = await this.attachments.copyTo(id, childId, ids);
+        for (const [from, to] of paths) relocated.set(from, to);
+        for (const image of copied.data.attachments)
+          if (isJsonObject(image) && typeof image.path === "string")
+            image.path = paths.get(image.path) ?? image.path;
+      }
+      if (copied.type === "message" && copied.message.role === "user" && copied.message.userGuide) {
+        const metadata = copied.message.userGuide.attachments;
+        const paths = await this.attachments.copyTo(
+          id,
+          childId,
+          metadata.map((image) => image.id),
+        );
+        for (const [from, to] of paths) relocated.set(from, to);
+        for (const image of metadata) if ("path" in image) image.path = paths.get(image.path) ?? image.path;
+      }
+      return copied;
+    });
+    const userNote = relocated.size
+      ? `File attachments were copied for this fork. Use these current paths instead of the historical paths:\n${[...relocated].map(([from, to]) => `${JSON.stringify(from)} -> ${JSON.stringify(to)}`).join("\n")}`
+      : undefined;
+    const model = inherited.model ? this.settings.getModel(inherited.model) : undefined;
+    try {
+      return await this.createSessionState(
+        parent.projectId,
+        { cwd: this.cwd(parent), forkParentId: id, taskType: "fork" },
+        {
+          id: childId,
+          parentId: id,
+          spool: staged.path,
+          targetEntry,
+          userNote,
+          task: {
+            title: forkSessionTitle(parent.title),
+            titleState: "generated",
+            draft: false,
+            status,
+            frozenConfiguration: this.configuration(id),
+            fork: { sessionId: id, runId },
+            currentSelection: inherited.model
+              ? { ...inherited.model, reasoning: toPreset(inherited.thinkingLevel, model) }
+              : this.settings.state.getTask(id)?.currentSelection,
+            lastThinkingLevel: inherited.lastThinkingLevel,
+            ...(parent.worktree
+              ? { worktree: structuredClone(parent.worktree), newWorktree: parent.newWorktree }
+              : {}),
+          },
+        },
+      );
+    } finally {
+      await staged.close();
     }
   }
   async editUserMessage(id: string, runId: string, input: EditUserInput): Promise<EditUserResult> {
@@ -2804,7 +2873,7 @@ export class SessionHost {
           taskId: id,
           kind: "accept-input",
           stage: "prepared",
-          targetFile: relative(this.dir, this.path(record)),
+          targetFile: this.path(record),
           runId: run.runId,
           ...(queueItemId ? { queueItemId } : {}),
         };
@@ -2933,7 +3002,11 @@ export class SessionHost {
         if (session.state.thinkingLevel !== toThinking(selection.reasoning, model))
           session.setThinkingLevel(toThinking(selection.reasoning, model));
         run.session = session;
-        const inputContext = { images: loaded.images, fileReferences: inputReferences };
+        const inputContext = {
+          inputId: queueItemId ?? run.runId,
+          images: loaded.images,
+          fileReferences: inputReferences,
+        };
         let commandText = text;
         if (customInvocation) {
           const skillContext: string[] = [];
@@ -3117,44 +3190,9 @@ export class SessionHost {
     const saved = this.settings.state.upsertTask({ ...record, ...patch });
     Object.assign(record, this.taskRecord(saved));
   }
-  private generationHooks(): NonNullable<ConstructorParameters<typeof HistoryIndex>[2]> {
-    let operation: StorageIntent | undefined;
-    return {
-      prepare: (_oldPath, newPath, header) => {
-        operation = {
-          operationId: randomUUID(),
-          taskId: header.id,
-          kind: "replace",
-          stage: "prepared",
-          targetFile: relative(this.dir, newPath),
-        };
-        this.settings.state.putIntent(operation);
-      },
-      commit: (oldPath, newPath, header, watermark) => {
-        if (
-          !operation ||
-          operation.taskId !== header.id ||
-          operation.targetFile !== relative(this.dir, newPath)
-        )
-          throw new Error("storage: Generation intent mismatch");
-        this.settings.state.putIntent({ ...operation, stage: "durable", watermark });
-        this.settings.state.completeIntent(operation.operationId, () => {
-          // Publish the new history and invalidate its derived totals atomically, including crash recovery.
-          // The next snapshot rebuilds them before a replacement run can inherit stale counts or usage.
-          this.saveTask(header.id, {
-            sessionFile: relative(this.dir, newPath),
-            cwd: header.cwd,
-            modelPerformanceTotals: undefined,
-          });
-          this.settings.state.enqueueCleanup("transcript", header.id, relative(this.dir, oldPath));
-        });
-        operation = undefined;
-      },
-    };
-  }
-  private historyIndex(path: string): Promise<WorkerHistoryIndex> {
-    return this.historyStorage.open(path, this.generationHooks());
-  }
+  private readonly onHistoryReplaced: OnHistoryReplaced = (path, header) => {
+    this.saveTask(header.id, { sessionFile: path, cwd: header.cwd, modelPerformanceTotals: undefined });
+  };
 
   async getDraft(id: string) {
     this.record(id);
@@ -3271,6 +3309,8 @@ export class SessionHost {
     record.status = status;
     try {
       this.saveTask(id, { status, updatedAt: endedAt });
+      const index = this.indexes.get(id);
+      if (index) this.settings.state.taskIndex.indexTranscript(record, index);
       this.settings.state.setRuntime(id, "run", run.runId, { runId: run.runId, endedAt }, status);
     } catch (error) {
       storageFailure(error, "agent.state");
@@ -3327,9 +3367,6 @@ export class SessionHost {
     await this.autoArchiveScan?.catch(() => {});
     this.pluginLifetime.abort();
     for (const controller of this.searches.values()) controller.abort();
-    await this.workspaceFileSearches.close();
-    this.diffAbort.abort();
-    await Promise.allSettled([...this.diffJobs]);
     const errors: unknown[] = [];
     const cleanup = async (work: () => void | Promise<void>) => {
       try {
@@ -3341,6 +3378,9 @@ export class SessionHost {
     };
     // One owner's persistence failure must not leave unrelated processes or
     // model runs alive. Drain each existing owner, then surface every failure.
+    await cleanup(() => this.workspaceFileSearches.close());
+    this.diffAbort.abort();
+    await Promise.allSettled([...this.diffJobs]);
     await cleanup(() => this.plugins.close());
     const queueClose = cleanup(() => this.inputQueue.close());
     const runs = [...this.activeRuns.values()];
@@ -3356,7 +3396,6 @@ export class SessionHost {
     for (const s of this.sessions.values()) await cleanup(() => s.dispose());
     await cleanup(() => this.plugins.drain());
     await queueClose;
-    for (const index of this.indexes.values()) await cleanup(() => index.flush());
     await cleanup(() => this.historyStorage.close());
     this.indexes.clear();
     if (errors.length === 1) throw errors[0];

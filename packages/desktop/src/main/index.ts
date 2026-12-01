@@ -69,6 +69,7 @@ import { ShortcutModifier } from "./shortcut-modifier.ts";
 import { StateStore } from "./state-store.ts";
 import { SettingsStore } from "./storage.ts";
 import { openStorageGeneration } from "./storage-generation.ts";
+import { taskIndexDatabasePath } from "./task-index-store.ts";
 import { TaskNotifications } from "./task-notifications.ts";
 import { WebSourceIcons } from "./web-source-icons.ts";
 import {
@@ -169,13 +170,14 @@ async function launch(): Promise<void> {
   const encryption = testMode
     ? { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" }
     : safeStorage;
+  const productRoot = dataOverride || (testMode ? app.getPath("userData") : join(homedir(), ".zpi"));
   const storage = openStorageGeneration(app.getPath("userData"), (directory) => {
-    const initial = new StateStore(join(directory, "state.sqlite"));
+    const initial = new StateStore(join(directory, "state.sqlite"), taskIndexDatabasePath(productRoot));
     initial.close();
   });
   let state: StateStore;
   try {
-    state = new StateStore(join(storage.directory, "state.sqlite"));
+    state = new StateStore(join(storage.directory, "state.sqlite"), taskIndexDatabasePath(productRoot));
   } catch (error) {
     storage.close();
     throw error;
@@ -237,6 +239,7 @@ async function launch(): Promise<void> {
     testMode ? join(app.getPath("userData"), "worktree") : undefined,
     undefined,
     responsesProxy,
+    productRoot,
   );
   await host.init();
   const display = screen.getPrimaryDisplay().workAreaSize;

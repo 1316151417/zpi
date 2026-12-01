@@ -1,9 +1,10 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopEventEnvelope } from "@zpi-dev/ui";
 import { expect, it } from "vitest";
 import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 it("manual model retry targets only its live session and run without stopping concurrent work", async () => {
@@ -188,7 +189,7 @@ it("credential values never leave settings reader or metadata and hidden project
   await f.host.startRun({ sessionId: session.id, text: "hello" });
   await Promise.all([...f.host.activeRuns.values()].map((r) => r.done));
   const saved = JSON.stringify(f.settings.state.getSetting("app"));
-  const record = await readFile(join(f.dir, "agent", "sessions", f.a.id, `${session.id}.jsonl`), "utf8");
+  const record = readHistory(f.host.sessionPath(session.id));
   expect(saved + record + JSON.stringify(f.settings.get())).not.toContain("secret-host");
   expect(saved + record + JSON.stringify(f.settings.get())).not.toContain("secret-header");
   f.host.removeProject(f.a.id);

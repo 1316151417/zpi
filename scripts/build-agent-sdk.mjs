@@ -12,6 +12,8 @@ await build({
   outDir: `${root}packages/agent-sdk/dist`,
   format: ["esm"],
   target: "node24",
+  // Some built-ins, including node:sqlite, require their protocol prefix.
+  removeNodeProtocol: false,
   bundle: true,
   splitting: true,
   sourcemap: true,
@@ -31,6 +33,9 @@ await build({
     js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
   },
 });
+
+// Resolve the emitted public entry point with the same loader as an SDK consumer.
+await import(new URL("../packages/agent-sdk/dist/index.js", import.meta.url));
 
 // TypeScript 7 emits declarations without requiring the legacy compiler API used by DTS bundlers.
 const temporary = await mkdtemp(join(tmpdir(), "zpi-sdk-types-"));

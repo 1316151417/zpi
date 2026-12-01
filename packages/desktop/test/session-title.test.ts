@@ -4,6 +4,7 @@ import { parseSessionTitle } from "@zpi-dev/builtin-plugins/title/generate";
 import { expect, it } from "vitest";
 import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup, idle, setup } from "./helpers/session-fixture.ts";
 
 it.each([
@@ -116,7 +117,7 @@ it("title is independent, snapshot-bound, once-only and preserves the complete f
   settings.saveProvider({ ...changed, baseUrl: "http://127.0.0.1:1/v1" });
   gate.resolve();
   await expect.poll(() => host.listRecentSessions()[0].title).toBe("完整生成的长标题，保留全部内容");
-  const log = await readFile(join(dir, "agent", "sessions", "_unassigned", `${record.id}.jsonl`), "utf8");
+  const log = readHistory(host.sessionPath(record.id));
   expect(log).not.toContain("ZPI_SESSION_TITLE");
   expect(
     log

@@ -20,6 +20,12 @@ export {
 } from "./core/host-run.ts";
 export * from "./core/image-limits.ts";
 export * from "./core/images.ts";
+export {
+  importLegacyTranscript,
+  importTranscriptRecords,
+  migrateSessionDirectory,
+  readTranscriptLines,
+} from "./core/legacy-sessions.ts";
 export { type MarkdownFrontmatter, parseMarkdownFrontmatter } from "./core/markdown.ts";
 export * from "./core/mentions.ts";
 export type { ModelPerformance, ModelPerformanceTotals } from "./core/model-performance.ts";
@@ -45,10 +51,24 @@ export type { CreateAgentSessionOptions, CreateAgentSessionResult } from "./core
 export { createAgentSession } from "./core/sdk.ts";
 export type { SessionContext, SessionEntry, SessionHeader } from "./core/session-manager.ts";
 export { SessionManager } from "./core/session-manager.ts";
+export { openSessionDatabase, withTransaction } from "./core/session-sqlite/database.ts";
+export { sdkChildSessionId } from "./core/session-sqlite/entries.ts";
+export {
+  forkSessionTitle,
+  readForkCommand,
+  recordForkCommand,
+} from "./core/session-sqlite/runtime-entries.ts";
 export type { ContextUsage } from "./core/session-state.ts";
 export { contextUsage, supportedThinkingLevels } from "./core/session-state.ts";
 export type { ProviderRetrySettings, RetrySettings, Settings } from "./core/settings-manager.ts";
 export { SettingsManager } from "./core/settings-manager.ts";
+export {
+  parseSessionLocator,
+  SqliteTranscriptStore,
+  sessionDatabase,
+  sessionDatabasePath,
+  sessionLocator,
+} from "./core/sqlite-transcript.ts";
 export { projectStreamedToolJournal } from "./core/streaming-tool-journal.ts";
 export * from "./core/system-prompt.ts";
 export * from "./core/tools/file-change.ts";

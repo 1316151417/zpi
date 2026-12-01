@@ -1,8 +1,8 @@
-import { readFile } from "node:fs/promises";
 import { reduceSession } from "@zpi-dev/ui";
 import { expect, test, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 test.each([false, true])(
@@ -20,14 +20,14 @@ test.each([false, true])(
     if (!active) await f.host.activeRuns.get(session.id)?.done;
     await expect.poll(() => f.server.requests.length).toBe(1);
     const path = f.host.sessionPath(session.id);
-    const before = await readFile(path);
+    const before = readHistory(path);
     const queue = f.host.inputQueue.get(session.id);
     const totals = f.settings.state.getTask(session.id)?.modelPerformanceTotals;
     await expect(f.host.editUserMessage(session.id, run.runId, { text: "/compact" })).rejects.toThrow(
       "历史消息不能替换为 /compact",
     );
     expect(f.host.sessionPath(session.id)).toBe(path);
-    expect(await readFile(path)).toEqual(before);
+    expect(readHistory(path)).toEqual(before);
     expect(f.host.getSessionSnapshot(session.id).view.runs.map((item) => item.userMessage)).toEqual([
       "original input",
     ]);
@@ -154,7 +154,7 @@ test("editing keeps the replacement input recoverable if interrupted after histo
   const run = await f.host.startRun({ sessionId: task.id, text: "old input" });
   await f.host.activeRuns.get(task.id)?.done;
   const oldPath = f.host.sessionPath(task.id);
-  const oldBytes = await readFile(oldPath);
+  const oldBytes = readHistory(oldPath);
   let projected = f.host.getSessionSnapshot(task.id).view;
   const unsubscribe = f.host.subscribe((event) => {
     projected = reduceSession(projected, event);
@@ -170,8 +170,8 @@ test("editing keeps the replacement input recoverable if interrupted after histo
     autoDrain: false,
     items: [{ text: "replacement never lost", state: "queued" }],
   });
-  expect(f.host.sessionPath(task.id)).not.toBe(oldPath);
-  expect(await readFile(oldPath)).toEqual(oldBytes);
+  expect(f.host.sessionPath(task.id)).toBe(oldPath);
+  expect(readHistory(oldPath)).not.toBe(oldBytes);
   expect(f.host.getSessionSnapshot(task.id).view.modelPerformance).toEqual({});
   expect(f.settings.state.getTask(task.id)?.modelPerformanceTotals).toMatchObject({ turns: 0, steps: 0 });
   await f.host.close();

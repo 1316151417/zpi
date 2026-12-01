@@ -141,6 +141,7 @@ export async function createAgentSession(
   if (options.compaction) settingsManager.applyOverrides({ compaction: options.compaction });
   const runtime = options.modelRuntime ?? (await ModelRuntime.create());
   const manager = managerOption ?? SessionManager.create(cwd, join(agentDir, "sessions"));
+  manager.discardResumedInputs();
   const restored = await manager.materializeContext();
   const selection = manager.getCurrentState();
   const available = await runtime.getAvailable();
@@ -158,7 +159,7 @@ export async function createAgentSession(
   const fileReadState = new FileReadState();
   const builtin = createCodingTools(
     cwd,
-    join(agentDir, "tool-output", manager.getSessionId()),
+    manager.getToolOutputDirectory(agentDir),
     () => session?.model ?? model,
     () => ({
       cwd,

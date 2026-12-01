@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup } from "./helpers/host-fixture.ts";
 
 type Item = Record<string, unknown>;
@@ -199,7 +200,7 @@ async function fixture(holdText?: string) {
     expect(owner.getSessionSnapshot(id).view.runs.at(-1)?.status).toBe("completed");
     return result;
   };
-  const transcript = (id: string) => readFile(host.sessionPath(id), "utf8");
+  const transcript = (id: string) => readHistory(host.sessionPath(id));
   return { host, open, requests, select, run, task, file, transcript };
 }
 

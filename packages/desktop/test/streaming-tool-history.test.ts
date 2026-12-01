@@ -42,7 +42,7 @@ it("recovers only unresolved journal facts, preserves known results, and never d
       isError: false,
       result: { content: [{ type: "text", text: "read before crash" }], details: undefined },
     });
-    const reopened = new HistoryIndex(path, db);
+    const reopened = new HistoryIndex(index.path, db);
     await reopened.load();
     expect([...reopened.readUnresolvedToolJournals(reopened.snapshot())]).toHaveLength(1);
     const interruptedSnapshot = reopened.snapshot();

@@ -1,9 +1,8 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { expect, test } from "vitest";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
 import { cleanup, codec, fixture, run } from "./helpers/context-fixture.ts";
+import { readHistory } from "./helpers/history-reader.ts";
 
 test.each(
   [
@@ -198,12 +197,12 @@ test("frozen plugin versions, instructions and commands survive restart and glob
   expect(JSON.stringify(f.server.requests.at(-1)?.messages)).not.toContain("Inspect this project");
 });
 
-test("session paths resolve to the real JSONL file and reject missing session IDs", async () => {
+test("session locators resolve to the SQLite transcript and reject missing session IDs", async () => {
   const f = await fixture();
   await run(f, "find my history");
   const path = f.host.sessionPath(f.session.id);
-  expect(path).toBe(join(f.dir, "agent", "sessions", "_unassigned", `${f.session.id}.jsonl`));
-  expect(await readFile(path, "utf8")).toContain("find my history");
+  expect(path).toMatch(/^sqlite:file:.*\/cli\/db\/db\.sqlite#/);
+  expect(readHistory(path)).toContain("find my history");
   expect(() => f.host.sessionPath("../other")).toThrow("会话不存在");
 });
 

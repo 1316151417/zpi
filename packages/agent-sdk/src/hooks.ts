@@ -23,7 +23,7 @@ export function coreHooks(options: Options, transcript: string): HookRegistratio
           onError: group.onFailure ?? "continue",
           handler: async (input, signal) => {
             const output = await callback(
-              { ...hookInputPayload(input, transcript), transcript_path: transcript } as HookInput,
+              { transcript_path: "", ...hookInputPayload(input, transcript) } as HookInput,
               "toolCallId" in input ? input.toolCallId : undefined,
               { signal },
             );

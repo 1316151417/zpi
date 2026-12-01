@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Agent } from "@zpi-dev/agent";
 import { createAssistantMessageEventStream, emptyAssistant } from "@zpi-dev/ai";
@@ -7,6 +6,7 @@ import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
 import { StreamingToolJournal } from "../src/core/streaming-tool-journal.ts";
+import { storedRows } from "./helpers/session-database.ts";
 import { directory } from "./helpers/session-fixture.ts";
 
 for (const mode of ["sequential", "parallel"] as const) {
@@ -77,8 +77,8 @@ for (const mode of ["sequential", "parallel"] as const) {
     expect(manager.getLastEntry()).toMatchObject({ data: { committed: true } });
     expect(projectStreamedToolJournal(manager.getEntries())).toEqual(manager.getEntries());
     const path = manager.getSessionFile() as string;
-    const before = await readFile(path, "utf8");
+    const before = storedRows(manager);
     expect(SessionManager.open(path).buildSessionContext().messages).toEqual(messages);
-    expect(await readFile(path, "utf8")).toBe(before);
+    expect(storedRows(manager)).toEqual(before);
   });
 }

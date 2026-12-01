@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createAgentSession, ModelRuntime, SessionManager } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { demoServer, fakeConfig } from "../../../tests/fake-server.ts";
+import { storedRows } from "./helpers/session-database.ts";
 import { cleanup, directory } from "./helpers/session-fixture.ts";
 
 it("SDK read/write/edit/bash loop persists, reopens and continues", async () => {
@@ -42,9 +43,10 @@ it("SDK read/write/edit/bash loop persists, reopens and continues", async () => 
   expect(session.messages.filter((m) => m.role === "toolResult")).toHaveLength(4);
   session.dispose();
   const file = manager.getSessionFile() as string;
-  const original = await readFile(file, "utf8");
+  const original = manager.getEntries();
+  const before = storedRows(manager);
   const reopened = SessionManager.open(file);
-  expect(await readFile(file, "utf8")).toBe(original);
+  expect(storedRows(manager)).toEqual(before);
   const restored = await createAgentSession({
     homeDir: join(cwd, "home"),
     modelRuntime: runtime,
@@ -54,7 +56,7 @@ it("SDK read/write/edit/bash loop persists, reopens and continues", async () => 
   const requests = s.requests.length;
   await restored.session.prompt("continue");
   expect(s.requests.length).toBe(requests + 1);
-  expect((await readFile(file, "utf8")).startsWith(original)).toBe(true);
+  expect(reopened.getEntries().slice(0, original.length)).toEqual(original);
   expect(s.requests.at(-1)?.messages).toEqual(
     expect.arrayContaining([expect.objectContaining({ role: "tool", tool_call_id: "call-3" })]),
   );

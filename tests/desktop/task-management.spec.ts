@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ElectronApplication, Page } from "@playwright/test";
+import { parseSessionLocator } from "@zpi-dev/coding-agent";
 import sharp from "sharp";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
@@ -158,10 +159,20 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
       "复制会话路径",
     ]);
     await page.getByRole("menuitem", { name: "复制会话路径", exact: true }).click();
-    await expect.poll(copiedSessionPath).toMatch(new RegExp(`${sessionId}\\.jsonl$`));
-    const sessionPath = await copiedSessionPath();
-    expect(sessionPath).toContain(join(testStorageDirectory(dir), "agent", "sessions"));
-    expect(await readFile(sessionPath as string, "utf8")).toContain("运行任务");
+    await expect
+      .poll(async () => parseSessionLocator((await copiedSessionPath()) ?? "")?.sessionId)
+      .toBe(sessionId);
+    const locator = parseSessionLocator((await copiedSessionPath()) ?? "");
+    if (!locator) throw new Error("Missing SQLite session locator");
+    expect(await realpath(locator.dbPath)).toBe(await realpath(join(dir, "cli", "db", "db.sqlite")));
+    {
+      using db = new DatabaseSync(locator.dbPath, { readOnly: true });
+      expect(
+        db
+          .prepare("select 1 from part where session_id=? and json_extract(data,'$.text')=?")
+          .get(locator.sessionId, "运行任务"),
+      ).toBeTruthy();
+    }
     const sidebarRow = page.locator(`[data-testid="session-row"][data-session-id="${sessionId}"]`);
     await sidebarRow.hover();
     await expect(sidebarRow.locator(".task-more")).toHaveCount(0);
@@ -249,7 +260,10 @@ test("archived and damaged groups, counted delete confirmation and batch deletio
   let app: ElectronApplication | undefined;
   try {
     const damagedTask = seedHistory(dir, dir, 0);
-    await writeFile(damagedTask.file, "bad header\n");
+    {
+      using db = new DatabaseSync(join(dir, "cli", "db", "db.sqlite"));
+      db.prepare("delete from session_entry where session_id=? and type='zpi/header'").run(damagedTask.id);
+    }
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
     await expect(editor(page)).toBeVisible();
