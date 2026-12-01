@@ -13,7 +13,7 @@ import { type Mention, parseMentions } from "@zpi-dev/coding-agent/input";
 import { ArrowUpFromLine, GripVertical, Pencil, Trash2 } from "lucide-react";
 import { memo, useState } from "react";
 import { type ConversationSelection, parseSelectionPrompt } from "../conversation-selections.ts";
-import type { InputQueue, QueuedInput } from "../types.ts";
+import type { InputQueue, InteractionBehavior, QueuedInput } from "../types.ts";
 import { userErrorMessage } from "../user-error.ts";
 import { SelectionReferenceChip } from "./ConversationSelections.tsx";
 import { ActionHint } from "./MessageActions.tsx";
@@ -21,7 +21,7 @@ import { ActionHint } from "./MessageActions.tsx";
 export interface QueueActions {
   remove(itemId: string): Promise<void>;
   edit(itemId: string): Promise<void>;
-  sendNow(itemId: string): Promise<void>;
+  sendNow(itemId: string, behavior?: InteractionBehavior): Promise<void>;
   move(itemId: string, beforeId: string | null): Promise<void>;
   resume(): Promise<void>;
 }

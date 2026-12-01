@@ -6,6 +6,7 @@ import type { Attachment, DiscoveredSkill, SkillList } from "@zpi-dev/coding-age
 import type {
   DesktopEventEnvelope,
   FileAction,
+  InputDelivery,
   InteractionBehavior,
   QueuedInput,
   RunStatus,
@@ -466,7 +467,7 @@ export interface DesktopBridge {
     input: RunInput & {
       queueDisposition?: "keep" | "clear";
       immediate?: boolean;
-      delivery?: InteractionBehavior;
+      delivery?: InputDelivery;
     },
   ): Promise<Result<{ runId?: string; queueItemId?: string; confirmationRequired?: true }>>;
   editQueuedInput(
@@ -474,7 +475,7 @@ export interface DesktopBridge {
     itemId: string,
   ): Promise<Result<{ item: QueuedInput; draft: TextDraft }>>;
   removeQueuedInput(sessionId: string, itemId: string): Promise<Result<void>>;
-  sendQueuedNow(sessionId: string, itemId: string): Promise<Result<void>>;
+  sendQueuedNow(sessionId: string, itemId: string, behavior?: InteractionBehavior): Promise<Result<void>>;
   moveQueuedInput(sessionId: string, itemId: string, beforeId: string | null): Promise<Result<void>>;
   resumeInputQueue(sessionId: string): Promise<Result<void>>;
   forkSession(id: string, runId: string): Promise<Result<SessionRecord>>;

@@ -52,8 +52,8 @@ import {
 import type {
   DesktopEvent,
   DesktopEventEnvelope,
+  InputDelivery,
   InputQueue,
-  InteractionBehavior,
   QueuedInput,
   RunStatus,
   SessionMentionSuggestion,
@@ -271,13 +271,13 @@ export class SessionHost {
         if (this.blocked.has(id)) throw new Error(`storage: ${this.blocked.get(id)}`);
       },
       running: (id) => this.activeRuns.has(id) || this.updating.has(id),
-      prepare: async (input, delivery) => {
+      prepare: async (input, delivery, queuedSelection) => {
         const run = delivery === "guide" ? this.activeRuns.get(input.sessionId) : undefined;
         const record = this.record(input.sessionId);
         if (this.closing || this.deleting.has(input.sessionId)) throw new Error("busy: 会话正在关闭或删除");
         if (this.blocked.has(input.sessionId))
           throw new Error(`storage: ${this.blocked.get(input.sessionId)}`);
-        const selection = this.getControls(input.sessionId).selection;
+        const selection = queuedSelection ?? this.getControls(input.sessionId).selection;
         const { references, loaded, inputReferences } = await this.loadInput(input);
         if (!selection || !this.settings.isSelectionValid(selection))
           throw new Error("configuration: 请重新选择模型");
@@ -2579,7 +2579,7 @@ export class SessionHost {
     input: RunInput,
     disposition?: "keep" | "clear",
     immediate = false,
-    delivery: InteractionBehavior = this.settings.getInteractionBehavior(),
+    delivery: InputDelivery = "queue",
   ) {
     this.record(input.sessionId);
     this.checkAncestors(input.sessionId);

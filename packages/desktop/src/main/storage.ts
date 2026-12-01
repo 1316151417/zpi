@@ -165,6 +165,9 @@ export class SettingsStore {
       const creds = join(dir, "credentials.enc");
       const raw = this.state.getSetting<SettingsData>("app");
       if (raw !== undefined) {
+        // In older settings, "queue" meant that the modified send shortcut was immediate.
+        const previousBehavior: unknown = raw.interface?.interactionBehavior;
+        if (previousBehavior === "queue") raw.interface.interactionBehavior = "immediate";
         this.validateData(raw);
         this.data = {
           ...raw,
@@ -597,9 +600,6 @@ export class SettingsStore {
   getAutoArchive(): AutoArchiveSettings {
     return { ...(this.data.autoArchive ?? defaultAutoArchiveSettings) };
   }
-  getInteractionBehavior(): InterfacePreferences["interactionBehavior"] {
-    return this.data.interface.interactionBehavior;
-  }
   updatePreferences(input: Partial<InterfacePreferences>): PublicSettings {
     if (Object.hasOwn(input, "notificationEnabled") && typeof input.notificationEnabled !== "boolean")
       throw new Error("configuration: 无效通知设置");
@@ -793,7 +793,7 @@ export class SettingsStore {
         prefs.tasksCollapsed,
       ].some((v) => typeof v !== "boolean") ||
       (Object.hasOwn(prefs, "interactionBehavior") &&
-        !["queue", "guide"].includes(prefs.interactionBehavior)) ||
+        !["immediate", "guide"].includes(prefs.interactionBehavior)) ||
       !["system", "light", "dark"].includes(prefs.theme) ||
       !Number.isInteger(prefs.fontSize) ||
       prefs.fontSize < uiFontSizeLimits.min ||

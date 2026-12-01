@@ -58,6 +58,7 @@ import type {
   CompactionView,
   FileActionHandler,
   FileRewindConflict,
+  InputDelivery,
   InputQueue,
   InputSuggestion,
   InteractionBehavior,
@@ -1814,7 +1815,7 @@ export function ChatComposer({
   draftStorage,
   context,
   queue: inputQueue,
-  interactionBehavior = "queue",
+  interactionBehavior = "immediate",
   primaryModifier,
   queueActions,
   onFile,
@@ -1840,7 +1841,7 @@ export function ChatComposer({
       attachments: string[];
       queueDisposition?: "keep" | "clear";
       immediate?: boolean;
-      delivery?: InteractionBehavior;
+      delivery?: InputDelivery;
       workspaceMode?: "preserve" | "rewind";
     },
     context: { draftRevision: number },
@@ -2228,7 +2229,7 @@ export function ChatComposer({
   const submit = async (
     queueDisposition?: "keep" | "clear",
     workspaceMode?: "preserve" | "rewind",
-    delivery?: InteractionBehavior | "immediate",
+    delivery?: InteractionBehavior,
   ) => {
     if (
       editing ||
@@ -2346,7 +2347,6 @@ export function ChatComposer({
       setEditing(false);
     }
   };
-  const modifiedDelivery = interactionBehavior === "guide" ? "queue" : "immediate";
   const invocation = /^\s*([/@])(\S+)/.exec(draft);
   const queuedInvocation =
     invocation &&
@@ -2360,22 +2360,21 @@ export function ChatComposer({
               : item.name === invocation[2]),
         )
       : agentNames.some((name) => name.toLowerCase() === invocation[2].toLowerCase()));
-  const canGuideDraft = interactionBehavior === "guide" && !value.attachments.length && !queuedInvocation;
+  const canGuideDraft = !value.attachments.length && !queuedInvocation;
   const showModifiedAction = busy && modifierPressed && !editing && !submitting && hasDraft && !value.pending;
-  const busySendLabel = showModifiedAction
-    ? modifiedDelivery === "queue"
-      ? "加入队列"
-      : "立即发送"
-    : canGuideDraft
-      ? "引导当前任务"
-      : "加入队列";
+  const busySendLabel =
+    showModifiedAction && interactionBehavior === "immediate"
+      ? "立即发送"
+      : showModifiedAction && canGuideDraft
+        ? "引导当前任务"
+        : "加入队列";
   const sendLabel = busy ? busySendLabel : "发送";
-  const sendQueuedNow = async (itemId: string) => {
+  const sendQueuedNow = async (itemId: string, behavior?: InteractionBehavior) => {
     const id = sessionId;
     if (!queueActions || editing || submitLock.current || queueSendLocks.current.has(id)) return;
     queueSendLocks.current.add(id);
     try {
-      await queueActions.sendNow(itemId);
+      await queueActions.sendNow(itemId, behavior);
     } finally {
       queueSendLocks.current.delete(id);
     }
@@ -2404,11 +2403,11 @@ export function ChatComposer({
         if (command === "select-model") onSelectModel?.();
         else if (command === "configure-environment") onConfigureEnvironment?.();
         else if (command === "toggle-fast-mode") commands.current.get(command)?.();
-        else if (hasDraft) void submit(undefined, undefined, modifiedDelivery);
+        else if (hasDraft) void submit(undefined, undefined, interactionBehavior);
         else {
           const first = queue?.items[0];
           if (first?.state === "queued")
-            void sendQueuedNow(first.id).catch((error) =>
+            void sendQueuedNow(first.id, interactionBehavior).catch((error) =>
               updateValue(sessionId, (old) => ({ ...old, error: userErrorMessage(error) })),
             );
         }
@@ -2735,15 +2734,7 @@ export function ChatComposer({
             dismissedInput.current = undefined;
           }}
           disabled={editing}
-          placeholder={
-            busy
-              ? interactionBehavior === "guide"
-                ? "输入消息以引导当前任务"
-                : "继续输入以排队后续修改"
-              : sentMessages.length
-                ? "提出后续修改要求"
-                : undefined
-          }
+          placeholder={busy ? "继续输入以排队后续修改" : sentMessages.length ? "提出后续修改要求" : undefined}
           onPaste={(e) => {
             if (!context) return;
             const images = Array.from(e.clipboardData.items)
@@ -2965,7 +2956,7 @@ export function ChatComposer({
                       primaryModifier === "Meta"
                         ? event.metaKey
                         : primaryModifier === "Control" && event.ctrlKey;
-                    void submit(undefined, undefined, modified ? modifiedDelivery : undefined);
+                    void submit(undefined, undefined, modified ? interactionBehavior : undefined);
                   }}
                 >
                   <ArrowUp size={16} />

@@ -61,7 +61,7 @@ export const reasoningLabels: Record<string, string> = {
 } as const;
 export const defaultPreferences: InterfacePreferences = {
   codePreview: defaultCodePreview,
-  interactionBehavior: "queue",
+  interactionBehavior: "immediate",
   theme: "system",
   fontSize: 14,
   showContextUsage: false,

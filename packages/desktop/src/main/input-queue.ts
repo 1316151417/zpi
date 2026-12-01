@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { InputQueue, InteractionBehavior, QueuedInput, RunStatus } from "@zpi-dev/ui";
+import type { InputDelivery, InputQueue, InteractionBehavior, QueuedInput, RunStatus } from "@zpi-dev/ui";
 import type { RunInput } from "../shared/bridge.ts";
 
 interface QueueRuntime {
@@ -7,7 +7,8 @@ interface QueueRuntime {
   running(id: string): boolean;
   prepare(
     input: RunInput,
-    delivery?: InteractionBehavior,
+    delivery?: InputDelivery,
+    queuedSelection?: QueuedInput["selection"],
   ): Promise<Omit<QueuedInput, "id" | "state"> & { steer?: (item: QueuedInput) => boolean }>;
   retain(id: string, item: QueuedInput, retained: boolean): Promise<void>;
   discard(id: string, item: QueuedInput): Promise<void>;
@@ -115,7 +116,7 @@ export class SessionInputQueue {
     input: RunInput,
     disposition?: "keep" | "clear",
     immediate = false,
-    delivery: InteractionBehavior = "queue",
+    delivery: InputDelivery = "queue",
   ) {
     return this.serial(input.sessionId, async () => {
       if (this.closing) throw new Error("busy: 应用正在关闭");
@@ -169,18 +170,18 @@ export class SessionInputQueue {
         await this.runtime.retain(id, item, false);
         throw error;
       }
-      if (steer) {
-        let offered = false;
-        try {
-          offered = steer(item);
-        } catch (error) {
-          this.runtime.report?.(id, error);
-        }
-        if (!offered) this.releaseGuides(id, item.id);
-      }
+      if (steer) this.offerGuide(id, item, steer);
       if (!this.runtime.running(id) && this.get(id).autoDrain) void this.resume(id).catch(() => {});
       return { queueItemId: item.id };
     });
+  }
+  private offerGuide(id: string, item: QueuedInput, steer: (item: QueuedInput) => boolean): void {
+    try {
+      if (steer(item)) return;
+    } catch (error) {
+      this.runtime.report?.(id, error);
+    }
+    this.releaseGuides(id, item.id);
   }
   /** Called after the SDK has committed the user message and promoted its input ID. */
   acknowledgeGuide(id: string, inputId: string): void {
@@ -240,16 +241,7 @@ export class SessionInputQueue {
     try {
       if (immediate) await this.stopForImmediate(id);
       if (this.closing) throw new Error("busy: 应用正在关闭");
-      await this.runtime.start(
-        {
-          sessionId: id,
-          text: item.text,
-          subagentNotification: item.subagentNotification,
-          fileReferences: item.fileReferences,
-          attachments: item.attachments.map((image) => image.id),
-        },
-        item,
-      );
+      await this.runtime.start(this.queuedRunInput(id, item), item);
       accepted = true;
       this.commit(id, { items: this.get(id).items.filter((value) => value.id !== item.id), autoDrain: true });
     } catch (error) {
@@ -267,9 +259,30 @@ export class SessionInputQueue {
       throw error;
     }
   }
-  sendNow(id: string, itemId: string): Promise<void> {
+  private queuedRunInput(id: string, item: QueuedInput): RunInput {
+    return {
+      sessionId: id,
+      text: item.text,
+      subagentNotification: item.subagentNotification,
+      fileReferences: item.fileReferences,
+      attachments: item.attachments.map((attachment) => attachment.id),
+    };
+  }
+  sendNow(id: string, itemId: string, behavior: InteractionBehavior = "immediate"): Promise<void> {
     return this.serial(id, async () => {
-      await this.dispatch(id, this.item(id, itemId), true);
+      const item = this.item(id, itemId);
+      if (behavior === "guide" && this.runtime.running(id)) {
+        if (item.attachments.length || item.subagentNotification) return;
+        const { steer } = await this.runtime.prepare(this.queuedRunInput(id, item), "guide", item.selection);
+        if (!steer || this.closing) return;
+        const guide: QueuedInput = { ...item, delivery: "guide", state: "dispatching" };
+        const queue = this.get(id);
+        this.commit(id, {
+          ...queue,
+          items: queue.items.map((entry) => (entry.id === itemId ? guide : entry)),
+        });
+        this.offerGuide(id, guide, steer);
+      } else await this.dispatch(id, item, behavior === "immediate");
     });
   }
   resume(id: string): Promise<void> {

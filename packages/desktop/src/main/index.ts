@@ -633,7 +633,7 @@ async function launch(): Promise<void> {
         submitInput: 1,
         editQueuedInput: 2,
         removeQueuedInput: 2,
-        sendQueuedNow: 2,
+        sendQueuedNow: 3,
         moveQueuedInput: 3,
         resumeInputQueue: 1,
         forkSession: 2,
@@ -1290,7 +1290,7 @@ async function launch(): Promise<void> {
             input as unknown as RunInput,
             input.queueDisposition as "keep" | "clear" | undefined,
             input.immediate as boolean | undefined,
-            input.delivery as import("@zpi-dev/ui").InteractionBehavior | undefined,
+            input.delivery as import("@zpi-dev/ui").InputDelivery | undefined,
           );
           break;
         }
@@ -1301,10 +1301,14 @@ async function launch(): Promise<void> {
           host.workspaceInfo(string(0));
           await host.inputQueue.remove(string(0), string(1));
           break;
-        case "sendQueuedNow":
+        case "sendQueuedNow": {
+          const behavior = args[2];
+          if (behavior !== "immediate" && behavior !== "guide")
+            throw new Error("invalid_input: 发送方式无效");
           host.workspaceInfo(string(0));
-          await host.inputQueue.sendNow(string(0), string(1));
+          await host.inputQueue.sendNow(string(0), string(1), behavior);
           break;
+        }
         case "moveQueuedInput":
           host.workspaceInfo(string(0));
           await host.inputQueue.move(string(0), string(1), args[2] === null ? null : string(2));

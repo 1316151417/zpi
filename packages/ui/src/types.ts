@@ -138,7 +138,8 @@ export interface SessionView {
   controls?: SessionControls;
   queue?: InputQueue;
 }
-export type InteractionBehavior = "queue" | "guide";
+export type InteractionBehavior = "immediate" | "guide";
+export type InputDelivery = "queue" | "guide";
 export interface QueuedInput {
   subagentNotification?: SubagentNotification;
   id: string;

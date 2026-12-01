@@ -508,7 +508,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                           <strong>交互行为</strong>
                           <SettingsHelp
                             label="交互行为"
-                            text="选择「队列」会在当前轮结束后发送消息。选择「引导」会在本次回复或这批工具执行结束后，将消息补充到当前轮。"
+                            text={`任务运行时，Enter 将消息加入队列。发送快捷键（默认 ${window.zpi.platform === "darwin" ? "⌘ Enter" : "Ctrl + Enter"}）使用所选行为。「立即发送」会中断当前轮并开始新一轮。「引导」会在当前回复或工具执行结束后，将消息补充到同一轮。`}
                           />
                         </span>
                         <SettingsSelect
@@ -517,7 +517,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             settings?.interface.interactionBehavior ?? defaultPreferences.interactionBehavior
                           }
                           options={[
-                            { value: "queue", label: "队列" },
+                            { value: "immediate", label: "立即发送" },
                             { value: "guide", label: "引导" },
                           ]}
                           onChange={(interactionBehavior) => updatePreferences({ interactionBehavior })}

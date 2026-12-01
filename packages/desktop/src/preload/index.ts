@@ -221,7 +221,7 @@ const bridge: DesktopBridge = {
   submitInput: (input) => call("submitInput", input),
   editQueuedInput: (id, itemId) => call("editQueuedInput", id, itemId),
   removeQueuedInput: (id, itemId) => call("removeQueuedInput", id, itemId),
-  sendQueuedNow: (id, itemId) => call("sendQueuedNow", id, itemId),
+  sendQueuedNow: (id, itemId, behavior = "immediate") => call("sendQueuedNow", id, itemId, behavior),
   moveQueuedInput: (id, itemId, beforeId) => call("moveQueuedInput", id, itemId, beforeId),
   resumeInputQueue: (id) => call("resumeInputQueue", id),
   forkSession: (id, runId) => call("forkSession", id, runId),

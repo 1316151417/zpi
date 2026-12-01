@@ -448,7 +448,7 @@ it("normal chat keeps warning timers while typing and clears warnings on expiry 
   await act(async () => sent.resolve());
 });
 
-it.each(["queue", "guide"] as const)(
+it.each(["immediate", "guide"] as const)(
   "modified click respects the %s preference for one submission",
   async (interactionBehavior) => {
     const drafts = new ComposerDraftStore();
@@ -468,9 +468,7 @@ it.each(["queue", "guide"] as const)(
       ),
     );
     const send = element("button.send");
-    expect(send.getAttribute("aria-label")).toBe(
-      interactionBehavior === "queue" ? "加入队列" : "引导当前任务",
-    );
+    expect(send.getAttribute("aria-label")).toBe("加入队列");
     await act(async () => {
       send.dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
     });
@@ -479,7 +477,7 @@ it.each(["queue", "guide"] as const)(
       {
         attachments: [],
         fileReferences: [],
-        ...(interactionBehavior === "queue" ? { immediate: true } : { delivery: "queue" }),
+        ...(interactionBehavior === "immediate" ? { immediate: true } : { delivery: "guide" }),
       },
       expect.anything(),
     );

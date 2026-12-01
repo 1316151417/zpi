@@ -223,13 +223,18 @@ it("delivers waiting guides in order after the running tool, ahead of separate q
         ),
       )
       .toBe(true);
-    await f.host.submitInput({ sessionId: id, text: "later" }, undefined, false, "queue");
-    await f.host.submitInput({
-      sessionId: id,
-      text: "/src/example.ts revise this",
-      fileReferences: ["notes.md"],
-    });
-    await f.host.submitInput({ sessionId: id, text: "/unregistered check this" });
+    await f.host.submitInput({ sessionId: id, text: "later" });
+    await f.host.submitInput(
+      {
+        sessionId: id,
+        text: "/src/example.ts revise this",
+        fileReferences: ["notes.md"],
+      },
+      undefined,
+      false,
+      "guide",
+    );
+    await f.host.submitInput({ sessionId: id, text: "/unregistered check this" }, undefined, false, "guide");
     expect(f.server.requests).toHaveLength(1);
     expect(f.host.inputQueue.get(id).items.map((item) => [item.text, item.state, item.delivery])).toEqual([
       ["later", "queued", undefined],
@@ -269,10 +274,9 @@ it("restores an unconsumed guide to the held queue on stop and resumes it exactl
     if (index) done(response);
   });
   const id = (await f.host.createSession(f.a.id)).id;
-  f.settings.updatePreferences({ interactionBehavior: "guide" });
   const active = await f.host.startRun({ sessionId: id, text: "hold" });
   await expect.poll(() => f.server.requests.length).toBe(1);
-  const receipt = await f.host.submitInput({ sessionId: id, text: "keep this" });
+  const receipt = await f.host.submitInput({ sessionId: id, text: "keep this" }, undefined, false, "guide");
   if (!("queueItemId" in receipt)) throw new Error("missing guide receipt");
   expect(f.host.inputQueue.get(id).items[0]?.delivery).toBe("guide");
   await f.host.abortRun({ sessionId: id, runId: active.runId });
@@ -322,18 +326,19 @@ it("queues commands and applies the last guide's provider and reasoning after th
     ],
   });
   const id = (await f.host.createSession(f.a.id)).id;
-  f.settings.updatePreferences({ interactionBehavior: "guide" });
   try {
     await f.host.submitInput({ sessionId: id, text: "hold" });
     await expect.poll(() => f.server.requests.length).toBe(1);
-    const command = await f.host.submitInput({ sessionId: id, text: "/compact" });
+    const command = await f.host.submitInput({ sessionId: id, text: "/compact" }, undefined, false, "guide");
     expect(f.host.inputQueue.get(id).items[0]).toMatchObject({ text: "/compact", state: "queued" });
     if (!("queueItemId" in command) || !command.queueItemId) throw new Error("missing command");
+    await f.host.inputQueue.sendNow(id, command.queueItemId, "guide");
+    expect(f.host.inputQueue.get(id).items).toMatchObject([{ id: command.queueItemId, state: "queued" }]);
     await f.host.inputQueue.remove(id, command.queueItemId);
     const selection = { provider: "alternate", modelId: "revised", reasoning: "high" };
-    await f.host.submitInput({ sessionId: id, text: "first steer" });
+    await f.host.submitInput({ sessionId: id, text: "first steer" }, undefined, false, "guide");
     await f.host.setSessionSelection(id, selection);
-    await f.host.submitInput({ sessionId: id, text: "use alternate" });
+    await f.host.submitInput({ sessionId: id, text: "use alternate" }, undefined, false, "guide");
     await f.host.setSessionSelection(id, { provider: "custom", modelId: "fake", reasoning: "none" });
     expect(f.host.inputQueue.get(id).items.every((item) => item.delivery === "guide")).toBe(true);
     expect(nextProvider.requests).toHaveLength(0);

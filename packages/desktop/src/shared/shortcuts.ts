@@ -5,7 +5,7 @@ export const shortcutCommands = [
   { id: "pane-full-view", label: "进入或退出完整视图", scope: "app" },
   { id: "toggle-pane", label: "显示或隐藏右侧面板", scope: "app" },
   { id: "focus-composer", label: "聚焦任务输入框", scope: "app" },
-  { id: "send-next", label: "立即发送（引导模式下加入队列）", scope: "composer" },
+  { id: "send-next", label: "立即发送或引导当前任务", scope: "composer" },
   { id: "configure-environment", label: "配置本地环境", scope: "draft-composer" },
   { id: "select-model", label: "选择模型", scope: "composer" },
   { id: "toggle-fast-mode", label: "开启或关闭加速", scope: "composer" },

@@ -1,5 +1,11 @@
 import { buildMentionMarkdown } from "@zpi-dev/coding-agent/input";
-import type { DesktopEvent, DesktopEventEnvelope, InputSuggestion, SessionView } from "@zpi-dev/ui";
+import type {
+  DesktopEvent,
+  DesktopEventEnvelope,
+  InputSuggestion,
+  InteractionBehavior,
+  SessionView,
+} from "@zpi-dev/ui";
 import {
   appendSelection,
   ComposerDraftStore,
@@ -83,7 +89,8 @@ export function queueActions(id: string) {
   return {
     edit: (itemId: string) => withdrawQueuedInput(id, itemId),
     remove: (itemId: string) => window.zpi.removeQueuedInput(id, itemId).then(unwrap),
-    sendNow: (itemId: string) => window.zpi.sendQueuedNow(id, itemId).then(unwrap),
+    sendNow: (itemId: string, behavior?: InteractionBehavior) =>
+      window.zpi.sendQueuedNow(id, itemId, behavior).then(unwrap),
     move: (itemId: string, beforeId: string | null) =>
       window.zpi.moveQueuedInput(id, itemId, beforeId).then(unwrap),
     resume: () => window.zpi.resumeInputQueue(id).then(unwrap),
