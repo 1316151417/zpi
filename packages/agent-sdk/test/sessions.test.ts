@@ -23,6 +23,7 @@ import {
   listSessions,
   listSubagents,
   openSession,
+  renameSession,
   rewindFiles,
   sessionPath,
 } from "../src/sessions.ts";
@@ -312,23 +313,49 @@ test("all helpers validate paging and session ownership, with explicit optional 
   expect(await getSessionMessages("missing", options)).toEqual([]);
 });
 
-test("historical reads do not run recovery or append to a live tool journal", async () => {
-  const f = await fixture();
+async function appendLiveJournal(manager: SessionManager) {
   const assistant = emptyAssistant(fakeModel(""));
   assistant.stopReason = "toolUse";
   assistant.content = [{ type: "toolCall", id: "live-call", name: "Bash", arguments: { command: "work" } }];
-  await f.target.appendCustomEntryAsync("zpi.streaming_tools", {
+  await manager.appendCustomEntryAsync("zpi.streaming_tools", {
     id: "live-journal",
-    anchorId: f.target.getLastEntry()?.id ?? null,
+    anchorId: manager.getLastEntry()?.id ?? null,
     assistant,
     results: [],
   } as unknown as import("@zpi-dev/ai").JsonValue);
+}
+test("historical reads do not run recovery or append to a live tool journal", async () => {
+  const f = await fixture();
+  await appendLiveJournal(f.target);
   const before = storedRows(f.target);
   await getSessionInfo("target", { zpi: f.zpi });
   await getSessionMessages("target", { zpi: f.zpi });
   await listSessions({ zpi: f.zpi });
   expect(storedRows(f.target)).toEqual(before);
 });
+
+test.each(["zpi.run", "zpi.agent_call"])(
+  "legacy %s marks a desktop session before SDK recovery",
+  async (customType) => {
+    const f = await fixture();
+    const legacy = SessionManager.create(f.root, f.directory, { id: "legacy-desktop" });
+    legacy.appendCustomEntry(customType, { phase: "start", runId: "r" });
+    await appendLiveJournal(legacy);
+    const before = storedRows(legacy);
+    const options = { zpi: f.zpi };
+    await expect(renameSession(legacy.getSessionId(), "new name", options)).rejects.toThrow("owning host");
+    await expect(openSession({ ...options, resume: legacy.getSessionId() }, f.root)).rejects.toThrow(
+      "owning host",
+    );
+    const resumed = await openSession({ ...options, continue: true }, f.root);
+    try {
+      expect(resumed.manager.getSessionId()).toBe("target");
+    } finally {
+      await resumed.cleanup();
+    }
+    expect(storedRows(legacy)).toEqual(before);
+  },
+);
 
 test("store-backed pages hydrate only the matching sessions needed for the requested window", async () => {
   const { projectKey, transcriptEntries } = await import("../src/session-store.ts");

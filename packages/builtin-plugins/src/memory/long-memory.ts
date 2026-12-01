@@ -28,7 +28,7 @@ const DAY = 24 * HOUR;
 const MAX_SELECTED = 256;
 const MAX_UNUSED_DAYS = 30;
 const MAX_ATTEMPTS = 3;
-const PIPELINE_VERSION = "zpi-memory-v2";
+export const PIPELINE_VERSION = "zpi-memory-v3";
 const MAX_SELECTED_CHARACTERS = 300_000;
 
 export interface LongMemorySource {

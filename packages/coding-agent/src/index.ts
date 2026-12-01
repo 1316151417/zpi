@@ -107,6 +107,7 @@ export type {
   ToolDefinition,
 } from "./core/types.ts";
 export { StaticResourceLoader } from "./core/types.ts";
+export { isUserGuide } from "./core/user-guidance.ts";
 export type { SessionContributions } from "./plugins/assembly.ts";
 export {
   assembleSession,

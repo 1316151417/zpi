@@ -1,12 +1,23 @@
 import { isJsonObject } from "@zpi-dev/ai";
-import type { SessionEntry } from "@zpi-dev/coding-agent";
+import { isUserGuide, type SessionEntry } from "@zpi-dev/coding-agent";
 
 const maxMessageCharacters = 16000;
 const maxTranscriptCharacters = 128000;
 
-// Export visible user input, assistant prose and bounded tool snippets, not system
-// prompts, reasoning, model-only reminders or raw storage metadata. The provider's prepared
-// user message can contain internal reference/attachment context: use zpi.run instead.
+// The provider's prepared user content can include injected context. Read original input
+// from the run start or from the display metadata of a delivered guide.
+function visibleUserInput(entry: SessionEntry) {
+  if (entry.type === "message" && isUserGuide(entry.message)) return entry.message.userGuide;
+  if (
+    entry.type === "custom" &&
+    entry.customType === "zpi.run" &&
+    isJsonObject(entry.data) &&
+    entry.data.phase === "start" &&
+    !entry.data.subagentNotification
+  )
+    return entry.data;
+}
+
 export function sessionReferenceTranscriptReverse(
   title: string,
   sessionId: string,
@@ -18,21 +29,16 @@ export function sessionReferenceTranscriptReverse(
   for (const entry of newestFirst) {
     let heading: string;
     let text: string;
-    if (
-      entry.type === "custom" &&
-      entry.customType === "zpi.run" &&
-      isJsonObject(entry.data) &&
-      entry.data.phase === "start"
-    ) {
-      if (entry.data.subagentNotification) continue;
+    const input = visibleUserInput(entry);
+    if (input) {
       heading = "User";
-      text = typeof entry.data.text === "string" ? entry.data.text : "";
-      const files = Array.isArray(entry.data.fileReferences)
-        ? entry.data.fileReferences.filter((file) => typeof file === "string")
+      text = typeof input.text === "string" ? input.text : "";
+      const files = Array.isArray(input.fileReferences)
+        ? input.fileReferences.filter((file) => typeof file === "string")
         : [];
       if (files.length) text += `\nReferenced files: ${files.join(", ")}`;
-      const attachments = Array.isArray(entry.data.attachments)
-        ? entry.data.attachments
+      const attachments = Array.isArray(input.attachments)
+        ? input.attachments
             .filter(isJsonObject)
             .map((attachment) => attachment.name)
             .filter((name) => typeof name === "string")

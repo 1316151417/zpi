@@ -788,25 +788,28 @@ test("v2 bounds complete per-session summaries to 9,000 UTF-8 bytes without gene
   expect(await readdir(f.directory)).not.toContain("raw_memories.md");
 });
 
-test("the v2 processing version restores retry eligibility for old capped failures", async () => {
-  const f = await fixture();
-  f.sources = [f.source()];
-  await f.service.check(model, enabled);
-  const state = f.state;
-  state.jobs["session-a"] = {
-    boundary: "1:10",
-    version: "zpi-memory-1",
-    attempts: 3,
-    retryAt: f.now + DAY,
-    completed: false,
-    lastError: "length",
-  };
-  f.state = state;
-  await f.service.check(model, enabled);
-  expect(f.requests.filter(({ stage }) => stage === "extract")).toHaveLength(2);
-  expect(f.state.jobs["session-a"].version).toBe("zpi-memory-v2");
-  expect(f.state.jobs["session-a"].completed).toBe(true);
-});
+test.each([true, false])(
+  "refreshes pre-guide memory jobs regardless of prior completion (%s)",
+  async (completed) => {
+    const f = await fixture();
+    f.sources = [f.source()];
+    await f.service.check(model, enabled);
+    const state = f.state;
+    state.jobs["session-a"] = {
+      boundary: "1:10",
+      version: "zpi-memory-v2",
+      attempts: 3,
+      retryAt: f.now + DAY,
+      completed,
+      lastError: "length",
+    };
+    f.state = state;
+    await f.service.check(model, enabled);
+    expect(f.requests.filter(({ stage }) => stage === "extract")).toHaveLength(2);
+    expect(f.state.jobs["session-a"].version).toBe("zpi-memory-v3");
+    expect(f.state.jobs["session-a"].completed).toBe(true);
+  },
+);
 
 test("a cancelled file worker settles before rollback and the next writer is allowed", async () => {
   const f = await fixture();

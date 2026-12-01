@@ -1,5 +1,5 @@
 import { isJsonObject } from "@zpi-dev/ai";
-import type { SessionEntry } from "@zpi-dev/coding-agent";
+import { isUserGuide, type SessionEntry } from "@zpi-dev/coding-agent";
 import { sessionReferenceTranscriptReverse } from "../transcripts.ts";
 
 // Memory reads and writes are derivative material, never fresh preference evidence.
@@ -56,7 +56,13 @@ export function memoryEvidence(title: string, id: string, newestFirst: Iterable<
       if (humanRun) evidence.push(entry);
       continue;
     }
-    if (!humanRun || entry.type !== "message") continue;
+    if (entry.type !== "message") continue;
+    // A delivered guide is direct human evidence even if the run start is outside this window.
+    if (isUserGuide(entry.message)) {
+      evidence.push(entry);
+      continue;
+    }
+    if (!humanRun) continue;
     if (entry.message.role === "assistant") {
       const content = entry.message.content.filter((part) => {
         if (part.type !== "toolCall" || !memoryOperation(part.name, part.arguments)) return true;

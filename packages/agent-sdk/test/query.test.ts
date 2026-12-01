@@ -1,10 +1,20 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAgentSession, SessionManager, StaticResourceLoader } from "@zpi-dev/coding-agent";
+import { DatabaseSync } from "node:sqlite";
+import {
+  createAgentSession,
+  openSessionDatabase,
+  SessionManager,
+  StaticResourceLoader,
+  sessionDatabasePath,
+  sessionLocator,
+} from "@zpi-dev/coding-agent";
 import { Type } from "typebox";
 import { afterEach, expect, test, vi } from "vitest";
 import { chunk, deferred, done, fakeServer, send } from "../../../tests/fake-server.ts";
+import { storedRows } from "../../coding-agent/test/helpers/session-database.ts";
+import { HistoryIndex } from "../../desktop/src/main/history-index.ts";
 import {
   deleteSession,
   forkSession,
@@ -217,6 +227,64 @@ test("resume, fork, listing and rename retain session messages", async () => {
       (message) => message.type === "user",
     ),
   ).toHaveLength(2);
+});
+
+test("SDK continue selects its own history and explicit resume leaves a shared desktop task reopenable", async () => {
+  const f = await fixture();
+  const path = sessionDatabasePath(join(f.dir, "sdk", "sessions"));
+  const sessions = openSessionDatabase(path);
+  const projection = new DatabaseSync(":memory:");
+  cleanup.push(async () => {
+    projection.close();
+    sessions.close();
+  });
+  const id = "desktop-task";
+  const locator = sessionLocator(path, id);
+  const index = HistoryIndex.create(
+    locator,
+    projection,
+    {
+      type: "session",
+      format: "zpi",
+      version: 2,
+      id,
+      cwd: f.dir,
+      timestamp: new Date().toISOString(),
+    },
+    undefined,
+    sessions,
+  );
+  const desktop = SessionManager.fromStore(index, undefined, false);
+  const draft = storedRows(desktop);
+  await expect(collect({ ...f.options, resume: id })).rejects.toThrow("owning host");
+  await expect(renameSession(id, "SDK title", { zpi: f.options.zpi })).rejects.toThrow("owning host");
+  expect(f.server.requests).toHaveLength(0);
+  const sdk = result(await collect({ ...f.options, continue: true }, "SDK first turn"));
+  expect(sdk.session_id).not.toBe(id);
+  expect(storedRows(desktop)).toEqual(draft);
+
+  desktop.appendCustomEntry("zpi.run", { phase: "start", runId: "r", text: "Desktop-only prompt" });
+  desktop.appendMessage({ role: "user", content: "Desktop-only prompt", timestamp: Date.now() });
+  desktop.appendCustomEntry("zpi.run", { phase: "end", runId: "r", status: "completed" });
+  sessions
+    .prepare("update session set time_updated=(select max(time_updated)+1 from session) where id=?")
+    .run(id);
+  const before = storedRows(desktop);
+  expect((await listSessions({ dir: f.dir, zpi: f.options.zpi }))[0].sessionId).toBe(id);
+  await expect(collect({ ...f.options, resume: id, resumeSessionAt: "cutoff" })).rejects.toThrow(
+    "owning host",
+  );
+  await expect(collect({ ...f.options, resume: id, forkSession: true })).rejects.toThrow("owning host");
+  expect(f.server.requests).toHaveLength(1);
+  const resumed = result(await collect({ ...f.options, continue: true }, "SDK second turn"));
+  expect(resumed.session_id).toBe(sdk.session_id);
+  const prompt = JSON.stringify(f.server.requests.at(-1)?.messages);
+  expect(prompt).toContain("SDK first turn");
+  expect(prompt).not.toContain("Desktop-only prompt");
+  expect(storedRows(desktop)).toEqual(before);
+  const reopened = new HistoryIndex(locator, projection, undefined, false, sessions);
+  await reopened.load();
+  expect(reopened.findRun("r")?.end).toBeDefined();
 });
 
 test("canonical Read and Edit parameters execute a real file edit", async () => {

@@ -226,7 +226,6 @@ async function load(
   id: string,
   options: SessionMutationOptions,
   agentId?: string,
-  writable = false,
 ): Promise<SessionManager | undefined> {
   validateId(id);
   if (agentId !== undefined) validateId(agentId, "agent ID");
@@ -248,7 +247,7 @@ async function load(
     try {
       const local = localStore(id, options.zpi, agentId);
       if (!local) return undefined;
-      manager = SessionManager.fromStore(local, undefined, writable);
+      manager = SessionManager.fromStore(local, undefined, false);
     } catch (error) {
       throw new Error(`Corrupt session: ${error instanceof Error ? error.message : String(error)}`, {
         cause: error,
@@ -316,6 +315,33 @@ function localInfo(id: string, options: SessionMutationOptions, mtime?: number):
     ...(typeof tag?.tag === "string" ? { tag: tag.tag } : {}),
   };
 }
+function localSessionCandidates(options: SessionMutationOptions) {
+  const db = sessionDatabase(databasePath(options.zpi));
+  const root = legacyDir(options.zpi);
+  const candidates = new Map<string, number>();
+  const archives = new Set(
+    existsSync(root)
+      ? readdirSync(root, { withFileTypes: true })
+          .filter((f) => f.isFile() && f.name.endsWith(".jsonl"))
+          .map((f) => f.name.slice(0, -6))
+      : [],
+  );
+  for (const row of db
+    .prepare("select id,time_updated,time_deleted,directory,task_type from session")
+    .iterate()) {
+    const id = String(row.id);
+    archives.delete(id);
+    if (
+      row.task_type !== "subagent_child" &&
+      row.time_deleted === null &&
+      (!options.dir || resolve(options.dir) === row.directory)
+    )
+      candidates.set(id, Number(row.time_updated));
+  }
+  // Only unimported archives still use filesystem modification times.
+  for (const id of archives) candidates.set(id, statSync(join(root, `${id}.jsonl`)).mtimeMs);
+  return Array.from(candidates).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
 export async function listSessions(options: ListSessionsOptions = {}): Promise<SDKSessionInfo[]> {
   validateOptions(options);
   if (options.limit === 0) return [];
@@ -377,33 +403,7 @@ export async function listSessions(options: ListSessionsOptions = {}): Promise<S
       }
     }
   } else {
-    const db = sessionDatabase(databasePath(options.zpi));
-    const root = legacyDir(options.zpi);
-    const candidates = new Map<string, number>();
-    const archives = new Set(
-      existsSync(root)
-        ? readdirSync(root, { withFileTypes: true })
-            .filter((f) => f.isFile() && f.name.endsWith(".jsonl"))
-            .map((f) => f.name.slice(0, -6))
-        : [],
-    );
-    for (const row of db
-      .prepare("select id,time_updated,time_deleted,directory,task_type from session")
-      .iterate()) {
-      const id = String(row.id);
-      archives.delete(id);
-      if (
-        row.task_type !== "subagent_child" &&
-        row.time_deleted === null &&
-        (!options.dir || resolve(options.dir) === row.directory)
-      )
-        candidates.set(id, Number(row.time_updated));
-    }
-    // Only unimported archives still use filesystem modification times.
-    for (const id of archives) candidates.set(id, statSync(join(root, `${id}.jsonl`)).mtimeMs);
-    for (const [id, mtime] of Array.from(candidates).sort(
-      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
-    )) {
+    for (const [id, mtime] of localSessionCandidates(options)) {
       const session = localInfo(id, options, Math.trunc(mtime));
       if (session) rows.push(session);
       if (options.limit !== undefined && rows.length >= (options.offset ?? 0) + options.limit) break;
@@ -537,10 +537,24 @@ async function messagePage(
     appendRow(row.id);
   return messages(entries, id, { includeSystemMessages: options.includeSystemMessages });
 }
-function assertSdkMutation(manager: SessionManager): void {
+function isDesktopSession(manager: SessionManager): boolean {
+  // Desktop writes its v2 header at creation, including for drafts with no run yet.
+  if (manager.getHeader().version === 2) return true;
   for (const entry of manager.iterateEntries(["custom"]))
-    if (entry.type === "custom" && entry.customType === "zpi.agent_call")
-      throw new Error("Desktop sessions require their owning host service");
+    if (entry.type === "custom" && (entry.customType === "zpi.run" || entry.customType === "zpi.agent_call"))
+      return true;
+  return false;
+}
+function assertSdkMutation(manager: SessionManager): void {
+  if (isDesktopSession(manager)) throw new Error("Desktop sessions require their owning host service");
+}
+async function openWritableSdkSession(id: string, options: SessionMutationOptions, cwdOverride?: string) {
+  const manager = await load(id, options);
+  if (!manager) return undefined;
+  // Opening for recovery may append interrupted assistant steps. Check ownership first.
+  assertSdkMutation(manager);
+  const path = manager.getSessionFile();
+  return path ? SessionManager.open(path, undefined, cwdOverride) : manager;
 }
 async function mutation(
   id: string,
@@ -548,9 +562,8 @@ async function mutation(
   change: (manager: SessionManager) => Promise<void>,
 ): Promise<void> {
   await exclusive(id, options, async () => {
-    const manager = await load(id, options, undefined, true);
+    const manager = await openWritableSdkSession(id, options);
     if (!manager) throw new Error("Session not found or does not belong to dir");
-    assertSdkMutation(manager);
     const store = options.sessionStore;
     const before = store ? manager.getEntries().length : 0;
     await change(manager);
@@ -854,7 +867,15 @@ export async function openSession(
       id = rows
         .slice()
         .sort((a, b) => b.mtime - a.mtime || a.sessionId.localeCompare(b.sessionId))[0]?.sessionId;
-    } else id = (await listSessions({ ...helper, limit: 1 }))[0]?.sessionId;
+    } else {
+      for (const [candidateId] of localSessionCandidates(helper)) {
+        const candidate = await load(candidateId, helper);
+        if (candidate && !isDesktopSession(candidate)) {
+          id = candidateId;
+          break;
+        }
+      }
+    }
   }
   if (options.forkSession && !id) throw new Error("forkSession requires resume or an existing conversation");
   if (options.forkSession && id)
@@ -927,9 +948,9 @@ export async function openSession(
       }
       manager = SessionManager.fromStore(restored);
     } else if (id) {
-      const local = localStore(id, options.zpi);
+      const local = await openWritableSdkSession(id, { zpi: options.zpi }, cwd);
       if (!local) throw new Error("Session not found");
-      manager = SessionManager.open(local.getFile(), undefined, cwd);
+      manager = local;
     } else if (child) {
       const { databasePath: parentDatabase, ...link } = child;
       validateId(link.parentSessionId);

@@ -225,6 +225,33 @@ it("searches complete long histories and rebuilds truncated search projections o
     { runId: "reopened", text: "Incremental after reopen" },
   ]);
 });
+it("rebuilds guide search text from the original input when loading a pre-guide search index", async () => {
+  const { db, path, index, append } = fixture();
+  append({ type: "custom", customType: "zpi.run", data: { phase: "start", runId: "r", text: "original" } });
+  const message = {
+    role: "user",
+    content: "provider-only context",
+    timestamp: 1,
+    inputId: "guide-1",
+    userGuide: {
+      text: "correction",
+      fileReferences: ["correct.ts"],
+      attachments: [{ id: "f", name: "notes.txt", path: "/internal/cache", mimeType: "text/plain", size: 3 }],
+    },
+  };
+  for (const user of [message, { ...message, synthetic: true }, { ...message, inputId: undefined }])
+    append({ type: "message", message: user });
+  db.prepare("DELETE FROM transcript_search WHERE seq>1").run();
+  db.prepare("UPDATE transcript_state SET generation=?").run(
+    `${index.snapshot().generation}:sqlite-session-v1`,
+  );
+  const rebuilt = new HistoryIndex(path, db);
+  await rebuilt.load();
+  expect(rebuilt.searchIndexText()).toBe("original\ncorrection\ncorrect.ts\nnotes.txt");
+  expect([...rebuilt.searchTextFor("correction")]).toEqual([
+    { runId: "r", text: "correction\ncorrect.ts\nnotes.txt" },
+  ]);
+});
 it("never truncates or silently skips malformed complete records or partial tails", async () => {
   const { db, path } = legacyFixture();
   appendFileSync(path, '{"broken"');

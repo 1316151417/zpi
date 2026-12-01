@@ -1,5 +1,6 @@
 import { emptyAssistant, type JsonObject } from "@zpi-dev/ai";
 import { memoryEvidence } from "@zpi-dev/builtin-plugins/memory/evidence";
+import { sessionReferenceTranscriptReverse } from "@zpi-dev/builtin-plugins/transcripts";
 import { type SessionEntry, SessionManager } from "@zpi-dev/coding-agent";
 import { expect, test } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
@@ -27,6 +28,43 @@ function result(manager: SessionManager, id: string, name: string, text: string)
 function evidence(manager: SessionManager) {
   return memoryEvidence("Source title", "sess_source", manager.getEntries().reverse());
 }
+
+test("exports a delivered correction as human input in references and memory, including a partial memory window", () => {
+  const manager = SessionManager.inMemory();
+  human(manager, "Edit A");
+  const guide = {
+    role: "user" as const,
+    timestamp: 1,
+    inputId: "guide",
+    content: "prepared private context",
+    userGuide: {
+      text: "Edit B instead",
+      fileReferences: ["B.ts"],
+      attachments: [
+        { id: "f", name: "spec.pdf", path: "/internal/cache", size: 12, mimeType: "application/pdf" },
+      ],
+    },
+  };
+  manager.appendMessage({ ...guide, inputId: undefined });
+  manager.appendMessage({ ...guide, synthetic: true });
+  manager.appendMessage(guide);
+  prose(manager, "Edited B");
+  const entries = manager.getEntries().reverse();
+  for (const text of [
+    sessionReferenceTranscriptReverse("Title", "s", entries),
+    memoryEvidence("Title", "s", entries),
+  ]) {
+    expect(text).toMatch(
+      /Edit A[\s\S]*## User[^\n]*\nEdit B instead\nReferenced files: B.ts\nAttachments: spec.pdf[\s\S]*Edited B/,
+    );
+    expect(text.split("Edit B instead")).toHaveLength(2);
+    expect(text).not.toContain("prepared private context");
+    expect(text).not.toContain("/internal/cache");
+  }
+  const afterClear = memoryEvidence("Title", "s", entries.slice(0, 2));
+  expect(afterClear).toMatch(/## User[^\n]*\nEdit B instead/);
+  expect(afterClear).not.toContain("Edit A");
+});
 
 test("retains original human input while excluding system, prepared context, reasoning and metadata", () => {
   const manager = SessionManager.inMemory();

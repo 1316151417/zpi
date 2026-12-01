@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { PluginHistory, PluginSessionRecord } from "../ports.ts";
 import { sessionReferenceTranscriptReverse } from "../transcripts.ts";
 import { memoryEvidence } from "./evidence.ts";
-import type { LongMemorySource } from "./long-memory.ts";
+import { type LongMemorySource, PIPELINE_VERSION } from "./long-memory.ts";
 
 interface MemorySourcePorts {
   directory: string;
@@ -30,7 +30,7 @@ export function memorySources(ports: MemorySourcePorts): LongMemorySource[] {
       const directory = join(ports.directory, "agent", "session-context", record.id);
       const evidencePath = join(
         directory,
-        `memory-${createHash("sha256").update(boundary).digest("hex")}.md`,
+        `memory-${createHash("sha256").update(`${PIPELINE_VERSION}:${boundary}`).digest("hex")}.md`,
       );
       const entries = function* () {
         for (const { entry } of index.readReverse(snapshot)) yield entry;

@@ -13,6 +13,7 @@ import type {
 } from "@zpi-dev/coding-agent";
 import {
   importTranscriptRecords,
+  isUserGuide,
   maxSessionEntryBytes,
   openSessionDatabase,
   parseSessionLocator,
@@ -57,8 +58,7 @@ export interface HistoryMetadata {
   seq: number;
 }
 type Row = Record<string, string | number | null>;
-// Rebuild truncated search projections without changing the authoritative transcript or SQL schema.
-const projectionVersion = "sqlite-session-v1";
+const projectionVersion = "sqlite-session-v2";
 const pageByteLimit = 2 * 1024 * 1024;
 const initialState = (): TranscriptState => ({
   model: null,
@@ -475,7 +475,10 @@ export class HistoryIndex implements TranscriptStore {
       typeof entry.data.text === "string"
     )
       text = entry.data.text;
-    if (entry.type === "message" && entry.message.role === "assistant")
+    else if (entry.type === "message" && isUserGuide(entry.message)) {
+      const { text: guide, fileReferences, attachments } = entry.message.userGuide;
+      text = [guide, ...fileReferences, ...attachments.map((file) => file.name)].filter(Boolean).join("\n");
+    } else if (entry.type === "message" && entry.message.role === "assistant")
       text = contentText(entry.message.content);
     if (text) this.run("INSERT INTO transcript_search VALUES(?,?,?,?)", seq, this.currentRun, text);
   }
