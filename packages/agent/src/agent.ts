@@ -29,6 +29,7 @@ export class Agent {
         "streamingToolExecution",
         "prepareNextTurnWithContext",
         "getSteeringMessages",
+        "getRequestSelection",
         "getPendingMessages",
         "beforeStop",
       ],
@@ -95,8 +96,8 @@ export class Agent {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
-  abort(): void {
-    this.controller?.abort();
+  abort(reason?: unknown): void {
+    this.controller?.abort(reason);
   }
   async waitForIdle(): Promise<void> {
     await this.running;

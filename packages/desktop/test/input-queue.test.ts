@@ -1,9 +1,10 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { ModelRuntime } from "@zpi-dev/coding-agent";
 import { buildSelectionPrompt } from "@zpi-dev/ui/selections";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
-import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
+import { chunk, deferred, done, fakeServer, send } from "../../../tests/fake-server.ts";
 import { SessionInputQueue } from "../src/main/input-queue.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
@@ -179,6 +180,212 @@ it("recovers old pending guides without resending a guide already durable in his
     ]);
     expect(f.server.requests).toHaveLength(3);
   } finally {
+    gate.resolve();
+  }
+});
+
+it("delivers waiting guides in order after the running tool, ahead of separate queued turns", async () => {
+  const f = await fixture((_body, response, index) => {
+    if (index === 0) {
+      send(
+        response,
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "wait",
+              type: "function",
+              function: {
+                name: "bash",
+                arguments: JSON.stringify({
+                  command: "touch ready; while [ ! -f release ]; do sleep 0.02; done; printf tool-finished",
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      done(response, "tool_calls");
+    } else {
+      send(response, chunk({ content: "completed" }));
+      done(response);
+    }
+  });
+  const id = (await f.host.createSession(f.a.id)).id;
+  f.settings.updatePreferences({ interactionBehavior: "guide" });
+  await f.host.submitInput({ sessionId: id, text: "run a tool" });
+  try {
+    await expect
+      .poll(() =>
+        readFile(join(f.dir, "a", "ready")).then(
+          () => true,
+          () => false,
+        ),
+      )
+      .toBe(true);
+    await f.host.submitInput({ sessionId: id, text: "later" }, undefined, false, "queue");
+    await f.host.submitInput({
+      sessionId: id,
+      text: "/src/example.ts revise this",
+      fileReferences: ["notes.md"],
+    });
+    await f.host.submitInput({ sessionId: id, text: "/unregistered check this" });
+    expect(f.server.requests).toHaveLength(1);
+    expect(f.host.inputQueue.get(id).items.map((item) => [item.text, item.state, item.delivery])).toEqual([
+      ["later", "queued", undefined],
+      ["/src/example.ts revise this", "dispatching", "guide"],
+      ["/unregistered check this", "dispatching", "guide"],
+    ]);
+  } finally {
+    await writeFile(join(f.dir, "a", "release"), "");
+  }
+  await expect
+    .poll(() => f.host.getSessionSnapshot(id).view.runs.at(-1))
+    .toMatchObject({
+      userMessage: "later",
+      status: "completed",
+    });
+  const runs = f.host.getSessionSnapshot(id).view.runs;
+  expect(runs.map((run) => run.userMessage)).toEqual(["run a tool", "later"]);
+  expect(runs[0].guides?.map((guide) => guide.text)).toEqual([
+    "/src/example.ts revise this",
+    "/unregistered check this",
+  ]);
+  expect(runs[0].guides?.[0].fileReferences).toEqual(["notes.md"]);
+  expect(f.server.requests).toHaveLength(3);
+  const nextInput = JSON.stringify(f.server.requests[1].messages);
+  const guideStart = nextInput.indexOf("/src/example.ts revise this");
+  expect(guideStart).toBeGreaterThan(nextInput.lastIndexOf("tool-finished"));
+  expect(nextInput.indexOf("/unregistered check this")).toBeGreaterThan(guideStart);
+  expect(nextInput).toContain("notes.md");
+  expect(f.host.inputQueue.get(id).items).toEqual([]);
+});
+
+it("restores an unconsumed guide to the held queue on stop and resumes it exactly once", async () => {
+  const f = await fixture((_body, response, index) => {
+    send(response, chunk({ content: "reply" }));
+    if (index) done(response);
+  });
+  const id = (await f.host.createSession(f.a.id)).id;
+  f.settings.updatePreferences({ interactionBehavior: "guide" });
+  const active = await f.host.startRun({ sessionId: id, text: "hold" });
+  await expect.poll(() => f.server.requests.length).toBe(1);
+  const receipt = await f.host.submitInput({ sessionId: id, text: "keep this" });
+  if (!("queueItemId" in receipt)) throw new Error("missing guide receipt");
+  expect(f.host.inputQueue.get(id).items[0]?.delivery).toBe("guide");
+  await f.host.abortRun({ sessionId: id, runId: active.runId });
+  await expect.poll(() => f.host.inputQueue.get(id).pauseReason).toBe("stopped");
+  expect(f.settings.state.getQueue(id)?.items[0]).toMatchObject({ id: receipt.queueItemId, state: "queued" });
+  expect(f.settings.state.getQueue(id)?.items[0].delivery).toBeUndefined();
+  await f.host.close();
+  const reopened = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
+  cleanup.push(() => reopened.close());
+  await reopened.init();
+  expect(reopened.inputQueue.get(id).items.map((item) => item.text)).toEqual(["keep this"]);
+  await reopened.inputQueue.resume(id);
+  await expect.poll(() => reopened.getSessionSnapshot(id).view.runs.at(-1)?.status).toBe("completed");
+  expect(reopened.getSessionSnapshot(id).view.runs.map((run) => run.userMessage)).toEqual([
+    "hold",
+    "keep this",
+  ]);
+  expect(f.server.requests).toHaveLength(2);
+});
+
+it("queues commands and applies the last guide's provider and reasoning after the current text step", async () => {
+  const gate = deferred();
+  const f = await fixture(async (_body, response) => {
+    send(response, chunk({ content: "first model" }));
+    await gate.promise;
+    if (!response.destroyed) done(response);
+  });
+  const nextProvider = await fakeServer((_body, response) => {
+    send(response, chunk({ content: "second model" }));
+    done(response);
+  });
+  cleanup.push(nextProvider.close);
+  f.settings.saveProvider({
+    id: "alternate",
+    name: "Alternate",
+    apiKey: "alternate-test-key",
+    baseUrl: nextProvider.url,
+    models: [
+      {
+        id: "revised",
+        input: ["text"],
+        reasoning: true,
+        contextWindow: 32768,
+        maxTokens: 4096,
+        compat: { supportsReasoningEffort: true },
+      },
+    ],
+  });
+  const id = (await f.host.createSession(f.a.id)).id;
+  f.settings.updatePreferences({ interactionBehavior: "guide" });
+  try {
+    await f.host.submitInput({ sessionId: id, text: "hold" });
+    await expect.poll(() => f.server.requests.length).toBe(1);
+    const command = await f.host.submitInput({ sessionId: id, text: "/compact" });
+    expect(f.host.inputQueue.get(id).items[0]).toMatchObject({ text: "/compact", state: "queued" });
+    if (!("queueItemId" in command) || !command.queueItemId) throw new Error("missing command");
+    await f.host.inputQueue.remove(id, command.queueItemId);
+    const selection = { provider: "alternate", modelId: "revised", reasoning: "high" };
+    await f.host.submitInput({ sessionId: id, text: "first steer" });
+    await f.host.setSessionSelection(id, selection);
+    await f.host.submitInput({ sessionId: id, text: "use alternate" });
+    await f.host.setSessionSelection(id, { provider: "custom", modelId: "fake", reasoning: "none" });
+    expect(f.host.inputQueue.get(id).items.every((item) => item.delivery === "guide")).toBe(true);
+    expect(nextProvider.requests).toHaveLength(0);
+  } finally {
+    gate.resolve();
+  }
+  await expect.poll(() => f.host.getSessionSnapshot(id).view.runs[0]?.status).toBe("completed");
+  expect(f.host.getSessionSnapshot(id).view.runs).toHaveLength(1);
+  expect(f.host.getSessionSnapshot(id).view.runs[0].guides?.map((guide) => guide.text)).toEqual([
+    "first steer",
+    "use alternate",
+  ]);
+  expect(f.server.requests).toHaveLength(1);
+  expect(nextProvider.requests).toHaveLength(1);
+  expect(nextProvider.requests[0]).toMatchObject({ model: "revised", reasoning_effort: "high" });
+});
+
+it("keeps a committed guide out of the live queue if applying its model selection fails", async () => {
+  const gate = deferred();
+  const f = await fixture(async (_body, response) => {
+    send(response, chunk({ content: "first answer" }));
+    await gate.promise;
+    if (!response.destroyed) done(response);
+  });
+  const id = (await f.host.createSession(f.a.id)).id;
+  await f.host.submitInput({ sessionId: id, text: "hold" });
+  await expect.poll(() => f.server.requests.length).toBe(1);
+  await f.host.setSessionSelection(id, { provider: "custom", modelId: "fake", reasoning: "high" });
+  const receipt = await f.host.submitInput(
+    { sessionId: id, text: "committed guide" },
+    undefined,
+    false,
+    "guide",
+  );
+  if (!("queueItemId" in receipt)) throw new Error("missing guide receipt");
+  const configure = vi.spyOn(ModelRuntime.prototype, "registerProvider").mockImplementationOnce(() => {
+    throw new Error("failed to apply the selected provider");
+  });
+  try {
+    gate.resolve();
+    await expect.poll(() => f.host.getSessionSnapshot(id).view.runs[0]?.status).toBe("error");
+    expect(configure).toHaveBeenCalled();
+    expect(f.host.getSessionSnapshot(id).view.runs[0].guides?.map((guide) => guide.text)).toEqual([
+      "committed guide",
+    ]);
+    expect(f.host.inputQueue.get(id).items).toEqual([]);
+    expect(f.settings.state.getQueue(id)?.items).toEqual([]);
+    expect(f.server.requests).toHaveLength(1);
+    const history = f.host.sessions
+      .get(id)
+      ?.messages.filter((message) => message.role === "user" && message.inputId === receipt.queueItemId);
+    expect(history).toHaveLength(1);
+  } finally {
+    configure.mockRestore();
     gate.resolve();
   }
 });
@@ -444,7 +651,13 @@ it("stopped queues and image ownership survive restart; errors pause without los
       .png()
       .toBuffer(),
   );
-  const queued = await f.host.submitInput({ sessionId: id, text: "with image", attachments: [image.id] });
+  const queued = await f.host.submitInput(
+    { sessionId: id, text: "with image", attachments: [image.id] },
+    undefined,
+    false,
+    "guide",
+  );
+  expect(f.host.inputQueue.get(id).items[0]?.delivery).toBeUndefined();
   expect(f.host.getSessionSnapshot(b).view.queue?.items).toHaveLength(0);
   await f.host.abortRun({ sessionId: id, runId: first.runId });
   await expect.poll(() => f.host.getSessionSnapshot(id).view.queue?.autoDrain).toBe(false);

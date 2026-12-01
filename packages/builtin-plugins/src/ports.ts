@@ -99,6 +99,7 @@ export interface BuiltinPluginPorts {
     delete(id: string): Promise<void>;
     select(id: string, selection: CombinedSelection): void;
     run(input: PluginInput, internal: boolean): Promise<void>;
+    deliverAfterInput(id: string, deliver: () => Promise<void>): Promise<void>;
     active(id: string): PluginRun | undefined;
     stop(id: string): Promise<void>;
     closed(id: string): boolean;

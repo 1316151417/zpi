@@ -77,7 +77,7 @@ it("includes a pending guide when retrying a stalled model request without repla
     expect(contexts[2].messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
     expect(contexts).toHaveLength(3);
     expect(contexts[2].messages.filter((message) => message.role === "user").at(-1)).toMatchObject({
-      content: "use this revised requirement",
+      content: expect.stringContaining("use this revised requirement"),
       inputId: "retry-guide",
     });
     expect(signals[1].reason).toMatchObject({ code: "MODEL_REQUEST_RETRY" });

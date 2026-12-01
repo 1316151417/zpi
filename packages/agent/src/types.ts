@@ -109,6 +109,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
   getPendingMessages?: () => AgentMessage[];
   /** Inputs consumed once at a completed model/tool boundary, never during a tool call. */
   getSteeringMessages?: () => AgentMessage[];
+  /** A selection applied by a consumed guide. The loop snapshots it once per request. */
+  getRequestSelection?: () => { model: Model; thinkingLevel: ThinkingLevel } | undefined;
   prepareNextTurnWithContext?: (
     turn: PrepareNextTurnContext,
     signal?: AbortSignal,
@@ -174,6 +176,7 @@ export interface AgentOptions
     | "streamingToolExecution"
     | "prepareNextTurnWithContext"
     | "getSteeringMessages"
+    | "getRequestSelection"
     | "getPendingMessages"
     | "beforeStop"
   > {

@@ -10,6 +10,7 @@ import type {
   SimpleStreamOptions,
   TranscriptContext,
   UserGuide,
+  UserMessage,
 } from "@zpi-dev/ai";
 import {
   assertSupportedOptions,
@@ -95,6 +96,8 @@ export type AgentSessionEvent =
       error?: string;
     }
   | { type: "command_result"; message: string };
+type GuideSelection = (runtime: ModelRuntime) => { model: Model; thinkingLevel: ThinkingLevel } | undefined;
+
 export class AgentSession {
   private modelRequestOptions?: () => SimpleStreamOptions;
   private onCompaction?: (
@@ -106,7 +109,10 @@ export class AgentSession {
   private pluginCommands: readonly PluginCommand[];
   private hooks: SessionHooks;
   private manager: SessionManager;
-  private steering: import("@zpi-dev/ai").UserMessage[] = [];
+  private steering: UserMessage[] = [];
+  private guidedRequest?: { model: Model; thinkingLevel: ThinkingLevel };
+  private guideSelections = new WeakMap<UserMessage, GuideSelection>();
+  private inboxInputs = new WeakSet<import("@zpi-dev/ai").UserMessage>();
   private queuedFollowUps = new WeakSet<import("@zpi-dev/ai").UserMessage>();
   private pendingMessages: import("@zpi-dev/ai").UserMessage[] = [];
   private allTools: Map<string, AgentTool>;
@@ -253,7 +259,8 @@ export class AgentSession {
       beforeStop: this.hooks.beforeStop,
       streamingToolExecution: this.hooks.runner.hasToolHooks ? "off" : "readOnly",
       toolExecution: "parallel",
-      getSteeringMessages: () => this.steering.splice(0),
+      getSteeringMessages: () => this.takeSteering(),
+      getRequestSelection: () => this.guidedRequest,
       getPendingMessages: () => [...this.hooks.drainMessages(), ...this.pendingMessages.splice(0)],
     });
     const streamingTools = new StreamingToolJournal(manager, () => this.notifyLastEntry());
@@ -294,6 +301,16 @@ export class AgentSession {
             }
           : event,
       );
+      // The guide is durable and visible even if the selected provider can no longer be configured.
+      if (event.type === "message_end" && event.message.role === "user") {
+        const select = this.guideSelections.get(event.message);
+        this.guideSelections.delete(event.message);
+        const selected = select?.(this.runtime);
+        if (selected) {
+          this.applyModel(selected.model, selected.thinkingLevel);
+          this.guidedRequest = selected;
+        }
+      }
     });
     this.prepareResponsesSession();
   }
@@ -913,17 +930,17 @@ export class AgentSession {
           const last = this.messages.findLast((message) => message.role === "assistant");
           if (last?.role === "assistant" && (await this.waitForRetry(last, signal))) {
             // 失败请求已结束，重试必须先接入待引导输入，不能一直用旧上下文重试。
-            if (this.steering.length) await this.agent.prompt(this.steering.splice(0));
+            if (this.steering.length) await this.agent.prompt(this.takeSteering());
             else await this.agent.continue();
             continue;
           }
           if (this.steering.length) {
-            await this.agent.prompt(this.steering.splice(0));
+            await this.agent.prompt(this.takeSteering());
             continue;
           }
           const compacted = await this.checkCompaction(signal);
           if (!signal?.aborted && this.steering.length) {
-            await this.agent.prompt(this.steering.splice(0));
+            await this.agent.prompt(this.takeSteering());
             continue;
           }
           if (this.pendingMessages.some((message) => this.queuedFollowUps.has(message)) && !signal?.aborted) {
@@ -946,9 +963,10 @@ export class AgentSession {
         this.active = undefined;
         this.running = undefined;
         const unconsumed = [input, ...this.steering, ...this.pendingMessages].flatMap((message) =>
-          message.inputId ? [message.inputId] : [],
+          message.inputId && !this.inboxInputs.has(message) ? [message.inputId] : [],
         );
         this.steering = [];
+        this.guidedRequest = undefined;
         this.pendingMessages = [];
         this.manager.settleInputs(
           unconsumed,
@@ -959,21 +977,37 @@ export class AgentSession {
       });
     return this.running;
   }
+  private takeSteering(): UserMessage[] {
+    const batch = this.steering.splice(0);
+    // All guides are delivered in order. Only the last user selection configures the next request.
+    const lastIntent = batch.findLast((message) => this.guideSelections.has(message));
+    const selection = lastIntent && this.guideSelections.get(lastIntent);
+    const lastMessage = batch.at(-1);
+    if (selection && lastMessage) {
+      for (const message of batch) this.guideSelections.delete(message);
+      this.guideSelections.set(lastMessage, selection);
+    }
+    return batch;
+  }
   /** Queue input for the next completed model/tool boundary without interrupting generation. */
   steer(
     text: string,
     options: {
       queueOnly?: boolean;
-      /** The host inbox retains this notification if the current generation ends. */
+      /** The caller owns admission and retains undelivered input when this generation ends. */
       fromInbox?: boolean;
       inputId?: string;
       userGuide?: UserGuide;
+      selectForNextRequest?: GuideSelection;
       images?: ImageContent[];
       fileReferences?: string[];
     } = {},
   ): boolean {
     this.validateImages(options.images);
-    if ((!text.trim() && !options.images?.length) || (!options.queueOnly && text.length > 100000))
+    if (
+      (!text.trim() && !options.images?.length && !options.fileReferences?.length) ||
+      (!options.queueOnly && text.length > 100000)
+    )
       throw new Error("Invalid steering input");
     if (this.active !== "prompt" || this.disposed || this.abortRequested) return false;
     const message: import("@zpi-dev/ai").UserMessage = {
@@ -985,19 +1019,22 @@ export class AgentSession {
       inputId: options.inputId ?? randomUUID(),
       ...(options.userGuide ? { userGuide: options.userGuide } : {}),
     };
-    if (!options.fromInbox) {
+    if (options.fromInbox) this.inboxInputs.add(message);
+    else {
       this.manager.admitInput(message, options.queueOnly ? "queue" : "guide");
       // An identified queue command schedules a follow-up turn. Opportunistic mail
       // supplied to steer(queueOnly) is consumed only if the current turn continues.
       if (options.queueOnly && options.inputId) this.queuedFollowUps.add(message);
     }
+    if (!options.queueOnly && options.selectForNextRequest)
+      this.guideSelections.set(message, options.selectForNextRequest);
     (options.queueOnly ? this.pendingMessages : this.steering).push(message);
     return true;
   }
-  async abort(): Promise<void> {
+  async abort(reason?: unknown): Promise<void> {
     this.abortRequested = true;
-    this.compactController?.abort();
-    this.agent.abort();
+    this.compactController?.abort(reason);
+    this.agent.abort(reason);
     await this.running;
   }
   async waitForIdle(): Promise<void> {
@@ -1041,6 +1078,9 @@ export class AgentSession {
   }
   async setModel(model: Model): Promise<void> {
     this.idleCheck();
+    this.applyModel(model, clampThinkingLevel(model, this.thinkingLevel));
+  }
+  private applyModel(model: Model, thinkingLevel: ThinkingLevel): void {
     const changed =
       model.provider !== this.model.provider ||
       model.id !== this.model.id ||
@@ -1051,12 +1091,14 @@ export class AgentSession {
       if (this.manager.appendModelChange(model.provider, model.id)) this.notifyLastEntry();
     }
     this.state.model = model;
-    const thinkingLevel = clampThinkingLevel(model, this.thinkingLevel);
-    if (thinkingLevel !== this.thinkingLevel) this.setThinkingLevel(thinkingLevel);
+    if (thinkingLevel !== this.thinkingLevel) this.applyThinkingLevel(thinkingLevel);
     if (changed) this.prepareResponsesSession();
   }
   setThinkingLevel(thinkingLevel: ThinkingLevel): void {
     this.idleCheck();
+    this.applyThinkingLevel(thinkingLevel);
+  }
+  private applyThinkingLevel(thinkingLevel: ThinkingLevel): void {
     const changed = thinkingLevel !== this.thinkingLevel;
     const entryId = this.manager.appendThinkingLevelChange(thinkingLevel);
     this.state.thinkingLevel = thinkingLevel;

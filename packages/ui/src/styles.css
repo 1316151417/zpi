@@ -3564,6 +3564,11 @@ button.inline-mention,
 .user-message-row .user-message {
   margin-bottom: 0;
 }
+.guide-status {
+  color: var(--color-text-subtlest);
+  font-size: 12px;
+  margin-top: 4px;
+}
 .message-actions {
   display: flex;
   align-items: center;

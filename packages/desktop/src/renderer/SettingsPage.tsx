@@ -25,6 +25,7 @@ import {
   Keyboard,
   Monitor,
   Moon,
+  MousePointerClick,
   Package,
   Pencil,
   Plus,
@@ -64,6 +65,7 @@ import { WebSearchSettings } from "./WebSearchSettings.tsx";
 const sections = [
   ["general", "常规", Settings2],
   ["interface", "界面设置", Monitor],
+  ["behavior", "行为", MousePointerClick],
   ["shortcuts", "快捷键", Keyboard],
   ["prompt", "系统提示词", Sparkles],
   ["tools", "工具", Wrench],
@@ -345,7 +347,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
     setError("");
     setNotice("已切换协议并更新推理参数映射，保存后生效。");
   };
-  const updateAppearance = (input: Partial<InterfacePreferences>) => {
+  const updatePreferences = (input: Partial<InterfacePreferences>) => {
     void window.zpi
       .updatePreferences(input)
       .then(unwrap)
@@ -489,7 +491,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                                 field === "notificationSoundEnabled" &&
                                 !(settings?.interface.notificationEnabled ?? true)
                               }
-                              onChange={(event) => updateAppearance({ [field]: event.target.checked })}
+                              onChange={(event) => updatePreferences({ [field]: event.target.checked })}
                             />
                             <span aria-hidden="true" />
                           </span>
@@ -498,6 +500,32 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                     </div>
                     {error && <div role="alert">{error}</div>}
                   </div>
+                ) : tab === "behavior" ? (
+                  <>
+                    <div className="settings-group">
+                      <div className="settings-row">
+                        <span className="settings-label">
+                          <strong>交互行为</strong>
+                          <SettingsHelp
+                            label="交互行为"
+                            text="选择「队列」会在当前轮结束后发送消息。选择「引导」会在本次回复或这批工具执行结束后，将消息补充到当前轮。"
+                          />
+                        </span>
+                        <SettingsSelect
+                          label="交互行为"
+                          value={
+                            settings?.interface.interactionBehavior ?? defaultPreferences.interactionBehavior
+                          }
+                          options={[
+                            { value: "queue", label: "队列" },
+                            { value: "guide", label: "引导" },
+                          ]}
+                          onChange={(interactionBehavior) => updatePreferences({ interactionBehavior })}
+                        />
+                      </div>
+                    </div>
+                    {error && <div role="alert">{error}</div>}
+                  </>
                 ) : tab === "webSearch" ? (
                   <WebSearchSettings />
                 ) : tab === "memory" ? (
@@ -524,7 +552,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             { value: "dark", label: "深色", icon: <Moon size={16} /> },
                             { value: "light", label: "浅色", icon: <Sun size={16} /> },
                           ]}
-                          onChange={(theme) => updateAppearance({ theme })}
+                          onChange={(theme) => updatePreferences({ theme })}
                         />
                       </div>
                       <div className="settings-row">
@@ -535,7 +563,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                         <FontSizeInput
                           key={settings?.interface.fontSize ?? defaultPreferences.fontSize}
                           value={settings?.interface.fontSize ?? defaultPreferences.fontSize}
-                          onChange={(fontSize) => updateAppearance({ fontSize })}
+                          onChange={(fontSize) => updatePreferences({ fontSize })}
                         />
                       </div>
                     </div>
@@ -556,7 +584,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             value={codePreview[field]}
                             options={codePreviewThemes}
                             onChange={(value) =>
-                              updateAppearance({ codePreview: { ...codePreview, [field]: value } })
+                              updatePreferences({ codePreview: { ...codePreview, [field]: value } })
                             }
                           />
                         </div>
@@ -570,7 +598,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                           value={codePreview.fontSizePx}
                           key={codePreview.fontSizePx}
                           onChange={(fontSizePx) =>
-                            updateAppearance({ codePreview: { ...codePreview, fontSizePx } })
+                            updatePreferences({ codePreview: { ...codePreview, fontSizePx } })
                           }
                         />
                       </div>
@@ -590,7 +618,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                               aria-label={label}
                               checked={codePreview[field]}
                               onChange={(event) =>
-                                updateAppearance({
+                                updatePreferences({
                                   codePreview: { ...codePreview, [field]: event.target.checked },
                                 })
                               }

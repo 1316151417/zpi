@@ -705,16 +705,17 @@ export class StateStore {
       if (!items.length) return;
       const acceptedIds = this.acceptedInputIds(taskId);
       for (const [position, item] of items.filter((item) => !acceptedIds.has(item.id)).entries()) {
-        if (
-          ledger &&
-          !this.db
-            .prepare("SELECT 1 FROM agent_db.session_input WHERE id=? AND session_id=?")
-            .get(item.id, taskId)
-        )
-          ledger.admitInput(
-            { role: "user", inputId: item.id, content: item.text, timestamp: Date.now() },
-            item.delivery === "guide" ? "guide" : "queue",
-          );
+        if (ledger) {
+          const existing = this.db
+            .prepare("SELECT delivery,status FROM agent_db.session_input WHERE id=? AND session_id=?")
+            .get(item.id, taskId);
+          const delivery = item.delivery ?? "queue";
+          if (!existing || (existing.status === "admitted" && existing.delivery !== delivery))
+            ledger.admitInput(
+              { role: "user", inputId: item.id, content: item.text, timestamp: Date.now() },
+              delivery,
+            );
+        }
         const data = ledger ? { ...item, text: undefined } : item;
         this.db
           .prepare("INSERT INTO queue_items(id,task_id,position,state,data) VALUES (?,?,?,?,?)")

@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type { InputQueue, QueuedInput, RunStatus } from "@zpi-dev/ui";
+import type { InputQueue, InteractionBehavior, QueuedInput, RunStatus } from "@zpi-dev/ui";
 import type { RunInput } from "../shared/bridge.ts";
 
 interface QueueRuntime {
   check(id: string): void;
   running(id: string): boolean;
-  prepare(input: RunInput): Promise<Omit<QueuedInput, "id" | "state">>;
+  prepare(
+    input: RunInput,
+    delivery?: InteractionBehavior,
+  ): Promise<Omit<QueuedInput, "id" | "state"> & { steer?: (item: QueuedInput) => boolean }>;
   retain(id: string, item: QueuedInput, retained: boolean): Promise<void>;
   discard(id: string, item: QueuedInput): Promise<void>;
   start(input: RunInput, item?: QueuedInput): Promise<{ runId: string }>;
@@ -33,7 +36,7 @@ export class SessionInputQueue {
       .filter((item) => !acceptedIds.has(item.id))
       .map((item) => {
         const restored = { ...item, state: "queued" as const };
-        // 旧版误把“立即”存成 guide；未消费的项恢复为普通暂停队列，不能再次偷偷引导。
+        // A pending guide belongs to its original run. Reopen undelivered inputs in the held queue.
         delete restored.delivery;
         return restored;
       });
@@ -105,7 +108,15 @@ export class SessionInputQueue {
       this.preempting.delete(id);
     }
   }
-  async submit(input: RunInput, disposition?: "keep" | "clear", immediate = false) {
+  deliverAfterInput(id: string, deliver: () => Promise<void>): Promise<void> {
+    return this.serial(id, deliver);
+  }
+  async submit(
+    input: RunInput,
+    disposition?: "keep" | "clear",
+    immediate = false,
+    delivery: InteractionBehavior = "queue",
+  ) {
     return this.serial(input.sessionId, async () => {
       if (this.closing) throw new Error("busy: 应用正在关闭");
       const id = input.sessionId,
@@ -136,7 +147,7 @@ export class SessionInputQueue {
       }
       if (!this.runtime.running(id) && !queue.autoDrain && !disposition)
         return { confirmationRequired: true as const };
-      const prepared = await this.runtime.prepare(input);
+      const { steer, ...prepared } = await this.runtime.prepare(input, delivery);
       if (this.closing) throw new Error("busy: 应用正在关闭");
       if (
         this.get(id).items.some((item) =>
@@ -147,7 +158,8 @@ export class SessionInputQueue {
       const item: QueuedInput = {
         ...prepared,
         id: randomUUID(),
-        state: "queued",
+        state: steer ? "dispatching" : "queued",
+        ...(steer ? { delivery: "guide" } : {}),
       };
       await this.runtime.retain(id, item, true);
       try {
@@ -157,9 +169,34 @@ export class SessionInputQueue {
         await this.runtime.retain(id, item, false);
         throw error;
       }
+      if (steer) {
+        let offered = false;
+        try {
+          offered = steer(item);
+        } catch (error) {
+          this.runtime.report?.(id, error);
+        }
+        if (!offered) this.releaseGuides(id, item.id);
+      }
       if (!this.runtime.running(id) && this.get(id).autoDrain) void this.resume(id).catch(() => {});
       return { queueItemId: item.id };
     });
+  }
+  /** Called after the SDK has committed the user message and promoted its input ID. */
+  acknowledgeGuide(id: string, inputId: string): void {
+    const queue = this.get(id);
+    if (!queue.items.some((item) => item.id === inputId && item.delivery === "guide")) return;
+    this.commitWithFallback(id, { ...queue, items: queue.items.filter((item) => item.id !== inputId) });
+  }
+  releaseGuides(id: string, inputId?: string): void {
+    const queue = this.get(id);
+    if (!queue.items.some((item) => item.delivery === "guide")) return;
+    const items = queue.items.map((item) => {
+      if (item.delivery !== "guide" || (inputId && inputId !== item.id)) return item;
+      const { delivery: _delivery, ...rest } = item;
+      return { ...rest, state: "queued" as const };
+    });
+    this.commitWithFallback(id, { ...queue, items });
   }
   private item(id: string, itemId: string): QueuedInput {
     const item = this.get(id).items.find((item) => item.id === itemId);

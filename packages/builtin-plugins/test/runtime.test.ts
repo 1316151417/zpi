@@ -46,6 +46,7 @@ async function fixture() {
       delete: vi.fn(async () => {}),
       select: vi.fn(),
       run: vi.fn(async () => {}),
+      deliverAfterInput: (_id, deliver) => deliver(),
       active: () => undefined,
       stop: vi.fn(async () => {}),
       closed: (id) => !records.has(id),

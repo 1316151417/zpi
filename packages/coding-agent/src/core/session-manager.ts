@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ThinkingLevel } from "@zpi-dev/agent";
-import type { JsonValue, Message, SystemMessage, Usage } from "@zpi-dev/ai";
+import type { JsonValue, Message, Model, SystemMessage, Usage } from "@zpi-dev/ai";
 import { assertSupportedOptions, getCurrentTools, isJsonObject } from "@zpi-dev/ai";
 import { importLegacyTranscript, openLegacyTranscript } from "./legacy-sessions.ts";
 import { applyMicrocompactBoundary, microcompactClearedIds } from "./microcompact.ts";
@@ -22,6 +22,7 @@ import type {
   TranscriptStore,
 } from "./transcript-store.ts";
 import { getMessageProvenance, setMessageProvenance } from "./transcript-store.ts";
+import { projectUserGuides } from "./user-guidance.ts";
 export interface SessionHeader {
   type: "session";
   version: 1 | 2;
@@ -236,9 +237,11 @@ export class SessionManager {
     await this.store?.failCompaction?.(id, reason);
   }
   async prepareRequest(
-    model: { provider: string; id: string },
+    model: Pick<Model, "provider" | "id"> & Partial<Pick<Model, "api" | "compat">>,
     context: import("@zpi-dev/ai").TranscriptContext,
   ) {
+    const projected = projectUserGuides(context.messages, model);
+    if (projected !== context.messages) context = { ...context, messages: projected };
     if (!this.store?.promptSnapshot) return context;
     const prefix: SystemMessage[] = [];
     for (const message of context.messages) {

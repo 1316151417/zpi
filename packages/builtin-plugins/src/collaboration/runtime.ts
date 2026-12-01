@@ -29,6 +29,9 @@ import {
 } from "./protocol.ts";
 import { type SubagentProfile, type SubagentSummary, summarizeSubagent } from "./types.ts";
 
+/** Only replacing the foreground input allows a running Agent tool to detach its child. */
+export class InputPreemption extends Error {}
+
 interface SubagentPort {
   cwd(parentId: string): string;
   selection(parentId: string): CombinedSelection;
@@ -39,6 +42,7 @@ interface SubagentPort {
     description: string,
   ): Promise<string>;
   run(childId: string, prompt: string): Promise<void>;
+  canBackground(childId: string): boolean;
   steer(childId: string, prompt: string): boolean;
   stop(childId: string): Promise<void>;
   publish(task: SubagentTask): void;
@@ -349,6 +353,7 @@ export class SubagentPlugin {
       this.update(task.agentId, {
         ...this.artifacts.paths(task.parentSessionId, task.agentId, randomUUID()),
         background: true,
+        ...(this.tasks.get(task.agentId)?.status !== "running" ? { backgroundedByInput: undefined } : {}),
         status: "running",
         startedAt: Date.now(),
         endedAt: undefined,
@@ -556,19 +561,46 @@ export class SubagentPlugin {
           this.childAgents.set(childSessionId, task.agentId);
           this.port.publish(task);
           onUpdate?.(result(`agentId: ${task.agentId}\nchildSessionId: ${childSessionId}`));
-          const abort = () => {
-            void this.stop(parentId, task.agentId).catch(() => {});
-          };
-          signal?.addEventListener("abort", abort, { once: true });
           if (signal?.aborted || this.closing) {
             await this.stop(parentId, task.agentId);
-            signal?.removeEventListener("abort", abort);
             signal?.throwIfAborted();
             throw new Error("busy: 子智能体插件正在关闭");
           }
           const job = this.begin(task, params.prompt);
-          if (task.background) {
-            signal?.removeEventListener("abort", abort);
+          let background = task.background;
+          if (!background) {
+            const released = Promise.withResolvers<void>();
+            const abort = () => {
+              if (this.tasks.get(agentId)?.status !== "running") {
+                released.resolve();
+                return;
+              }
+              if (
+                signal?.reason instanceof InputPreemption &&
+                !this.closing &&
+                !this.stopping.has(agentId) &&
+                this.port.canBackground(childSessionId)
+              ) {
+                try {
+                  this.update(agentId, { background: true, backgroundedByInput: true });
+                  background = true;
+                  released.resolve();
+                } catch (error) {
+                  void this.stop(parentId, agentId).then(() => released.reject(error), released.reject);
+                }
+              } else {
+                void this.stop(parentId, agentId).then(released.resolve, released.reject);
+              }
+            };
+            if (signal?.aborted) abort();
+            else signal?.addEventListener("abort", abort, { once: true });
+            try {
+              await Promise.race([job, released.promise]);
+            } finally {
+              signal?.removeEventListener("abort", abort);
+            }
+          }
+          if (background) {
             const tools = context?.getToolNames?.() ?? ["read", "bash"];
             const output: AgentBackgroundedOutput = {
               status: "async_launched",
@@ -589,11 +621,6 @@ export class SubagentPlugin {
               formatAgentOutputForModel(output),
               output,
             );
-          }
-          try {
-            await job;
-          } finally {
-            signal?.removeEventListener("abort", abort);
           }
           signal?.throwIfAborted();
           const completed = this.tasks.get(task.agentId) as SubagentTask;

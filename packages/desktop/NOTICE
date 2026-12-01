@@ -1208,3 +1208,5 @@ The logos and marks belong to their respective publishers. These files are regre
 The CLI session schema and backup implementation adapt ZCode commit a4b4445141eb7d3b3e99eada9292775383bfc44e,
 apps/zcode-cli/packages/adapters/src/storage/session-store and packages/shared/src/sqlite-migrations.
 ZPI adapts the runner for synchronous SDK access and preserves its own transcript API. Apache License 2.0 applies.
+
+Follow-up delivery, mid-turn guidance presentation, and foreground subagent handoff on immediate send follow ZCode commit a4b4445141eb7d3b3e99eada9292775383bfc44e, including turn-guide-drain.ts, incoming-message.ts, subagent/runner.ts, and composer/followupModeSettings.ts. Apache License 2.0 applies.

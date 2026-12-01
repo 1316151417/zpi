@@ -3,12 +3,25 @@ import type { BuiltinPluginPorts, PluginInput, PluginRun } from "../ports.ts";
 import type { SubagentTask } from "../types.ts";
 import { agentTaskNotification, escapeXml, formatAgentIncoming, formatSubagentMessage } from "./protocol.ts";
 
+function modelText(input: PluginInput, runId?: string) {
+  return input.agentMessageKind
+    ? formatAgentIncoming(
+        input.text,
+        input.agentMessageKind === "reply",
+        !!runId && input.receivedDuringRun === runId,
+      )
+    : input.text;
+}
+
 export class CollaborationInbox {
   private readonly pending = new Map<string, PluginInput[]>();
   private readonly offered = new WeakMap<PluginRun, Set<PluginInput>>();
-  private readonly ports: Pick<BuiltinPluginPorts, "storage" | "sessions">;
+  private readonly ports: Pick<BuiltinPluginPorts, "storage" | "sessions" | "error">;
   private readonly isChild: (id: string) => boolean;
-  constructor(ports: Pick<BuiltinPluginPorts, "storage" | "sessions">, isChild: (id: string) => boolean) {
+  constructor(
+    ports: Pick<BuiltinPluginPorts, "storage" | "sessions" | "error">,
+    isChild: (id: string) => boolean,
+  ) {
     this.ports = ports;
     this.isChild = isChild;
   }
@@ -65,20 +78,11 @@ export class CollaborationInbox {
       if (
         !offered.has(input) &&
         (!input.backgroundNotification || toolBoundary) &&
-        run.session.steer(
-          input.agentMessageKind
-            ? formatAgentIncoming(
-                input.text,
-                input.agentMessageKind === "reply",
-                input.receivedDuringRun === run.runId,
-              )
-            : input.text,
-          {
-            fromInbox: true,
-            queueOnly: !!input.subagentNotification && !input.backgroundNotification,
-            inputId: input.deliveryId,
-          },
-        )
+        run.session.steer(modelText(input, run.runId), {
+          fromInbox: true,
+          queueOnly: !!input.subagentNotification && !input.backgroundNotification,
+          inputId: input.deliveryId,
+        })
       )
         offered.add(input);
     }
@@ -92,6 +96,20 @@ export class CollaborationInbox {
     inbox.splice(index, 1);
     if (!inbox.length) this.pending.delete(id);
     this.save(id);
+  }
+
+  wakeAfterInput(input: PluginInput) {
+    const id = input.sessionId;
+    // Commit delivery independently of starting another parent turn. The child may finish
+    // while send-now is still settling the old tool batch and holds the input queue.
+    void this.ports.sessions
+      .deliverAfterInput(id, async () => {
+        if (!this.pending.get(id)?.includes(input) || this.ports.sessions.closed(id)) return;
+        const active = this.ports.sessions.active(id);
+        if (active) this.offer(id, active);
+        else await this.ports.sessions.run({ ...input, text: modelText(input) }, this.isChild(id));
+      })
+      .catch((error) => this.ports.error("subagent.delivery", error, { sessionId: id }));
   }
 
   async deliver(
@@ -124,10 +142,12 @@ export class CollaborationInbox {
             totalToolUseCount: task.totalToolUseCount ?? 0,
             totalTokens: task.totalTokens ?? 0,
           } as SubagentTask);
+    const promotedCompletion = !reply && task.backgroundedByInput === true && task.status !== "aborted";
+    const wakeParent = backgroundNotification || promotedCompletion;
     const input: PluginInput = {
       sessionId: parentId,
       deliveryId: randomUUID(),
-      ...(backgroundNotification ? { backgroundNotification: true } : {}),
+      ...(wakeParent ? { backgroundNotification: true } : {}),
       text,
       ...(!backgroundNotification
         ? {
@@ -152,5 +172,6 @@ export class CollaborationInbox {
     // Acceptance is durable and independent of starting a model turn.
     this.save(parentId);
     if (active) this.offer(parentId, active);
+    if (promotedCompletion && (!active || active.aborted)) this.wakeAfterInput(input);
   }
 }

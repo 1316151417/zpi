@@ -1205,6 +1205,7 @@ async function launch(): Promise<void> {
               "theme",
               "fontSize",
               "codePreview",
+              "interactionBehavior",
               "showContextUsage",
               "showModelPerformance",
               "showSendButton",
@@ -1272,6 +1273,7 @@ async function launch(): Promise<void> {
             "attachments",
             "queueDisposition",
             "immediate",
+            "delivery",
           ]);
           if (
             typeof input.sessionId !== "string" ||
@@ -1279,13 +1281,16 @@ async function launch(): Promise<void> {
             (input.queueDisposition !== undefined &&
               input.queueDisposition !== "keep" &&
               input.queueDisposition !== "clear") ||
-            (input.immediate !== undefined && typeof input.immediate !== "boolean")
+            (input.immediate !== undefined && typeof input.immediate !== "boolean") ||
+            (input.delivery !== undefined && input.delivery !== "queue" && input.delivery !== "guide") ||
+            (input.immediate === true && input.delivery !== undefined)
           )
             throw new Error("invalid_input: 消息参数无效");
           value = await host.submitInput(
             input as unknown as RunInput,
             input.queueDisposition as "keep" | "clear" | undefined,
             input.immediate as boolean | undefined,
+            input.delivery as import("@zpi-dev/ui").InteractionBehavior | undefined,
           );
           break;
         }

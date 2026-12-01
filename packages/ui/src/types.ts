@@ -138,6 +138,7 @@ export interface SessionView {
   controls?: SessionControls;
   queue?: InputQueue;
 }
+export type InteractionBehavior = "queue" | "guide";
 export interface QueuedInput {
   subagentNotification?: SubagentNotification;
   id: string;
@@ -146,7 +147,7 @@ export interface QueuedInput {
   attachments: Attachment[];
   selection: NonNullable<SessionControls["selection"]>;
   state: "queued" | "dispatching";
-  /** Legacy marker from 0.2.232–0.2.233, read only for recovery deduplication. */
+  /** This input has been admitted to the running turn and awaits a model or tool boundary. */
   delivery?: "guide";
 }
 export interface InputQueue {

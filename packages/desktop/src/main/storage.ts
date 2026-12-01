@@ -168,6 +168,10 @@ export class SettingsStore {
         this.validateData(raw);
         this.data = {
           ...raw,
+          interface: {
+            ...raw.interface,
+            interactionBehavior: raw.interface.interactionBehavior ?? defaultPreferences.interactionBehavior,
+          },
           autoArchive: structuredClone(raw.autoArchive ?? defaultAutoArchiveSettings),
           shortcuts: normalizeShortcuts(raw.shortcuts, process.platform),
         };
@@ -593,6 +597,9 @@ export class SettingsStore {
   getAutoArchive(): AutoArchiveSettings {
     return { ...(this.data.autoArchive ?? defaultAutoArchiveSettings) };
   }
+  getInteractionBehavior(): InterfacePreferences["interactionBehavior"] {
+    return this.data.interface.interactionBehavior;
+  }
   updatePreferences(input: Partial<InterfacePreferences>): PublicSettings {
     if (Object.hasOwn(input, "notificationEnabled") && typeof input.notificationEnabled !== "boolean")
       throw new Error("configuration: 无效通知设置");
@@ -785,6 +792,8 @@ export class SettingsStore {
         prefs.projectsCollapsed,
         prefs.tasksCollapsed,
       ].some((v) => typeof v !== "boolean") ||
+      (Object.hasOwn(prefs, "interactionBehavior") &&
+        !["queue", "guide"].includes(prefs.interactionBehavior)) ||
       !["system", "light", "dark"].includes(prefs.theme) ||
       !Number.isInteger(prefs.fontSize) ||
       prefs.fontSize < uiFontSizeLimits.min ||

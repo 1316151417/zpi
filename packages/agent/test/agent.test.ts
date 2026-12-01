@@ -92,6 +92,29 @@ describe("Agent execution lifecycle", () => {
     });
     expect(after).toBe(0);
   });
+  it("retains the active request selection across tool calls when raw state changes", async () => {
+    const requests: [string, string | undefined][] = [];
+    const script = scripted();
+    const agent = new Agent({
+      initialState: { model, tools: [tool] },
+      streamFn: (selected, context, options) => {
+        requests.push([selected.id, options?.reasoning]);
+        return script.streamFn(selected, context, options);
+      },
+      beforeToolCall: async () => {
+        agent.state.model = { ...model, id: "next-run-model" };
+        agent.state.thinkingLevel = "high";
+        return undefined;
+      },
+    });
+    await agent.prompt("use the tool");
+    await agent.prompt("new turn");
+    expect(requests).toEqual([
+      [model.id, "off"],
+      [model.id, "off"],
+      ["next-run-model", "high"],
+    ]);
+  });
   it("busy and independent instances", async () => {
     const gate = deferred();
     const { agent } = make({

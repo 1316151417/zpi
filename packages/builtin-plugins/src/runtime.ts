@@ -35,6 +35,7 @@ import { TitlePolicy } from "./title/policy.ts";
 import type { BackgroundTask, SubagentTask } from "./types.ts";
 import { WebTools } from "./web/tools.ts";
 
+export { InputPreemption } from "./collaboration/runtime.ts";
 export type { BuiltinPluginPorts, PluginConfiguration, PluginRun } from "./ports.ts";
 export interface SessionBuiltinResources {
   agents: SubagentSummary[];
@@ -183,6 +184,10 @@ export class BuiltinPluginRuntime {
           if (sessions.get(id)?.archivedAt != null) throw new Error("busy: 子智能体已归档");
           await sessions.run({ sessionId: id, text: prompt }, true);
           while (sessions.active(id)) await sessions.active(id)?.done;
+        },
+        canBackground: (id) => {
+          const run = sessions.active(id);
+          return !!run?.modelInput && !run.aborted;
         },
         stop: async (id) => {
           if (sessions.active(id)) await sessions.stop(id);
@@ -468,6 +473,10 @@ export class BuiltinPluginRuntime {
   continueRun(id: string, continuation?: Continuation): void {
     if (!continuation || this.ports.sessions.blocked(id)) return;
     const { input, childAgentId } = continuation;
+    if (input.backgroundNotification && input.agentMessageKind === "notification") {
+      this.inbox.wakeAfterInput(input);
+      return;
+    }
     this.inbox.acknowledge(id, input.text);
     void this.ports.sessions.run(input, childAgentId !== undefined).catch((error) => {
       this.ports.error("subagent.delivery", error, { sessionId: id });

@@ -103,6 +103,7 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await expect(page.locator(".settings-tabs button")).toHaveText([
       "常规",
       "界面设置",
+      "行为",
       "快捷键",
       "系统提示词",
       "工具",

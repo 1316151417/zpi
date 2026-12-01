@@ -50,6 +50,8 @@ export interface SubagentTask {
   description: string;
   color: string;
   background: boolean;
+  /** Wake the parent with the result of this preempted foreground run. */
+  backgroundedByInput?: boolean;
   status: "running" | "completed" | "aborted" | "error" | "interrupted";
   startedAt: number;
   endedAt?: number;

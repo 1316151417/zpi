@@ -60,6 +60,8 @@ import type {
   FileRewindConflict,
   InputQueue,
   InputSuggestion,
+  InteractionBehavior,
+  QueuedInput,
   RunView,
   SessionMentionSuggestion,
   SessionView,
@@ -444,9 +446,14 @@ function MessageReferences({
   }
   return content;
 }
+function isPendingGuide(item: QueuedInput): boolean {
+  return item.delivery === "guide" && item.state === "dispatching";
+}
+
 function GuideMessage({
   guide,
   runId,
+  pending = false,
   sessionId,
   context,
   onFile,
@@ -454,6 +461,7 @@ function GuideMessage({
 }: {
   guide: NonNullable<RunView["guides"]>[number];
   runId: string;
+  pending?: boolean;
   sessionId?: string;
   context?: ComposerContext;
   onFile?: FileOpenHandler;
@@ -491,6 +499,7 @@ function GuideMessage({
           </div>
         </UserMessageBody>
       </div>
+      <small className="guide-status">{pending ? "等待引导当前任务…" : "已引导对话"}</small>
     </div>
   );
 }
@@ -1048,7 +1057,7 @@ export function Conversation({
   const findQuery = normalizeFindQuery(findRequest?.query ?? "");
   const [findRun, setFindRun] = useState<{ sessionId: string; query: string; runId: string }>();
   const lastScrollTop = useRef(0);
-  const latestRun = useRef<string | undefined>(undefined);
+  const lastScrolledRunId = useRef<string | undefined>(undefined);
   const navigateFind = useCallback(
     (match: FindMatch, range?: Range) => {
       const root = ref.current;
@@ -1503,7 +1512,7 @@ export function Conversation({
     setHistoryError("");
     following.current = reading?.following ?? true;
     readingReady.current = following.current || !reading;
-    latestRun.current = view.runs.at(-1)?.runId;
+    lastScrolledRunId.current = view.runs.at(-1)?.runId;
     if (ref.current)
       ref.current.scrollTop = following.current ? ref.current.scrollHeight : (reading?.top ?? 0);
     restoreReadingRef.current();
@@ -1517,8 +1526,8 @@ export function Conversation({
     if (!el) return;
     const tail = view.runs.at(-1)?.runId;
     restoreReadingRef.current();
-    if (tail !== latestRun.current) {
-      latestRun.current = tail;
+    if (tail !== lastScrolledRunId.current) {
+      lastScrolledRunId.current = tail;
       if (!findQuery) {
         following.current = true;
         readingReady.current = true;
@@ -1599,7 +1608,8 @@ export function Conversation({
         if (owner?.style.getPropertyValue(property) === value) owner.style.removeProperty(property);
     };
   }, [view.sessionId]);
-  const latestRunId = view.runs.at(-1)?.runId;
+  const latestRun = view.runs.at(-1);
+  const latestRunId = latestRun?.runId;
   const renderRun = useCallback(
     (run: RunView) => (
       <Fragment>
@@ -1736,6 +1746,21 @@ export function Conversation({
                 <DraftGreeting />
               </div>
             )}
+            {latestRun?.status === "running" &&
+              view.queue?.items.map((item) =>
+                isPendingGuide(item) && !latestRun.guides?.some((guide) => guide.id === item.id) ? (
+                  <GuideMessage
+                    key={item.id}
+                    guide={item}
+                    runId={latestRun.runId}
+                    sessionId={sessionId}
+                    context={context}
+                    onFile={onFile}
+                    onFileAction={onFileAction}
+                    pending
+                  />
+                ) : null,
+              )}
           </div>
         </div>
         <ConversationNavigator
@@ -1788,7 +1813,9 @@ export function ChatComposer({
   showSendButton = true,
   draftStorage,
   context,
-  queue,
+  queue: inputQueue,
+  interactionBehavior = "queue",
+  primaryModifier,
   queueActions,
   onFile,
   onCancel,
@@ -1813,6 +1840,7 @@ export function ChatComposer({
       attachments: string[];
       queueDisposition?: "keep" | "clear";
       immediate?: boolean;
+      delivery?: InteractionBehavior;
       workspaceMode?: "preserve" | "rewind";
     },
     context: { draftRevision: number },
@@ -1829,6 +1857,8 @@ export function ChatComposer({
   draftStorage?: ComposerDraftStore;
   context?: ComposerContext;
   queue?: InputQueue;
+  interactionBehavior?: InteractionBehavior;
+  primaryModifier?: "Meta" | "Control";
   queueActions?: Omit<QueueActions, "edit"> & { edit(itemId: string): Promise<ComposerDraft> };
 }) {
   const emptyDraft = (): ComposerDraft => ({ text: "", fileReferences: [], attachments: [], pending: 0 });
@@ -1854,6 +1884,10 @@ export function ChatComposer({
   const [queueConfirmation, setQueueConfirmation] = useState(false);
   const submitLock = useRef(false);
   const queueSendLocks = useRef(new Set<string>());
+  const queue = useMemo(() => {
+    if (!inputQueue?.items.some(isPendingGuide)) return inputQueue;
+    return { ...inputQueue, items: inputQueue.items.filter((item) => !isPendingGuide(item)) };
+  }, [inputQueue]);
   const composing = useRef(false);
   const textarea = useRef<MentionEditorHandle>(null);
   const root = useRef<HTMLFieldSetElement>(null);
@@ -2170,10 +2204,31 @@ export function ChatComposer({
       value.selections?.length ||
       value.pending,
   );
+  const [modifierPressed, setModifierPressed] = useState(false);
+  useEffect(() => {
+    if (!primaryModifier || !busy || !hasDraft) return;
+    const update = (event: KeyboardEvent) => {
+      const composer = root.current;
+      setModifierPressed(
+        Boolean(composer?.contains(document.activeElement) || composer?.matches(":hover")) &&
+          event.getModifierState(primaryModifier),
+      );
+    };
+    const reset = () => setModifierPressed(false);
+    window.addEventListener("keydown", update);
+    window.addEventListener("keyup", update);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", update);
+      window.removeEventListener("keyup", update);
+      window.removeEventListener("blur", reset);
+      reset();
+    };
+  }, [busy, hasDraft, primaryModifier]);
   const submit = async (
     queueDisposition?: "keep" | "clear",
     workspaceMode?: "preserve" | "rewind",
-    immediate = false,
+    delivery?: InteractionBehavior | "immediate",
   ) => {
     if (
       editing ||
@@ -2201,7 +2256,7 @@ export function ChatComposer({
         {
           ...(workspaceMode ? { workspaceMode } : {}),
           ...(queueDisposition ? { queueDisposition } : {}),
-          ...(immediate ? { immediate } : {}),
+          ...(delivery === "immediate" ? { immediate: true } : delivery ? { delivery } : {}),
           fileReferences: [
             ...new Set([
               ...submitted.fileReferences,
@@ -2291,6 +2346,30 @@ export function ChatComposer({
       setEditing(false);
     }
   };
+  const modifiedDelivery = interactionBehavior === "guide" ? "queue" : "immediate";
+  const invocation = /^\s*([/@])(\S+)/.exec(draft);
+  const queuedInvocation =
+    invocation &&
+    (invocation[1] === "/"
+      ? invocation[2] === "compact" ||
+        suggestions.some(
+          (item) =>
+            item.group === "命令" &&
+            (item.customCommand
+              ? item.name.toLowerCase() === invocation[2].toLowerCase().replaceAll(":", "/")
+              : item.name === invocation[2]),
+        )
+      : agentNames.some((name) => name.toLowerCase() === invocation[2].toLowerCase()));
+  const canGuideDraft = interactionBehavior === "guide" && !value.attachments.length && !queuedInvocation;
+  const showModifiedAction = busy && modifierPressed && !editing && !submitting && hasDraft && !value.pending;
+  const busySendLabel = showModifiedAction
+    ? modifiedDelivery === "queue"
+      ? "加入队列"
+      : "立即发送"
+    : canGuideDraft
+      ? "引导当前任务"
+      : "加入队列";
+  const sendLabel = busy ? busySendLabel : "发送";
   const sendQueuedNow = async (itemId: string) => {
     const id = sessionId;
     if (!queueActions || editing || submitLock.current || queueSendLocks.current.has(id)) return;
@@ -2325,7 +2404,7 @@ export function ChatComposer({
         if (command === "select-model") onSelectModel?.();
         else if (command === "configure-environment") onConfigureEnvironment?.();
         else if (command === "toggle-fast-mode") commands.current.get(command)?.();
-        else if (hasDraft) void submit(undefined, undefined, true);
+        else if (hasDraft) void submit(undefined, undefined, modifiedDelivery);
         else {
           const first = queue?.items[0];
           if (first?.state === "queued")
@@ -2656,7 +2735,15 @@ export function ChatComposer({
             dismissedInput.current = undefined;
           }}
           disabled={editing}
-          placeholder={busy ? "继续输入以排队后续修改" : sentMessages.length ? "提出后续修改要求" : undefined}
+          placeholder={
+            busy
+              ? interactionBehavior === "guide"
+                ? "输入消息以引导当前任务"
+                : "继续输入以排队后续修改"
+              : sentMessages.length
+                ? "提出后续修改要求"
+                : undefined
+          }
           onPaste={(e) => {
             if (!context) return;
             const images = Array.from(e.clipboardData.items)
@@ -2857,13 +2944,13 @@ export function ChatComposer({
               </ActionHint>
             ) : showSendButton || busy ? (
               <ActionHint
-                label={busy ? "加入队列" : "发送"}
+                label={sendLabel}
                 appearance="control"
-                open={layout === "inline" ? false : undefined}
+                open={showModifiedAction || (layout === "inline" ? false : undefined)}
               >
                 <button
                   className="send"
-                  aria-label={busy ? "加入队列" : "发送"}
+                  aria-label={sendLabel}
                   disabled={
                     submitting ||
                     editing ||
@@ -2873,7 +2960,13 @@ export function ChatComposer({
                       !value.fileReferences.length &&
                       !value.selections?.length)
                   }
-                  onClick={() => void submit()}
+                  onClick={(event) => {
+                    const modified =
+                      primaryModifier === "Meta"
+                        ? event.metaKey
+                        : primaryModifier === "Control" && event.ctrlKey;
+                    void submit(undefined, undefined, modified ? modifiedDelivery : undefined);
+                  }}
                 >
                   <ArrowUp size={16} />
                 </button>

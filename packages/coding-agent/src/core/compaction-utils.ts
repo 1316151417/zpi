@@ -6,6 +6,7 @@
 
 import type { Message as AgentMessage } from "@zpi-dev/ai";
 import { contentText, type Message } from "@zpi-dev/ai";
+import { isUserGuide } from "./user-guidance.ts";
 
 // ============================================================================
 // File Operation Tracking
@@ -114,7 +115,8 @@ export function serializeConversation(messages: Message[]): string {
   for (const msg of messages) {
     if (msg.role === "user") {
       const content = contentText(msg.content, "");
-      if (content) parts.push(`[User]: ${content}`);
+      if (content)
+        parts.push(`[${isUserGuide(msg) ? "User guidance during the current turn" : "User"}]: ${content}`);
     } else if (msg.role === "assistant") {
       const thinkingParts: string[] = [];
       const toolCalls: string[] = [];

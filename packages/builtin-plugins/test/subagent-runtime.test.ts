@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { SubagentProfiles } from "@zpi-dev/builtin-plugins/collaboration/profiles";
-import { SubagentPlugin } from "@zpi-dev/builtin-plugins/collaboration/runtime";
+import { InputPreemption, SubagentPlugin } from "@zpi-dev/builtin-plugins/collaboration/runtime";
 import { TaskControls } from "@zpi-dev/builtin-plugins/tasks/controls";
 import { SessionManager } from "@zpi-dev/coding-agent";
 import type { SubagentTask } from "@zpi-dev/ui";
@@ -36,6 +36,7 @@ function fixture(toolNames?: string[]) {
     cwd: () => "/workspace",
     selection: () => ({ provider: "test", modelId: "test", reasoning: "none" }),
     create: vi.fn(async () => `child-${++child}`),
+    canBackground: (id) => turns.has(id),
     run: vi.fn(async (id) => {
       const turn = deferred();
       turns.set(id, turn);
@@ -73,6 +74,19 @@ function fixture(toolNames?: string[]) {
   };
   return { plugin, port, turns, invoke, launch };
 }
+
+test("send-now cancels a foreground child whose session cannot run in the background yet", async () => {
+  const f = fixture();
+  f.port.canBackground = () => false;
+  const controller = new AbortController();
+  const foreground = f.invoke("Agent", { description: "Starting", prompt: "Search" }, controller.signal);
+  await expect.poll(() => f.turns.size).toBe(1);
+  controller.abort(new InputPreemption("Send now"));
+  await expect(foreground).rejects.toThrow("Send now");
+  expect(f.plugin.list("parent")[0]).toMatchObject({ status: "aborted", background: false });
+  expect(f.port.notify).not.toHaveBeenCalled();
+  await f.plugin.close();
+});
 
 test("TaskOutput supports nonblocking reads, bounded waits, terminal results and parent isolation", async () => {
   const f = fixture();

@@ -42,6 +42,7 @@ import {
   type SessionEntry,
   sessionEntryToContextMessages,
 } from "./session-manager.ts";
+import { isUserGuide } from "./user-guidance.ts";
 
 // ============================================================================
 // File Operation Tracking
@@ -268,7 +269,7 @@ function isCutPointMessage(message: AgentMessage): boolean {
 function isTurnStartMessage(message: AgentMessage): boolean {
   switch (message.role) {
     case "user":
-      return true;
+      return !isUserGuide(message);
     case "assistant":
     case "toolResult":
       return false;

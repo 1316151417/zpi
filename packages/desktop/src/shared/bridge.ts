@@ -6,6 +6,7 @@ import type { Attachment, DiscoveredSkill, SkillList } from "@zpi-dev/coding-age
 import type {
   DesktopEventEnvelope,
   FileAction,
+  InteractionBehavior,
   QueuedInput,
   RunStatus,
   SessionControls,
@@ -121,6 +122,7 @@ export interface ProviderRecord extends Omit<ProviderInput, "apiKey" | "id"> {
 }
 export interface InterfacePreferences {
   codePreview?: import("@zpi-dev/ui/code-preview").CodePreviewSettings;
+  interactionBehavior: InteractionBehavior;
   theme: "system" | "light" | "dark";
   fontSize: number;
   showContextUsage: boolean;
@@ -461,7 +463,11 @@ export interface DesktopBridge {
   deleteSession(id: string): Promise<Result<void>>;
   startRun(input: RunInput): Promise<Result<{ runId: string }>>;
   submitInput(
-    input: RunInput & { queueDisposition?: "keep" | "clear"; immediate?: boolean },
+    input: RunInput & {
+      queueDisposition?: "keep" | "clear";
+      immediate?: boolean;
+      delivery?: InteractionBehavior;
+    },
   ): Promise<Result<{ runId?: string; queueItemId?: string; confirmationRequired?: true }>>;
   editQueuedInput(
     sessionId: string,

@@ -448,6 +448,44 @@ it("normal chat keeps warning timers while typing and clears warnings on expiry 
   await act(async () => sent.resolve());
 });
 
+it.each(["queue", "guide"] as const)(
+  "modified click respects the %s preference for one submission",
+  async (interactionBehavior) => {
+    const drafts = new ComposerDraftStore();
+    drafts.set("followup", { text: "new instruction", attachments: [], fileReferences: [], pending: 0 });
+    const onSubmit = vi.fn(async () => {});
+    await act(async () =>
+      root.render(
+        createElement(ChatComposer, {
+          sessionId: "followup",
+          busy: true,
+          interactionBehavior,
+          primaryModifier: "Meta",
+          draftStorage: drafts,
+          onSubmit,
+          onStop() {},
+        }),
+      ),
+    );
+    const send = element("button.send");
+    expect(send.getAttribute("aria-label")).toBe(
+      interactionBehavior === "queue" ? "加入队列" : "引导当前任务",
+    );
+    await act(async () => {
+      send.dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
+    });
+    expect(onSubmit).toHaveBeenCalledWith(
+      "new instruction",
+      {
+        attachments: [],
+        fileReferences: [],
+        ...(interactionBehavior === "queue" ? { immediate: true } : { delivery: "queue" }),
+      },
+      expect.anything(),
+    );
+  },
+);
+
 it("repeated normal-chat send failures reopen the details for a fresh interval", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const drafts = new ComposerDraftStore();

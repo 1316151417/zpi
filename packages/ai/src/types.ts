@@ -229,7 +229,7 @@ export interface UserGuide {
 export interface UserMessage {
   /** Stable identity for queued input; never sent as provider message content. */
   inputId?: string;
-  /** Display-only provenance for a real user input accepted inside an existing run. */
+  /** Original display content for a real user input delivered as guidance inside an existing run. */
   userGuide?: UserGuide;
   cacheControl?: CacheControl;
   synthetic?: boolean;

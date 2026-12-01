@@ -67,7 +67,9 @@ async function run(
     for (const prompt of prompts) await add(prompt);
     while (true) {
       for (const message of config.getPendingMessages?.() ?? []) await add(message);
-      let assistant = emptyAssistant(config.model);
+      const selection = config.getRequestSelection?.();
+      const model = selection?.model ?? config.model;
+      let assistant = emptyAssistant(model);
       let started = false;
       let coordinator = createStreamingToolCoordinator(context, config, emit, signal);
       let streamed = new Map<string, ToolResultMessage>();
@@ -89,13 +91,15 @@ async function run(
           streamingToolExecution: _______,
           prepareNextTurnWithContext: ________,
           getSteeringMessages: _________,
+          getRequestSelection: _requestSelection,
           getPendingMessages: __________,
           beforeStop: ___________,
           ...options
         } = config;
-        const apiKey = (await getApiKey?.(config.model.provider)) ?? config.apiKey;
-        const events = await streamFn(config.model, transcript, {
+        const apiKey = (await getApiKey?.(model.provider)) ?? config.apiKey;
+        const events = await streamFn(model, transcript, {
           ...options,
+          ...(selection ? { reasoning: selection.thinkingLevel } : {}),
           apiKey,
           signal,
         });

@@ -4,10 +4,11 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { assertSupportedOptions, contentText, isJsonObject } from "@zpi-dev/ai";
+import { assertSupportedOptions, contentText, isJsonObject, type Model } from "@zpi-dev/ai";
 import type { MemorySettings } from "@zpi-dev/builtin-plugins/memory/types";
 import {
   BuiltinPluginRuntime,
+  InputPreemption,
   type PluginConfiguration,
   type PluginRun,
 } from "@zpi-dev/builtin-plugins/runtime";
@@ -52,6 +53,8 @@ import type {
   DesktopEvent,
   DesktopEventEnvelope,
   InputQueue,
+  InteractionBehavior,
+  QueuedInput,
   RunStatus,
   SessionMentionSuggestion,
   SessionView,
@@ -141,6 +144,7 @@ interface ActiveRun extends PluginRun {
   ordinal: number;
   preparationAbort: AbortController;
   sideChat: boolean;
+  selection: CombinedSelection;
   session?: AgentSession;
   hasAssistant?: boolean;
 }
@@ -267,13 +271,14 @@ export class SessionHost {
         if (this.blocked.has(id)) throw new Error(`storage: ${this.blocked.get(id)}`);
       },
       running: (id) => this.activeRuns.has(id) || this.updating.has(id),
-      prepare: async (input) => {
+      prepare: async (input, delivery) => {
+        const run = delivery === "guide" ? this.activeRuns.get(input.sessionId) : undefined;
         const record = this.record(input.sessionId);
         if (this.closing || this.deleting.has(input.sessionId)) throw new Error("busy: 会话正在关闭或删除");
         if (this.blocked.has(input.sessionId))
           throw new Error(`storage: ${this.blocked.get(input.sessionId)}`);
-        const { references, loaded } = await this.loadInput(input);
         const selection = this.getControls(input.sessionId).selection;
+        const { references, loaded, inputReferences } = await this.loadInput(input);
         if (!selection || !this.settings.isSelectionValid(selection))
           throw new Error("configuration: 请重新选择模型");
         const model = this.settings.getModel(selection);
@@ -281,6 +286,10 @@ export class SessionHost {
           throw new Error("configuration: 当前模型不支持图片");
         if (!(await stat(this.cwd(record))).isDirectory()) throw new Error("configuration: 工作目录不可用");
         return {
+          steer:
+            run?.session && model && !input.subagentNotification && !loaded.metadata.length
+              ? await this.prepareUserGuide(input, inputReferences, run, run.session, selection, model)
+              : undefined,
           text: input.text,
           fileReferences: references,
           attachments: loaded.metadata,
@@ -308,7 +317,7 @@ export class SessionHost {
       },
       stop: async (id) => {
         const run = this.activeRuns.get(id);
-        if (run) await this.abortRun({ sessionId: id, runId: run.runId });
+        if (run) await this.abortRun({ sessionId: id, runId: run.runId }, new InputPreemption("Send now"));
       },
       accepted: (id, inputId) => this.settings.state.acceptedInputIds(id).has(inputId),
       report: (id, error) => this.errors.write("queue.publish", error, { sessionId: id }),
@@ -411,6 +420,7 @@ export class SessionHost {
         run: async (input, internal) => {
           await this.startRun(input, undefined, internal);
         },
+        deliverAfterInput: (id, deliver) => this.inputQueue.deliverAfterInput(id, deliver),
         active: (id) => this.activeRuns.get(id),
         stop: async (id) => {
           const run = this.activeRuns.get(id);
@@ -662,6 +672,8 @@ export class SessionHost {
         }
       }
       this.inputQueue.restore(task.id, savedQueue, accepted);
+      if (savedQueue.items.some((item) => item.delivery === "guide"))
+        this.settings.state.setQueue(task.id, this.inputQueue.get(task.id));
       for (const runtime of this.settings.state.getRuntime(task.id)) {
         this.plugins.restore(task.id, runtime);
       }
@@ -1897,6 +1909,16 @@ export class SessionHost {
   private commandSubagents(id: string) {
     return this.plugins.commandSubagents(id, () => this.localPlugins.agents(this.configuration(id).plugins));
   }
+  private async promptCommand(id: string, text: string, userInput = true) {
+    const name = userInput ? /^\s*\/(\S+)/.exec(text)?.[1] : undefined;
+    const pluginCommand =
+      name !== undefined && this.listCommands(id).some((command) => command.name === name);
+    const customInvocation = name && !pluginCommand ? parseCustomCommandInvocation(text) : undefined;
+    const initialCustom = customInvocation
+      ? await this.readSessionCustomCommand(id, customInvocation.name)
+      : undefined;
+    return { pluginCommand, customInvocation, initialCustom };
+  }
   private async readSessionCustomCommand(id: string, name: string) {
     const catalog = await this.currentCustomCommands(id);
     const command = catalog.commands.find((item) => item.name.slice(1).toLowerCase() === name);
@@ -2301,7 +2323,7 @@ export class SessionHost {
     const model = provider?.models.find((entry) => entry.id === selection.modelId);
     if (selection.fastMode && (!provider || !model || !supportsFastMode(provider, model)))
       throw new Error("configuration: 当前模型不支持加速模式");
-    // Composer selection is independent of the current SDK run's immutable configuration.
+    // Changing the dropdown only updates the composer. A submitted guide applies its selection at the next boundary.
     const level = toThinking(selection.reasoning, this.settings.getModel(selection));
     this.saveTask(id, {
       currentSelection: selection,
@@ -2493,12 +2515,77 @@ export class SessionHost {
       throw new Error("invalid_input: 此控制命令不接收图片或文件引用");
     return { references, inputReferences, loaded, parsed };
   }
-  submitInput(input: RunInput, disposition?: "keep" | "clear", immediate = false) {
+  private async prepareUserGuide(
+    input: RunInput,
+    inputReferences: string[],
+    run: ActiveRun,
+    session: AgentSession,
+    selection: CombinedSelection,
+    model: Model,
+  ): Promise<((item: QueuedInput) => boolean) | undefined> {
+    const id = input.sessionId;
+    if (
+      !model.input.includes("image") &&
+      (selection.provider !== run.selection.provider || selection.modelId !== run.selection.modelId) &&
+      session.messages.some(
+        (message) =>
+          message.role === "user" &&
+          Array.isArray(message.content) &&
+          message.content.some((part) => part.type === "image"),
+      )
+    )
+      return;
+    const { pluginCommand, initialCustom } = await this.promptCommand(id, input.text);
+    if (
+      pluginCommand ||
+      initialCustom ||
+      (await this.plugins.agentRequest(id, input.text, () =>
+        this.localPlugins.agents(this.configuration(id).plugins),
+      ))
+    )
+      return;
+    const reminder = await this.referencedSessionContext(id, input.text);
+    const text = reminder ? `${input.text}\n\nReferenced session context:\n${reminder}` : input.text;
+    const providerConfig = this.settings.snapshot(selection.provider);
+    return (item) =>
+      this.activeRuns.get(id) === run &&
+      !run.aborted &&
+      !this.closing &&
+      session.steer(text, {
+        inputId: item.id,
+        fromInbox: true,
+        userGuide: { text: item.text, fileReferences: item.fileReferences, attachments: [] },
+        fileReferences: inputReferences,
+        selectForNextRequest: (runtime) => {
+          const previous = run.selection;
+          if (
+            selection.provider === previous.provider &&
+            selection.modelId === previous.modelId &&
+            selection.reasoning === previous.reasoning &&
+            Boolean(selection.fastMode) === Boolean(previous.fastMode)
+          )
+            return;
+          // Change the execution configuration only after this guide has reached the transcript.
+          this.configure(runtime, selection.provider, providerConfig);
+          run.selection = selection;
+          return {
+            model: withFastMode(model, selection.fastMode),
+            thinkingLevel: toThinking(selection.reasoning, model),
+          };
+        },
+      });
+  }
+  submitInput(
+    input: RunInput,
+    disposition?: "keep" | "clear",
+    immediate = false,
+    delivery: InteractionBehavior = this.settings.getInteractionBehavior(),
+  ) {
     this.record(input.sessionId);
     this.checkAncestors(input.sessionId);
     if (this.configuration(input.sessionId).subagentProfile)
       throw new Error("invalid_input: 子智能体会话只读");
-    return this.inputQueue.submit(input, disposition, immediate);
+    return this.inputQueue.submit(input, disposition, immediate, delivery);
   }
   private runBoundary(id: string, runId: string) {
     const index = this.indexes.get(id);
@@ -2754,7 +2841,7 @@ export class SessionHost {
     return { item, draft: this.drafts.get(id) };
   }
   async startRun(
-    input: RunInput,
+    input: RunInput & { deliveryId?: string },
     queueItemId?: string,
     internalSubagent = false,
   ): Promise<{ runId: string }> {
@@ -2787,6 +2874,7 @@ export class SessionHost {
       ordinal: 0,
       preparationAbort: new AbortController(),
       sideChat: Boolean(record.parentSessionId && !subagent),
+      selection,
     };
     this.activeRuns.set(id, run);
     if (run.sideChat) this.updateSideChatActivity(record);
@@ -2813,14 +2901,7 @@ export class SessionHost {
       // 工作树必须先确定实际目录，再捕获会话上下文资源。
       if (!needsWorktree) await this.ensureSessionResources(id, configuration, firstInput);
       const explicitUserInput = !internalSubagent && !input.subagentNotification;
-      const pluginInvocation = /^\s*\/(\S+)/.exec(text)?.[1];
-      const pluginCommand =
-        pluginInvocation && this.listCommands(id).some((command) => command.name === pluginInvocation);
-      const customInvocation =
-        explicitUserInput && !pluginCommand ? parseCustomCommandInvocation(text) : undefined;
-      const initialCustom = customInvocation
-        ? await this.readSessionCustomCommand(id, customInvocation.name)
-        : undefined;
+      const { customInvocation, initialCustom } = await this.promptCommand(id, text, explicitUserInput);
       const agentRequest = explicitUserInput
         ? await this.plugins.agentRequest(id, text, () =>
             this.localPlugins.agents(this.configuration(id).plugins),
@@ -3003,7 +3084,7 @@ export class SessionHost {
           session.setThinkingLevel(toThinking(selection.reasoning, model));
         run.session = session;
         const inputContext = {
-          inputId: queueItemId ?? run.runId,
+          inputId: queueItemId ?? input.deliveryId ?? run.runId,
           images: loaded.images,
           fileReferences: inputReferences,
         };
@@ -3081,9 +3162,10 @@ export class SessionHost {
         );
         const unsubscribe = session.subscribe((e) => {
           this.plugins.observe(id, run, e);
-          if (e.type === "message_end" && e.message.role === "user") {
-            if (e.message.inputId && e.message.userGuide) {
-              const attachmentIds = e.message.userGuide.attachments.map((image) => image.id);
+          if (e.type === "entry_appended" && e.entry.type === "message" && e.entry.message.role === "user") {
+            if (e.entry.message.inputId && e.entry.message.userGuide) {
+              this.inputQueue.acknowledgeGuide(id, e.entry.message.inputId);
+              const attachmentIds = e.entry.message.userGuide.attachments.map((image) => image.id);
               // Clear queue retention only when durable consumption is marked used.
               void this.attachments
                 .markConsumed(id, attachmentIds)
@@ -3304,6 +3386,8 @@ export class SessionHost {
       storageFailure,
     );
     if (message?.includes("storage:")) this.blocked.set(id, message);
+    // Release only this run's guides before another turn can acquire the session during notification hooks.
+    this.inputQueue.releaseGuides(id);
     this.activeRuns.delete(id);
     if (run.sideChat) this.updateSideChatActivity(record);
     record.status = status;
@@ -3343,12 +3427,14 @@ export class SessionHost {
     if (!run || run.runId !== input.runId || run.aborted) return false;
     return run.session?.retryModelRequest() ?? false;
   }
-  async abortRun(input: { sessionId: string; runId: string }): Promise<void> {
+  async abortRun(input: { sessionId: string; runId: string }, preemption?: InputPreemption): Promise<void> {
     const run = this.activeRuns.get(input.sessionId);
     if (!run || run.runId !== input.runId) throw new Error("not_found: 当前运行不存在");
     run.aborted = true;
-    run.preparationAbort.abort();
-    await this.plugins.stopSession(input.sessionId);
+    run.preparationAbort.abort(preemption);
+    // An explicit Stop cancels every child. On send-now, foreground tool calls decide
+    // whether they can detach, and agents that already run in the background keep working.
+    if (!preemption) await this.plugins.stopSession(input.sessionId);
     await run.done;
   }
   private closePromise?: Promise<void>;

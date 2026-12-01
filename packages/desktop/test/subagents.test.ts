@@ -284,6 +284,108 @@ test("runs independent children concurrently and cancels them when the parent st
   expect(f.host.activeRuns.size).toBe(0);
 });
 
+test.each(["composer", "queued"])(
+  "%s send-now keeps both children running and delivers the promoted agent's result after the new input",
+  async (source) => {
+    const children = new Map<string, ServerResponse>();
+    const bothStarted = deferred();
+    const parentReceivedReport = deferred();
+    const f = await fixture((body, response) => {
+      const lastUser = messages(body).findLast((message) => message.role === "user")?.content ?? "";
+      if (!tools(body).includes("Agent")) {
+        children.set(lastUser, response);
+        if (children.size === 2) bothStarted.resolve();
+      } else if (lastUser === "Start both") {
+        send(
+          response,
+          chunk({
+            tool_calls: ["foreground", "background"].map((name, index) => ({
+              index,
+              id: name,
+              type: "function",
+              function: {
+                name: "Agent",
+                arguments: JSON.stringify({
+                  description: name,
+                  prompt: name,
+                  run_in_background: index === 1,
+                }),
+              },
+            })),
+          }),
+        );
+        done(response, "tool_calls");
+      } else {
+        if (lastUser.includes("<task-notification>") && lastUser.includes("Recovered findings"))
+          parentReceivedReport.resolve();
+        send(response, chunk({ content: "Parent finished" }));
+        done(response);
+      }
+    });
+    f.settings.setPluginEnabled("zpi.collaboration", true);
+    const parent = f.session.id;
+    await f.host.startRun({ sessionId: parent, text: "Start both" });
+    await bothStarted.promise;
+
+    const completeForeground = () => {
+      const result = children.get("foreground");
+      assert(result);
+      send(result, chunk({ content: "Recovered findings" }));
+      done(result);
+    };
+    const replacement = { sessionId: parent, text: "Change direction" };
+    if (source === "composer") await f.host.submitInput(replacement, undefined, true);
+    else {
+      await f.host.submitInput(replacement);
+      const start = f.host.startRun.bind(f.host);
+      vi.spyOn(f.host, "startRun").mockImplementation(async (...args) => {
+        if (args[0].text === replacement.text) {
+          // Child completion in the gap between the old parent turn and its replacement.
+          const reported = deferred();
+          const unsubscribe = f.host.subscribe(({ event }) => {
+            if (event.type === "subagent_changed" && event.task.status === "completed") reported.resolve();
+          });
+          try {
+            completeForeground();
+            await reported.promise;
+          } finally {
+            unsubscribe();
+          }
+          expect(f.settings.state.getRuntime(parent, "subagent_inbox")[0]?.data).toHaveLength(1);
+          expect(f.host.activeRuns.has(parent)).toBe(false);
+        }
+        return start(...args);
+      });
+      await f.host.inputQueue.sendNow(parent, f.host.inputQueue.get(parent).items[0].id);
+    }
+    await f.host.activeRuns.get(parent)?.done;
+    const tasks = f.host.plugins.collaboration.list(parent);
+    expect(tasks).toHaveLength(2);
+    expect(tasks.every((task) => task.background)).toBe(true);
+    const request = f.server.requests.find((body) => messages(body).at(-1)?.content === replacement.text);
+    assert(request);
+    const launchResults = messages(request).filter((row) => row.role === "tool");
+    expect(launchResults).toHaveLength(2);
+    expect(launchResults.every((row) => row.content.includes("Async agent launched successfully."))).toBe(
+      true,
+    );
+    for (const task of tasks)
+      expect(launchResults.some((row) => row.content.includes(task.agentId))).toBe(true);
+    if (source === "composer") {
+      expect(tasks.every((task) => task.status === "running")).toBe(true);
+      completeForeground();
+    }
+    await parentReceivedReport.promise;
+    await f.host.activeRuns.get(parent)?.done;
+    expect(f.settings.state.getRuntime(parent, "subagent_inbox")[0]?.data).toEqual([]);
+    const runs = f.host.getSessionSnapshot(parent).view.runs;
+    expect(runs.map((run) => run.status)).toEqual(["aborted", "completed", "completed"]);
+    expect(
+      f.host.plugins.collaboration.list(parent).find((task) => task.description === "background")?.status,
+    ).toBe("running");
+  },
+);
+
 test("late background findings stay queued without waking the parent and survive restart until user input", async () => {
   const childStarted = deferred();
   let childResponse: ServerResponse | undefined;
@@ -542,49 +644,66 @@ test("built-in manual model overrides apply to child execution and leave the par
   expect(f.host.plugins.collaboration.list(f.session.id)[0].modelLabel).toBe("Provider / plain");
 });
 
-test("child questions route to the parent interaction while the child reports its waiting state", async () => {
-  const params = {
-    questions: [
-      {
-        header: "方向",
-        question: "选择检查范围？",
-        multiSelect: false,
-        options: [
-          { label: "A", description: "核心" },
-          { label: "B", description: "界面" },
-        ],
-      },
-    ],
-  };
-  const f = await fixture((body, response) => {
-    if (tools(body).includes("Agent")) {
-      if (!messages(body).some((message) => message.role === "tool"))
-        call(response, { description: "Clarify scope", prompt: "Ask then inspect" });
+test.each([false, true])(
+  "child questions route to the parent and survive foreground handoff (preempt: %s)",
+  async (preempt) => {
+    const params = {
+      questions: [
+        {
+          header: "方向",
+          question: "选择检查范围？",
+          multiSelect: false,
+          options: [
+            { label: "A", description: "核心" },
+            { label: "B", description: "界面" },
+          ],
+        },
+      ],
+    };
+    const f = await fixture((body, response) => {
+      if (tools(body).includes("Agent")) {
+        if (!messages(body).some((message) => message.role === "tool"))
+          call(response, { description: "Clarify scope", prompt: "Ask then inspect" });
+        else {
+          send(response, chunk({ content: "Parent result" }));
+          done(response);
+        }
+      } else if (!messages(body).some((message) => message.role === "tool"))
+        call(response, params, "AskUserQuestion", "child-question");
       else {
-        send(response, chunk({ content: "Parent result" }));
+        send(response, chunk({ content: "Child used answer" }));
         done(response);
       }
-    } else if (!messages(body).some((message) => message.role === "tool"))
-      call(response, params, "AskUserQuestion", "child-question");
-    else {
-      send(response, chunk({ content: "Child used answer" }));
-      done(response);
+    });
+    f.settings.setPluginEnabled("zpi.collaboration", true);
+    f.settings.setPluginEnabled("zpi.questions", true);
+    await f.host.startRun({ sessionId: f.session.id, text: "Delegate and ask" });
+    await expect.poll(() => f.host.plugins.questions.get(f.session.id)?.id).toBe("child-question");
+    expect(f.host.plugins.collaboration.list(f.session.id)[0].waitingForInput).toBe(true);
+    if (preempt) {
+      await f.host.submitInput(
+        { sessionId: f.session.id, text: "Work on the other request" },
+        undefined,
+        true,
+      );
+      await f.host.activeRuns.get(f.session.id)?.done;
+      expect(f.host.plugins.collaboration.list(f.session.id)[0]).toMatchObject({
+        background: true,
+        status: "running",
+        waitingForInput: true,
+      });
     }
-  });
-  f.settings.setPluginEnabled("zpi.collaboration", true);
-  f.settings.setPluginEnabled("zpi.questions", true);
-  await f.host.startRun({ sessionId: f.session.id, text: "Delegate and ask" });
-  await expect.poll(() => f.host.plugins.questions.get(f.session.id)?.id).toBe("child-question");
-  expect(f.host.plugins.collaboration.list(f.session.id)[0].waitingForInput).toBe(true);
-  expect(f.host.getSessionSnapshot(f.session.id).view.question?.id).toBe("child-question");
-  f.host.plugins.questions.respond(f.session.id, "child-question", { answers: { "选择检查范围？": "A" } });
-  await f.host.activeRuns.get(f.session.id)?.done;
-  expect(f.host.plugins.collaboration.list(f.session.id)[0]).toMatchObject({
-    status: "completed",
-    waitingForInput: false,
-    result: "Child used answer",
-  });
-});
+    expect(f.host.getSessionSnapshot(f.session.id).view.question?.id).toBe("child-question");
+    f.host.plugins.questions.respond(f.session.id, "child-question", { answers: { "选择检查范围？": "A" } });
+    await f.host.activeRuns.get(f.host.plugins.collaboration.list(f.session.id)[0].childSessionId)?.done;
+    await f.host.activeRuns.get(f.session.id)?.done;
+    expect(f.host.plugins.collaboration.list(f.session.id)[0]).toMatchObject({
+      status: "completed",
+      waitingForInput: false,
+      result: "Child used answer",
+    });
+  },
+);
 
 test.each(["unknown-agent", "code-reviewer"])(
   "rejects unavailable profile %s without creating an orphan child",

@@ -1220,6 +1220,8 @@ export function App() {
                     context={inputContext}
                     busy={Boolean(activeRun)}
                     queue={view.queue}
+                    interactionBehavior={prefs?.interactionBehavior}
+                    primaryModifier={window.zpi.platform === "darwin" ? "Meta" : "Control"}
                     queueActions={queueActions(view.sessionId)}
                     shortcutCommand={(event) =>
                       composerShortcutCommand(event, window.zpi.platform, shortcuts)

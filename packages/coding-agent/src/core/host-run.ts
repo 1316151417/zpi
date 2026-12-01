@@ -36,7 +36,7 @@ export interface SessionInputRun {
 export async function runSessionInput(run: SessionInputRun): Promise<void> {
   const { session, sessionManager, input, signal } = run;
   signal?.throwIfAborted();
-  const abort = () => void session.abort();
+  const abort = () => void session.abort(signal?.reason);
   signal?.addEventListener("abort", abort, { once: true });
   let failure: unknown;
   const prior = session.messages.findLast((message) => message.role === "assistant");

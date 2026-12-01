@@ -64,6 +64,8 @@ export function SideChatPane({
             suggestions={suggestions ?? []}
             sentMessages={view.runs.map((run) => run.userMessage)}
             queue={view.queue}
+            interactionBehavior={settings?.interface.interactionBehavior}
+            primaryModifier={window.zpi.platform === "darwin" ? "Meta" : "Control"}
             queueActions={queueActions(sessionId)}
             shortcutCommand={(event) =>
               composerShortcutCommand(event, window.zpi.platform, settings?.shortcuts)

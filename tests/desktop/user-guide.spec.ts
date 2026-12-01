@@ -1,0 +1,102 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ElectronApplication } from "@playwright/test";
+import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
+import { runCleanup } from "../helpers/cleanup.ts";
+import { select } from "../helpers/composer.ts";
+import { launchDesktop } from "../helpers/desktop.ts";
+import { expect, test } from "../helpers/test.ts";
+import { seedHistory } from "../history-fixture.ts";
+
+test("guide preference delivers into the active turn after tools and modified Enter queues a separate turn", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-guide-"));
+  const release = deferred();
+  const server = await fakeServer(async (_body, response, index) => {
+    if (index === 0) {
+      send(response, chunk({ content: "Reading the file." }));
+      await release.promise;
+      send(
+        response,
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "read-guide",
+              type: "function",
+              function: {
+                name: "read",
+                arguments: JSON.stringify({ path: "guide.txt" }),
+              },
+            },
+          ],
+        }),
+      );
+      done(response, "tool_calls");
+    } else {
+      send(response, chunk({ content: index === 1 ? "Applied the guide." : "Finished the queued task." }));
+      done(response);
+    }
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    const cwd = join(dir, "workspace");
+    await mkdir(cwd);
+    await writeFile(join(cwd, "guide.txt"), "tool result before guide");
+    const id = seedHistory(dir, cwd, 1).id;
+    app = await launchDesktop({ dir, url: server.url });
+    const page = await app.firstWindow();
+    await select(page, id);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const settings = page.getByRole("region", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: "界面设置", exact: true }).click();
+    await expect(settings.getByRole("combobox", { name: "交互行为", exact: true })).toHaveCount(0);
+    await settings.getByRole("button", { name: "行为", exact: true }).click();
+    const behavior = settings.getByRole("combobox", { name: "交互行为", exact: true });
+    await expect(behavior).toHaveText("队列");
+    await behavior.click();
+    await page.getByRole("option", { name: "引导", exact: true }).click();
+    await expect(behavior).toHaveText("引导");
+    await settings.getByLabel("关闭设置").click();
+
+    const editor = page.getByLabel("消息", { exact: true });
+    await editor.fill("Read guide.txt");
+    await editor.press("Enter");
+    await expect.poll(() => server.requests.length).toBe(1);
+    const runId = await page.getByTestId("run").last().getAttribute("data-run-id");
+    const run = page.locator(`[data-run-id="${runId}"]`);
+    const primary = process.platform === "darwin" ? "Meta" : "Control";
+    await editor.fill("work for next turn");
+    await editor.press(`${primary}+Enter`);
+    await expect(page.getByTestId("queue-item")).toHaveText(/work for next turn/);
+    await editor.fill("explain the file");
+    await page.getByRole("button", { name: "引导当前任务", exact: true }).click();
+    await editor.fill("use Chinese");
+    await editor.press("Enter");
+    await expect(page.getByText("等待引导当前任务…", { exact: true })).toHaveCount(2);
+    await expect(page.getByTestId("queue-item")).toHaveCount(1);
+    await expect(run).toHaveAttribute("data-status", "running");
+    expect(server.requests).toHaveLength(1);
+
+    release.resolve();
+    await expect(run).toHaveAttribute("data-status", "completed");
+    await expect(run.locator(".guide-message")).toHaveCount(2);
+    await expect(page.getByTestId("run").last()).toContainText("Finished the queued task.");
+    expect(server.requests).toHaveLength(3);
+    const continuation = server.requests[1].messages as unknown as { role: string; content: string }[];
+    const resultIndex = continuation.findIndex(
+      (message) =>
+        message.role === "tool" && JSON.stringify(message.content).includes("tool result before guide"),
+    );
+    expect(resultIndex).toBeGreaterThan(-1);
+    const afterTool = JSON.stringify(continuation.slice(resultIndex + 1));
+    expect(afterTool).toMatch(/explain the file.*use Chinese/s);
+    expect(afterTool).not.toContain("work for next turn");
+    await page.reload();
+    await expect(run.locator(".guide-message")).toHaveCount(2);
+    await expect(page.getByText("等待引导当前任务…", { exact: true })).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), server.close, () => app?.close()]);
+  }
+});
