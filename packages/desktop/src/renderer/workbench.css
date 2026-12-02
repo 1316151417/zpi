@@ -3275,6 +3275,13 @@
 .archived-delete-backdrop {
   z-index: 49;
 }
+.archive-worktree-files {
+  max-height: 32vh;
+  overflow: auto;
+  padding-inline-start: 1.5em;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .archived-delete-dialog {
   z-index: 50;
 }

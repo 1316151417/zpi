@@ -22,7 +22,9 @@ export function taskRowActivity(record: SessionRecord, sideChatUnread = false) {
     waiting,
     indicator,
     sideChatHint,
-    archiveHint,
+    archiveHint:
+      archiveHint ??
+      (record.worktree && !record.parentSessionId ? "归档会清理工作树，包括 Git 忽略的文件" : undefined),
     archiveDisabled: Boolean(archiveHint || record.diagnostic),
   };
 }

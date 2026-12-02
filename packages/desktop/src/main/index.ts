@@ -78,6 +78,7 @@ import {
   WorkspaceDirectoryWatchers,
   workspaceGitStatus,
 } from "./workspace-directory.ts";
+import { WorktreeChangesError } from "./worktrees.ts";
 
 const webSourceIcons = new WebSourceIcons();
 const dir = fileURLToPath(new URL(".", import.meta.url));
@@ -549,7 +550,7 @@ async function launch(): Promise<void> {
         activateSession: 1,
         setVisibleSideChat: 1,
         setOpenSideChats: 1,
-        archiveSession: 1,
+        archiveSession: 2,
         updateAutoArchive: 1,
         runAutoArchive: 0,
         startAutoArchive: 0,
@@ -789,7 +790,15 @@ async function launch(): Promise<void> {
           value = await host.setNewWorktree(string(0), args[1] as boolean, args[2] as string | undefined);
           break;
         case "archiveSession":
-          await host.archiveSession(string(0));
+          try {
+            await host.archiveSession(
+              string(0),
+              args[1] === undefined ? undefined : { confirmation: string(1) },
+            );
+          } catch (error) {
+            if (!(error instanceof WorktreeChangesError)) throw error;
+            value = error.review;
+          }
           break;
         case "updateAutoArchive":
           value = settings.updateAutoArchive(

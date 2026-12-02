@@ -1,14 +1,17 @@
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, realpath, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { GitEnvironment } from "../shared/bridge.ts";
+import type { ArchiveWorktreeChanges, GitEnvironment } from "../shared/bridge.ts";
 
 const exec = promisify(execFile);
+async function gitOutput(cwd: string, args: string[]) {
+  return (await exec("git", ["-C", cwd, ...args], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })).stdout;
+}
 async function git(cwd: string, args: string[]) {
-  return (await exec("git", ["-C", cwd, ...args], { timeout: 30_000, maxBuffer: 1024 * 1024 })).stdout.trim();
+  return (await gitOutput(cwd, args)).trim();
 }
 export async function gitEnvironment(cwd: string): Promise<GitEnvironment | null> {
   try {
@@ -205,12 +208,15 @@ async function worktreeBranch(path: string): Promise<string | undefined> {
   }
 }
 
-/** Remove only an owned, clean checkout whose commits remain reachable through ordinary Git refs. */
-export async function removeWorktree(
-  worktree: ManagedWorktree,
-  root: string,
-  onRemove?: (head: string, branch?: string) => void,
-): Promise<void> {
+export class WorktreeChangesError extends Error {
+  readonly review: ArchiveWorktreeChanges;
+  constructor(review: ArchiveWorktreeChanges) {
+    super("busy: 工作树包含未提交改动或未跟踪文件");
+    this.review = review;
+  }
+}
+
+export async function checkWorktreeArchive(worktree: ManagedWorktree, root: string, confirmation?: string) {
   const location = await managedWorktreeLocation(worktree, root);
   const exists = await presentDirectory(location.path);
   if (!exists) {
@@ -218,35 +224,74 @@ export async function removeWorktree(
     const head = await archivedRefHead(location.repository, location.archiveRef);
     if (!head || (await git(location.repository, ["rev-parse", "--verify", `${head}^{commit}`])) !== head)
       throw new Error("storage: 工作树目录与有效恢复引用均已丢失，无法安全归档");
-    // 重试不能只报告目录已清理；调用者仍须持久化可重建的提交，避免恢复时只有归档标志。
-    onRemove?.(head);
-    await mkdir(location.directory, { recursive: true });
-    return;
+    return { location, head, exists, branch: undefined, discard: false };
   }
   if (!location.registered) throw new Error("storage: 工作树未在原项目中注册，无法安全清理");
   const head = await verifyWorktree(location.repository, location.path, location.expected);
-  // Git 默认允许删除 ignored 文件，且干净的 detached HEAD 也可能包含尚未挂分支的提交。
   const [changes, exclusiveCommits, branch] = await Promise.all([
-    git(location.path, [
+    gitOutput(location.path, [
       "status",
       "--porcelain=v1",
       "-z",
       "--untracked-files=all",
-      "--ignored=matching",
+      "--no-renames",
+      "--ignored=no",
       "--ignore-submodules=none",
     ]),
     git(location.path, ["rev-list", "HEAD", "--not", "--branches", "--tags", "--remotes"]),
     worktreeBranch(location.path),
   ]);
-  if (changes) throw new Error("busy: 工作树包含未提交、未跟踪或忽略的文件，请先处理后再归档");
   if (exclusiveCommits) throw new Error("busy: 工作树包含尚未保存在分支或标签中的提交，请先保留提交后再归档");
+  if (changes) {
+    // 只授权本次展示的路径和 Git 状态。确认期间新增的文件必须重新展示。
+    const key = createHash("sha256")
+      .update(JSON.stringify([location.expected, head, branch, changes]))
+      .digest("hex");
+    const files = changes
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => entry.slice(3));
+    // --untracked-files=all 仍将嵌套仓库当成单个目录，其提交未在外层仓库中检查。
+    if (
+      files.some((file) => file.endsWith("/")) ||
+      (await git(location.path, ["submodule", "foreach", "--quiet", "echo populated"]))
+    )
+      throw new Error("busy: 工作树包含嵌套仓库或已检出的子模块，请先保留其内容后再归档");
+    if (confirmation !== key) throw new WorktreeChangesError({ files, confirmation: key });
+  }
+  return { location, head, exists, branch, discard: Boolean(changes) };
+}
+
+export async function removeWorktree(
+  worktree: ManagedWorktree,
+  root: string,
+  onRemove?: (head: string, branch?: string) => void,
+  confirmation?: string,
+): Promise<void> {
+  const { location, exists, head, branch, discard } = await checkWorktreeArchive(
+    worktree,
+    root,
+    confirmation,
+  );
+  if (!exists) {
+    // 重试不能只报告目录已清理；调用者仍须持久化可重建的提交，避免恢复时只有归档标志。
+    onRemove?.(head);
+    await mkdir(location.directory, { recursive: true });
+    return;
+  }
   onRemove?.(head, branch);
   const previous = await archivedRefHead(location.repository, location.archiveRef);
   if (previous && previous !== head) throw new Error("storage: 工作树已有不同的归档恢复引用");
   if (!previous)
     await git(location.repository, ["update-ref", location.archiveRef, head, "0".repeat(head.length)]);
   try {
-    await git(location.repository, ["worktree", "remove", "--", location.path]);
+    await git(location.repository, [
+      "worktree",
+      "remove",
+      ...(discard ? ["--force"] : []),
+      "--",
+      location.path,
+    ]);
   } catch (error) {
     // 删除被锁定等情况仍保留原 checkout，撤回本次新建引用，允许用户处理后切换分支再重试。
     if (!previous && (await presentDirectory(location.path))) {

@@ -122,6 +122,7 @@ import { loadTaskHistories } from "./task-state.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
 import {
+  checkWorktreeArchive,
   createWorktree,
   gitEnvironment,
   releaseArchivedWorktree,
@@ -1617,7 +1618,10 @@ export class SessionHost {
         throw new Error("busy: 工作树仍被其他任务引用");
     }
   }
-  async archiveSession(id: string, mode?: "automatic" | "manual-scan"): Promise<void> {
+  async archiveSession(
+    id: string,
+    mode?: "automatic" | "manual-scan" | { confirmation: string },
+  ): Promise<void> {
     const record = this.record(id);
     if (record.archivedAt != null) return;
     if (this.activeRuns.has(id) || this.updating.has(id) || this.workspaceReaders.has(id))
@@ -1627,7 +1631,7 @@ export class SessionHost {
         if (this.closing || this.deleting.has(id)) throw new Error("busy: 任务正在关闭或删除");
         if (record.sideChatActivity) throw new Error("busy: 请先等待辅助对话结束或停止运行");
         if (this.workspaceReaders.has(id)) throw new Error("busy: 工作目录仍在使用中");
-        if (mode) {
+        if (typeof mode === "string") {
           const protection = this.autoArchiveProtection(record, mode === "manual-scan");
           if (protection) throw new Error(`busy: ${protection}`);
         }
@@ -1636,19 +1640,28 @@ export class SessionHost {
       recheck();
       this.updating.add(id);
       try {
+        const confirmation = typeof mode === "object" ? mode.confirmation : undefined;
+        // 在关闭子会话或停止后台活动前取得确认，实际移除前再复核工作树。
+        if (record.worktree && !record.parentSessionId)
+          await checkWorktreeArchive(record.worktree, this.worktreeRoot, confirmation);
         await this.plugins.archive(id);
         for (const child of this.records.values())
           if (child.parentSessionId === id) await this.closeChildSession(child.id);
         if (record.worktree && !record.parentSessionId) {
           try {
-            await removeWorktree(record.worktree, this.worktreeRoot, (head, branch) => {
-              recheck();
-              // 先保存重建位置再释放目录；崩溃后仍可按原 cwd 恢复，不能迁移会话所有权。
-              this.saveTask(id, {
-                archivedWorktreeHead: head,
-                archivedWorktreeBranch: branch ?? record.archivedWorktreeBranch,
-              });
-            });
+            await removeWorktree(
+              record.worktree,
+              this.worktreeRoot,
+              (head, branch) => {
+                recheck();
+                // 先保存重建位置再释放目录；崩溃后仍可按原 cwd 恢复，不能迁移会话所有权。
+                this.saveTask(id, {
+                  archivedWorktreeHead: head,
+                  archivedWorktreeBranch: branch ?? record.archivedWorktreeBranch,
+                });
+              },
+              confirmation,
+            );
           } catch (error) {
             // Git 拒绝清理时，原目录仍完整存在，不应把下一次正常 checkout 误判成恢复冲突。
             if (existsSync(record.worktree.path))

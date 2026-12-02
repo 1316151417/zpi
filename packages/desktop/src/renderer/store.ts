@@ -19,7 +19,13 @@ import {
 } from "@zpi-dev/ui";
 import { readReadingBookmark } from "@zpi-dev/ui/reading-position";
 import { create } from "zustand";
-import type { DesktopBridge, ProjectRecord, PublicSettings, SessionRecord } from "../shared/bridge.ts";
+import type {
+  ArchiveWorktreeChanges,
+  DesktopBridge,
+  ProjectRecord,
+  PublicSettings,
+  SessionRecord,
+} from "../shared/bridge.ts";
 import {
   coalesceSessionEvents,
   eventBatchMaxChars,
@@ -50,6 +56,7 @@ interface Store {
   sessions: Map<string, SessionRecord>;
   views: Map<string, SessionView>;
   selected?: string;
+  archiveReview?: ArchiveWorktreeChanges & { id: string };
   settings?: PublicSettings;
   error?: string;
   errorVersion: number;
@@ -762,8 +769,13 @@ export async function newSession(
   focusComposer(record.id);
   return record.id;
 }
-export async function archiveSession(id: string): Promise<void> {
-  unwrap(await window.zpi.archiveSession(id));
+export async function archiveSession(id: string, confirmation?: string): Promise<void> {
+  const review = unwrap(await window.zpi.archiveSession(id, confirmation));
+  if (review) {
+    useStore.setState({ archiveReview: { id, ...review } });
+    return;
+  }
+  if (useStore.getState().archiveReview?.id === id) useStore.setState({ archiveReview: undefined });
   await refresh();
   if (useStore.getState().selected === id) {
     localStorage.removeItem("zpi.selectedSession");

@@ -1,9 +1,12 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { ElectronApplication } from "@playwright/test";
 import { StateStore } from "../../packages/desktop/src/main/state-store.ts";
 import { SettingsStore } from "../../packages/desktop/src/main/storage.ts";
+import { createWorktree } from "../../packages/desktop/src/main/worktrees.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { testStorageDirectory } from "../helpers/storage.ts";
@@ -82,7 +85,7 @@ test("archive settings persist and manual scan archives old tasks while automati
     const toggle = page.getByRole("switch", { name: "自动归档旧会话", exact: true });
     await expect(page.locator(".auto-archive-row p, .auto-archive-notes")).toHaveCount(0);
     for (const [label, description] of [
-      ["归档管理", "在原路径按原分支和提交重建 worktree"],
+      ["归档管理", "在原路径按原分支和提交重建工作树"],
       ["自动归档旧会话", "软件启动并恢复当前任务后"],
       ["归档保留时长", "会话最后更新时间早于该时长后"],
       ["手动归档", "无需开启自动归档"],
@@ -144,6 +147,63 @@ test("archive settings persist and manual scan archives old tasks while automati
       .locator(".auto-archive-card")
       .evaluate((card) => card.scrollWidth > card.clientWidth);
     expect(overflow).toBe(false);
+  } finally {
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
+  }
+});
+
+test("reviews changed files before discarding them and directly archives ignored build output", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "zpi-archive-review-")));
+  let app: ElectronApplication | undefined;
+  try {
+    const repo = join(dir, "project");
+    await mkdir(repo);
+    const git = (...args: string[]) => promisify(execFile)("git", ["-C", repo, ...args]);
+    await git("init", "-b", "main");
+    await writeFile(join(repo, ".gitignore"), "target/\n");
+    await git("add", ".gitignore");
+    await git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "Initial");
+    const tree = await createWorktree(repo, join(dir, "worktree"));
+    const { id } = seedHistory(dir, tree.path, 1);
+    const state = new StateStore(join(testStorageDirectory(dir), "state.sqlite"));
+    try {
+      const task = state.getTask(id);
+      if (!task) throw new Error("Missing seeded task");
+      state.upsertTask({ ...task, newWorktree: true, worktree: tree });
+    } finally {
+      state.close();
+    }
+    await writeFile(join(tree.path, "notes.txt"), "keep on cancel");
+    app = await launchDesktop({ dir, url: "" });
+    const page = await app.firstWindow();
+    const row = page.locator(`[data-testid="session-row"][data-session-id="${id}"]`);
+    const archive = async () => {
+      await row.hover();
+      await row.getByRole("button", { name: /归档任务/ }).click();
+    };
+    const dialog = page.getByRole("dialog");
+    const confirm = dialog.getByRole("button", { name: "放弃改动并归档" });
+    await archive();
+    await expect(dialog.getByRole("listitem")).toHaveText(["notes.txt"]);
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(row).toBeVisible();
+    expect(await readFile(join(tree.path, "notes.txt"), "utf8")).toBe("keep on cancel");
+    await archive();
+    await expect(confirm).toBeVisible();
+    await writeFile(join(tree.path, "later.txt"), "appeared after review");
+    await confirm.click();
+    await expect(dialog.getByRole("listitem")).toHaveText(["later.txt", "notes.txt"]);
+    await confirm.click();
+    await expect(row).toHaveCount(0);
+    const restored = await page.evaluate((id) => window.zpi.restoreSession(id), id);
+    expect(restored.ok).toBe(true);
+    await expect(readFile(join(tree.path, "notes.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    await mkdir(join(tree.path, "target"));
+    await writeFile(join(tree.path, "target", "output"), "build output");
+    await archive();
+    await expect(row).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    await expect(readFile(join(tree.path, "target", "output"))).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }

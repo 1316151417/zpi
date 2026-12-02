@@ -39,6 +39,10 @@ export type { AutoArchiveResult, AutoArchiveSettings } from "./auto-archive.ts";
 
 export type ErrorCode = "configuration" | "busy" | "not_found" | "provider" | "storage" | "invalid_input";
 export type Result<T> = { ok: true; value: T } | { ok: false; error: { code: ErrorCode; message: string } };
+export interface ArchiveWorktreeChanges {
+  files: string[];
+  confirmation: string;
+}
 export interface ProjectRecord {
   id: string;
   name: string;
@@ -318,7 +322,7 @@ export interface DesktopBridge {
   onBeforeQuit(listener: () => Promise<void>): () => void;
   onTaskNotificationClick(listener: (sessionId: string) => void): () => void;
   onTaskNotificationSound(listener: () => void): () => void;
-  archiveSession(id: string): Promise<Result<void>>;
+  archiveSession(id: string, confirmation?: string): Promise<Result<ArchiveWorktreeChanges | undefined>>;
   updateAutoArchive(input: AutoArchiveSettings): Promise<Result<PublicSettings>>;
   runAutoArchive(): Promise<Result<AutoArchiveResult>>;
   startAutoArchive(): Promise<Result<void>>;

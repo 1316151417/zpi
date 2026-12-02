@@ -34,6 +34,7 @@ import { sidebarLimits, taskPinLimit } from "../shared/config.ts";
 import { defaultShortcuts, formatShortcut, type ShortcutCommand } from "../shared/shortcuts.ts";
 import { taskGroupFor } from "../shared/task-groups.ts";
 import type { TaskSearchSnippet } from "../shared/task-search.ts";
+import { ArchiveWorktreeDialog } from "./ArchiveWorktreeDialog.tsx";
 import {
   captureWorkspaceShortcut,
   pinnedTaskShortcut,
@@ -690,6 +691,7 @@ export function App() {
         } as CSSProperties
       }
     >
+      <ArchiveWorktreeDialog />
       {searchOpen && (
         <TaskSearchDialog
           selected={selected}

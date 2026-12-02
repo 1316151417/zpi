@@ -5,10 +5,12 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  checkWorktreeArchive,
   createWorktree,
   releaseArchivedWorktree,
   removeWorktree,
   restoreWorktree,
+  WorktreeChangesError,
 } from "../src/main/worktrees.ts";
 
 const exec = promisify(execFile);
@@ -65,32 +67,56 @@ it("removes a clean owned checkout, keeps other worktrees and restores the exact
   ).rejects.toThrow();
 });
 
-it.each(["tracked", "untracked", "ignored"])(
-  "retains %s file changes and does not accept removal",
-  async (kind) => {
-    const f = await fixture();
-    const file =
-      kind === "tracked"
-        ? join(f.tree.path, "tracked.txt")
-        : kind === "untracked"
-          ? join(f.tree.path, "new.txt")
-          : join(f.tree.path, "cache", "data.txt");
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, "must survive\n");
-    const before = vi.fn();
-    await expect(removeWorktree(f.tree, f.root, before)).rejects.toThrow("未提交、未跟踪或忽略");
-    expect(before).not.toHaveBeenCalled();
-    expect(await readFile(file, "utf8")).toBe("must survive\n");
-    expect(await git(f.repository, "worktree", "list", "--porcelain")).toContain(f.tree.path);
-  },
-);
+it("archives ignored outputs without confirmation and restores only the committed checkout", async () => {
+  const f = await fixture();
+  await mkdir(join(f.tree.path, "cache"));
+  await writeFile(join(f.tree.path, "cache", "output"), "build output");
+  await removeWorktree(f.tree, f.root);
+  await restoreWorktree(f.tree, f.root, f.head);
+  await expect(lstat(join(f.tree.path, "cache"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("requires confirmation for the current list of tracked and untracked changes", async () => {
+  const f = await fixture();
+  await writeFile(join(f.tree.path, "tracked.txt"), "staged");
+  await git(f.tree.path, "add", "tracked.txt");
+  await writeFile(join(f.tree.path, " odd name .txt"), "new");
+  const before = vi.fn();
+  const review = async () => {
+    try {
+      await checkWorktreeArchive(f.tree, f.root);
+    } catch (error) {
+      if (error instanceof WorktreeChangesError) return error.review;
+      throw error;
+    }
+    throw new Error("expected a dirty worktree");
+  };
+  const first = await review();
+  expect(first.files.sort()).toEqual([" odd name .txt", "tracked.txt"]);
+  await writeFile(join(f.tree.path, "later"), "keep until reviewed");
+  await expect(removeWorktree(f.tree, f.root, before, first.confirmation)).rejects.toBeInstanceOf(
+    WorktreeChangesError,
+  );
+  expect(before).not.toHaveBeenCalled();
+  expect(await readFile(join(f.tree.path, "later"), "utf8")).toBe("keep until reviewed");
+  const second = await review();
+  expect(second.files).toContain("later");
+  await removeWorktree(f.tree, f.root, before, second.confirmation);
+  await restoreWorktree(f.tree, f.root, f.head);
+  expect(await readFile(join(f.tree.path, "tracked.txt"), "utf8")).toBe("committed\n");
+  await expect(lstat(join(f.tree.path, "later"))).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("retains detached commits until a branch or tag preserves them", async () => {
   const f = await fixture();
   await writeFile(join(f.tree.path, "tracked.txt"), "new commit\n");
   await git(f.tree.path, "commit", "-am", "Detached work");
   const head = await git(f.tree.path, "rev-parse", "HEAD");
-  await expect(removeWorktree(f.tree, f.root)).rejects.toThrow("尚未保存在分支或标签");
+  await writeFile(join(f.tree.path, "also-dirty"), "untracked");
+  await expect(removeWorktree(f.tree, f.root, undefined, "old-confirmation")).rejects.toThrow(
+    "尚未保存在分支或标签",
+  );
+  await rm(join(f.tree.path, "also-dirty"));
   await git(f.tree.path, "tag", "saved-work");
   await removeWorktree(f.tree, f.root);
   await restoreWorktree(f.tree, f.root, head);

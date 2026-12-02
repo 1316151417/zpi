@@ -107,7 +107,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.on("zpi:task-notification-sound", handler);
     return () => ipcRenderer.removeListener("zpi:task-notification-sound", handler);
   },
-  archiveSession: (id) => call("archiveSession", id),
+  archiveSession: (id, confirmation) => call("archiveSession", id, confirmation),
   updateAutoArchive: (input) => call("updateAutoArchive", input),
   runAutoArchive: () => call("runAutoArchive"),
   startAutoArchive: () => call("startAutoArchive"),
