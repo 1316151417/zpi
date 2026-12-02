@@ -504,7 +504,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                           <strong>交互行为</strong>
                           <SettingsHelp
                             label="交互行为"
-                            text={`任务运行时，Enter 将消息加入队列。发送快捷键（默认 ${window.zpi.platform === "darwin" ? "⌘ Enter" : "Ctrl + Enter"}）使用所选行为。「立即发送」会中断当前轮并开始新一轮。「引导」会在当前回复或工具执行结束后，将消息补充到同一轮。`}
+                            text={`任务运行时，Enter 将消息加入队列。默认用 ${window.zpi.platform === "darwin" ? "⌘ Enter" : "Ctrl + Enter"} 执行所选行为，加按 Shift 执行另一种行为。「立即发送」会中断当前轮并开始新一轮。「引导」会在当前回复或工具执行结束后，将消息补充到同一轮。`}
                           />
                         </span>
                         <SettingsSelect

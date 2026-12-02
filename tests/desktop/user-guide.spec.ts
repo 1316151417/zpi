@@ -47,6 +47,21 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
     await select(page, id);
+    const editor = page.getByLabel("消息", { exact: true });
+    await editor.fill("Read guide.txt");
+    await editor.press("Enter");
+    await expect.poll(() => server.requests.length).toBe(1);
+    const runId = await page.getByTestId("run").last().getAttribute("data-run-id");
+    const run = page.locator(`[data-run-id="${runId}"]`);
+    const primary = process.platform === "darwin" ? "Meta" : "Control";
+    await editor.fill("explain the file");
+    await editor.press("Enter");
+    await expect(page.getByTestId("queue-item")).toHaveText(/explain the file/);
+    await editor.press(`${primary}+Shift+Enter`);
+    await expect(page.getByTestId("queue-item")).toHaveCount(0);
+    const pending = page.getByText("等待引导当前任务…", { exact: true });
+    await expect(pending).toHaveCount(1);
+
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
     const categories = settings.getByRole("navigation", { name: "设置分类" });
@@ -60,24 +75,11 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
     await expect(behavior).toHaveText("引导");
     await settings.getByLabel("关闭设置").click();
 
-    const editor = page.getByLabel("消息", { exact: true });
-    await editor.fill("Read guide.txt");
-    await editor.press("Enter");
-    await expect.poll(() => server.requests.length).toBe(1);
-    const runId = await page.getByTestId("run").last().getAttribute("data-run-id");
-    const run = page.locator(`[data-run-id="${runId}"]`);
-    const primary = process.platform === "darwin" ? "Meta" : "Control";
-    await editor.fill("explain the file");
-    await editor.press("Enter");
-    await expect(page.getByTestId("queue-item")).toHaveText(/explain the file/);
-    await editor.press(`${primary}+Enter`);
-    await expect(page.getByTestId("queue-item")).toHaveCount(0);
     await editor.fill("work for next turn");
     await editor.press("Enter");
     await expect(page.getByTestId("queue-item")).toHaveText(/work for next turn/);
     await editor.fill("use Chinese");
     await editor.press(`${primary}+Enter`);
-    const pending = page.getByText("等待引导当前任务…", { exact: true });
     await expect(pending).toHaveCount(2);
     await expect(pending.first()).toBeVisible();
     await expect(pending.last()).toBeVisible();

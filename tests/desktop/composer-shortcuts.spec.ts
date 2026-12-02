@@ -167,6 +167,10 @@ test("side-chat shortcuts affect only the focused composer and return focus ther
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
+    await page.evaluate(async () => {
+      const result = await window.zpi.updatePreferences({ interactionBehavior: "guide" });
+      if (!result.ok) throw Error(result.error.message);
+    });
     const primary = await page.evaluate(() => (window.zpi.platform === "darwin" ? "Meta" : "Control"));
     const main = page.locator("main");
     const mainEditor = main.getByLabel("消息", { exact: true });
@@ -190,7 +194,7 @@ test("side-chat shortcuts affect only the focused composer and return focus ther
       await editor.fill(`${label} draft`);
     }
     const sideEditor = side.getByLabel("消息", { exact: true });
-    await sideEditor.press(`${primary}+Enter`);
+    await sideEditor.press(`${primary}+Shift+Enter`);
     await expect(side.getByTestId("queue-item")).toHaveCount(1);
     await expect(side.getByTestId("run").first()).toHaveAttribute("data-status", "aborted");
     await expect(main.getByTestId("queue-item")).toHaveCount(1);
@@ -214,6 +218,7 @@ test("side-chat shortcuts affect only the focused composer and return focus ther
     await page.evaluate(async () => {
       const settings = await window.zpi.getSettings();
       if (!settings.ok) throw Error(settings.error.message);
+      settings.value.shortcuts.bindings["send-alternate"] = null;
       settings.value.shortcuts.bindings["stop-run"] =
         window.zpi.platform === "darwin" ? "Shift+Command+Enter" : "Control+Shift+Enter";
       const result = await window.zpi.updateShortcuts(settings.value.shortcuts);

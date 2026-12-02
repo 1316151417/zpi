@@ -44,6 +44,21 @@ describe("composer shortcut routing", () => {
       ).toBeUndefined();
   });
 
+  it.each(["darwin", "linux"])("routes alternate send locally and consumes held keys on %s", (platform) => {
+    const settings = defaultShortcuts(platform);
+    const shifted = event({
+      ctrlKey: platform !== "darwin",
+      metaKey: platform === "darwin",
+      shiftKey: true,
+    });
+    expect(composerShortcutCommand(shifted, platform, settings)).toBe("send-alternate");
+    expect(composerShortcutCommand({ ...shifted, repeat: true }, platform, settings)).toBe("send-alternate");
+    expect(composerShortcutCommand(shifted, platform, { ...settings, enabled: false })).toBeUndefined();
+    expect(
+      composerShortcutCommand({ ...shifted, ctrlKey: false, metaKey: false }, platform, settings),
+    ).toBeUndefined();
+  });
+
   it.each(["darwin", "linux"])("keeps model selection local and repeat-safe on %s", (platform) => {
     const settings = defaultShortcuts(platform);
     const modelEvent = event({
@@ -117,6 +132,7 @@ describe("composer shortcut routing", () => {
     expect(composerShortcutCommand(event(), "linux", { ...settings, enabled: false })).toBeUndefined();
     settings.bindings["send-next"] = null;
     expect(composerShortcutCommand(event(), "linux", settings)).toBeUndefined();
+    settings.bindings["send-alternate"] = null;
     settings.bindings["send-next"] = "Control+Shift+Enter";
     expect(composerShortcutCommand(event(), "linux", settings)).toBeUndefined();
     expect(composerShortcutCommand(event({ shiftKey: true }), "linux", settings)).toBe("send-next");

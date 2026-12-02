@@ -5,7 +5,8 @@ export const shortcutCommands = [
   { id: "pane-full-view", label: "进入或退出完整视图", scope: "app" },
   { id: "toggle-pane", label: "显示或隐藏右侧面板", scope: "app" },
   { id: "focus-composer", label: "聚焦任务输入框", scope: "app" },
-  { id: "send-next", label: "立即发送或引导当前任务", scope: "composer" },
+  { id: "send-next", label: "按配置的交互行为发送", scope: "composer" },
+  { id: "send-alternate", label: "按另一种交互行为发送", scope: "composer" },
   { id: "configure-environment", label: "配置本地环境", scope: "draft-composer" },
   { id: "select-model", label: "选择模型", scope: "composer" },
   { id: "toggle-fast-mode", label: "开启或关闭加速", scope: "composer" },
@@ -22,6 +23,7 @@ export const shortcutCommands = [
 ] as const;
 export type ShortcutCommand = (typeof shortcutCommands)[number]["id"];
 export type GlobalShortcutCommand = Extract<(typeof shortcutCommands)[number], { scope: "global" }>["id"];
+const additiveShortcutCommands = ["toggle-fast-mode", "send-alternate"] as const;
 export interface ShortcutSettings {
   enabled: boolean;
   bindings: Record<ShortcutCommand, string | null>;
@@ -129,6 +131,7 @@ export function defaultShortcuts(platform: string): ShortcutSettings {
       "pane-full-view": platform === "darwin" ? "Shift+Command+F" : "Control+Shift+F",
       "focus-composer": `${primary}+I`,
       "send-next": `${primary}+Enter`,
+      "send-alternate": platform === "darwin" ? "Shift+Command+Enter" : "Control+Shift+Enter",
       "configure-environment": `${primary}+J`,
       "select-model": `${primary}+L`,
       "toggle-fast-mode": platform === "darwin" ? "Shift+Command+L" : "Control+Shift+L",
@@ -300,8 +303,8 @@ export function validateShortcuts(input: unknown, platform: string): string | un
   const seen = new Map<string, string>();
   for (const { id, label } of shortcutCommands) {
     const value = settings.bindings[id];
-    // Existing shortcut maps predate this additive action; keep all earlier actions strict.
-    if (id === "toggle-fast-mode" && !Object.hasOwn(settings.bindings, id)) continue;
+    if (!Object.hasOwn(settings.bindings, id) && additiveShortcutCommands.some((added) => added === id))
+      continue;
     if (value === null) continue;
     if (typeof value !== "string") return `${label}：快捷键无效`;
     const binding = normalizeShortcut(value, platform);
@@ -318,9 +321,10 @@ export function normalizeShortcuts(settings: ShortcutSettings, platform: string)
   const error = validateShortcuts(settings, platform);
   if (error) throw new Error(`invalid_input: ${error}`);
   const bindings = { ...settings.bindings };
-  if (!Object.hasOwn(bindings, "toggle-fast-mode")) {
-    const fallback = defaultShortcuts(platform).bindings["toggle-fast-mode"];
-    bindings["toggle-fast-mode"] = Object.values(bindings).some(
+  for (const id of additiveShortcutCommands) {
+    if (Object.hasOwn(bindings, id)) continue;
+    const fallback = defaultShortcuts(platform).bindings[id];
+    bindings[id] = Object.values(bindings).some(
       (binding) => binding !== null && normalizeShortcut(binding, platform) === fallback,
     )
       ? null

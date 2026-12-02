@@ -5,7 +5,7 @@ export function composerShortcutCommand(
   event: KeyboardEvent,
   platform: string,
   settings: ShortcutSettings | undefined,
-): "send-next" | "select-model" | "toggle-fast-mode" | "configure-environment" | undefined {
+) {
   if (!settings || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   // Repeated shortcuts must still be consumed before the editor's own handlers;
   // ChatComposer suppresses dispatch for those events.
@@ -24,6 +24,7 @@ export function composerShortcutCommand(
   );
   if (
     command !== "send-next" &&
+    command !== "send-alternate" &&
     command !== "select-model" &&
     command !== "toggle-fast-mode" &&
     command !== "configure-environment"

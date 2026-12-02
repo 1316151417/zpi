@@ -32,6 +32,18 @@ describe("shortcut contract", () => {
     settings.bindings["toggle-sidebar"] = null;
     expect(defaultShortcuts(platform).bindings["toggle-sidebar"]).not.toBeNull();
   });
+  it.each(["darwin", "linux"])("adds the alternate send binding to saved shortcuts on %s", (platform) => {
+    const settings = defaultShortcuts(platform);
+    const legacy = { ...settings, bindings: { ...settings.bindings } };
+    Reflect.deleteProperty(legacy.bindings, "send-alternate");
+    expect(normalizeShortcuts(legacy, platform)).toEqual(settings);
+    legacy.bindings["toggle-pane"] = "CmdOrCtrl+Shift+Return";
+    const migrated = normalizeShortcuts(legacy, platform);
+    expect(migrated.bindings["send-alternate"]).toBeNull();
+    expect(migrated.bindings["toggle-pane"]).toBe(settings.bindings["send-alternate"]);
+    settings.bindings["send-alternate"] = null;
+    expect(normalizeShortcuts(settings, platform)).toEqual(settings);
+  });
   it("normalizes aliases and ordering across the platform primary modifier", () => {
     expect(normalizeShortcut("cmdorctrl + shift + f", "darwin")).toBe("Shift+Command+F");
     expect(normalizeShortcut("CommandOrControl+Alt+E", "linux")).toBe("Control+Alt+E");

@@ -1827,7 +1827,13 @@ export function ChatComposer({
 }: {
   shortcutCommand?: (
     event: KeyboardEvent,
-  ) => "send-next" | "select-model" | "toggle-fast-mode" | "configure-environment" | undefined;
+  ) =>
+    | "send-next"
+    | "send-alternate"
+    | "select-model"
+    | "toggle-fast-mode"
+    | "configure-environment"
+    | undefined;
   onSelectModel?: () => void;
   onConfigureEnvironment?: () => void;
   onCancel?: () => void;
@@ -2403,13 +2409,18 @@ export function ChatComposer({
         if (command === "select-model") onSelectModel?.();
         else if (command === "configure-environment") onConfigureEnvironment?.();
         else if (command === "toggle-fast-mode") commands.current.get(command)?.();
-        else if (hasDraft) void submit(undefined, undefined, interactionBehavior);
         else {
-          const first = queue?.items[0];
-          if (first?.state === "queued")
-            void sendQueuedNow(first.id, interactionBehavior).catch((error) =>
-              updateValue(sessionId, (old) => ({ ...old, error: userErrorMessage(error) })),
-            );
+          let behavior = interactionBehavior;
+          if (command === "send-alternate")
+            behavior = interactionBehavior === "immediate" ? "guide" : "immediate";
+          if (hasDraft) void submit(undefined, undefined, behavior);
+          else {
+            const first = queue?.items[0];
+            if (first?.state === "queued")
+              void sendQueuedNow(first.id, behavior).catch((error) =>
+                updateValue(sessionId, (old) => ({ ...old, error: userErrorMessage(error) })),
+              );
+          }
         }
       }}
       onKeyDown={(event) => {
