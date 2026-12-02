@@ -1,9 +1,27 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { createMigrationBackup } from "./backup.ts";
 import { SQLITE_MIGRATIONS } from "./migrations.ts";
+
+// Prepared statements are scoped to their connection. Only static SQL belongs in this cache.
+const statements = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+export function statement(db: DatabaseSync, sql: string): StatementSync {
+  let cache = statements.get(db);
+  if (!cache) {
+    cache = new Map();
+    statements.set(db, cache);
+  }
+  let prepared = cache.get(sql);
+  if (!prepared) {
+    prepared = db.prepare(sql);
+    cache.set(sql, prepared);
+  }
+  return prepared;
+}
+
+export const entryKey = (sessionId: string, entryId: string) => JSON.stringify([sessionId, entryId]);
 
 const timeoutMs = 5_000;
 

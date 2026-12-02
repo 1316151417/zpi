@@ -1,5 +1,9 @@
 import type { AssistantMessage, ModelPerformanceSample } from "@zpi-dev/ai";
 
+export type PerformanceUsage = Pick<AssistantMessage, "usageAvailable" | "cacheUsageAvailable"> & {
+  usage: Pick<AssistantMessage["usage"], "input" | "output" | "cacheRead" | "cacheWrite">;
+};
+
 export interface ModelPerformance {
   turns?: number;
   steps?: number;
@@ -103,10 +107,7 @@ export class SessionPerformance {
       update: (next: ModelPerformanceSample) => {
         if (!finished && epoch === this.epoch) sample = next;
       },
-      finish: (
-        success: boolean,
-        message?: Pick<AssistantMessage, "usage" | "usageAvailable" | "cacheUsageAvailable">,
-      ) => {
+      finish: (success: boolean, message?: PerformanceUsage) => {
         if (finished || epoch !== this.epoch) return;
         finished = true;
         this.totals.steps++;

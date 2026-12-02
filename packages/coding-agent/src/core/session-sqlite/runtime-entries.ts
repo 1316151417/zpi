@@ -1,5 +1,26 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { PromptSystemMessage } from "../transcript-store.ts";
+import { entryKey, statement } from "./database.ts";
+
+export interface NativeModelSelection {
+  providerId: string;
+  modelId: string;
+  options?: { reasoningLevel: string };
+}
+
+export function saveModelSelection(
+  db: DatabaseSync,
+  id: string,
+  modelSelection: NativeModelSelection,
+  now: number,
+) {
+  const key = `${id}:runtime-model-selection`;
+  statement(
+    db,
+    `insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,'runtime/model_selection',?,?,?)
+      on conflict(id) do update set time_updated=excluded.time_updated,data=json_set(session_entry.data,'$.modelSelection',json_extract(excluded.data,'$.modelSelection'))`,
+  ).run(key, id, now, now, JSON.stringify({ modelSelection }));
+}
 
 export function forkSessionTitle(title: string): string {
   return title.replace(/(?:\((\d+)\))?$/, (_suffix, n: string | undefined) => `(${BigInt(n ?? 1) + 1n})`);
@@ -18,11 +39,17 @@ function save(db: DatabaseSync, sessionId: string, id: string, type: string, dat
 }
 export function initializeForkMetadata(db: DatabaseSync, id: string, parentId?: string, taskType?: string) {
   if (!parentId || (taskType !== "fork" && taskType !== "selection_side_chat")) return;
-  const prompt = db
-    .prepare("select data from session_entry where id=? and json_extract(data,'$.system') is not null")
-    .get(parentId + ":runtime-prompt-snapshot");
-  if (prompt)
-    save(db, id, id + ":runtime-prompt-snapshot", "runtime/prompt_snapshot", JSON.parse(String(prompt.data)));
+  const now = Date.now();
+  db.prepare(`insert into session_entry(id,session_id,type,time_created,time_updated,data)
+    select ?,?,type,?,?,data from session_entry
+    where id=? and session_id=? and type='runtime/prompt_snapshot' and json_type(data,'$.system')='array'`).run(
+    `${id}:runtime-prompt-snapshot`,
+    id,
+    now,
+    now,
+    `${parentId}:runtime-prompt-snapshot`,
+    parentId,
+  );
   const parent = db.prepare("select title from session where id=?").get(parentId);
   if (parent)
     db.prepare("update session set title=?,title_source='generated' where id=?").run(
@@ -58,9 +85,10 @@ export function recordForkCommand(
   const target = targetEntry
     ? db
         .prepare(
-          "select json_extract(data,'$.messageId') as id from session_entry where id=? and session_id=?",
+          `select coalesce(e.data->>'$.messageId',p.message_id) as id from session_entry e left join part p
+          on p.id=e.data->>'$.toolPartId' and p.session_id=e.session_id where e.id=? and e.session_id=?`,
         )
-        .get(JSON.stringify([parent, targetEntry]), parent)?.id
+        .get(entryKey(parent, targetEntry), parent)?.id
     : undefined;
   save(db, parent, `v4_command_fact:child:${parent}:${commandId}`, "v4/command_fact", {
     source: "child",

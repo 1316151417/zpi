@@ -75,7 +75,7 @@ test.each([
   expect(existsSync(directory)).toBe(false);
 });
 
-test("spool closes an abandoned iterator and removes staging files after transform failure", async () => {
+test("spool closes an abandoned iterator and removes staging files after source failure", async () => {
   const staged = await stageTranscript([message("one"), message("two")]);
   const directory = spoolDirectory();
   const closes = vi.mocked(closeSync).mock.calls.length;
@@ -86,37 +86,29 @@ test("spool closes an abandoned iterator and removes staging files after transfo
     await staged.close();
   }
   expect(existsSync(directory)).toBe(false);
-  await expect(
-    stageTranscript([message("one")], async () => {
-      throw new Error("transform failed");
-    }),
-  ).rejects.toThrow("transform failed");
+  function* brokenSource() {
+    yield message("one");
+    throw new Error("source failed");
+  }
+  await expect(stageTranscript(brokenSource())).rejects.toThrow("source failed");
   expect(existsSync(spoolDirectory())).toBe(false);
 });
 
-test("artifact relocation spools incrementally and permits independent bounded rereads", async () => {
-  let consumed = 0;
-  const source = function* (): Iterable<SessionEntry> {
-    for (let i = 0; i < 500; i++) {
-      consumed++;
-      yield {
-        id: String(i),
-        parentId: i ? String(i - 1) : null,
-        timestamp: "2026-10-14T00:00:00Z",
-        type: "message",
-        message: { role: "user", content: `中文${i}`, timestamp: i },
-      };
-    }
-  };
-  let transformed = 0;
-  const staged = await stageTranscript(source(), async (entry) => {
-    transformed++;
-    expect(consumed).toBe(transformed);
-    return entry;
-  });
+test("spool readers can independently iterate a single-use source", async () => {
+  function* source() {
+    yield message("first");
+    yield message("second");
+  }
+  const staged = await stageTranscript(source());
   try {
-    expect([...readTranscriptEntries(staged.path)]).toHaveLength(500);
-    expect([...readTranscriptEntries(staged.path)][499]).toMatchObject({ message: { content: "中文499" } });
+    const first = readTranscriptEntries(staged.path)[Symbol.iterator]();
+    try {
+      expect(first.next().value).toEqual(message("first"));
+      expect([...readTranscriptEntries(staged.path)]).toEqual([message("first"), message("second")]);
+      expect(first.next().value).toEqual(message("second"));
+    } finally {
+      first.return?.();
+    }
   } finally {
     await staged.close();
   }

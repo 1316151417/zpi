@@ -13,7 +13,9 @@ import type {
 } from "@zpi-dev/ai";
 import type { CompactionEntry, SessionEntry } from "../session-manager.ts";
 
-import { withTransaction } from "./database.ts";
+import { entryKey, statement, withTransaction } from "./database.ts";
+
+import type { NativeModelSelection } from "./runtime-entries.ts";
 
 type Block = TextContent | ImageContent | ToolCall | ThinkingContent;
 type StoredPart =
@@ -25,6 +27,7 @@ interface ToolPart {
   type: "tool";
   tool: string;
   callID: string;
+  zpiProviderCallId?: string;
   blockIndex?: number;
   zpi?: object;
   state: {
@@ -84,7 +87,13 @@ function nativePart(block: Block, timestamp: number, index?: number) {
 
 function decodePart(part: StoredPart): Block {
   if (part.type === "tool")
-    return { ...part.zpi, type: "toolCall", name: part.tool, id: part.callID, arguments: part.state.input };
+    return {
+      ...part.zpi,
+      type: "toolCall",
+      name: part.tool,
+      id: part.zpiProviderCallId ?? part.callID,
+      arguments: part.state.input,
+    };
   if (part.type === "file")
     return {
       ...part.zpi,
@@ -105,29 +114,27 @@ function pendingWriteId(messageId: string) {
   return `zpi:pending-write:${messageId}`;
 }
 export function removePendingWrite(db: DatabaseSync, messageId: string) {
-  db.prepare("delete from session_entry where id=?").run(pendingWriteId(messageId));
+  statement(db, "delete from session_entry where id=?").run(pendingWriteId(messageId));
 }
 function removeFinishedWrite(db: DatabaseSync, messageId: string) {
   if (
-    db
-      .prepare(
-        "select 1 from message where id=? and (json_type(data,'$.zpi.writingPid') is not null or json_type(data,'$.zpi.toolWriterPid') is not null)",
-      )
-      .get(messageId)
+    statement(
+      db,
+      "select 1 from message where id=? and (json_type(data,'$.zpi.writingPid') is not null or json_type(data,'$.zpi.toolWriterPid') is not null)",
+    ).get(messageId)
   )
     return;
   if (
-    db
-      .prepare(
-        "select 1 from part where message_id=? and json_extract(data,'$.zpiProvisionalResult')=1 limit 1",
-      )
-      .get(messageId)
+    statement(
+      db,
+      "select 1 from part where message_id=? and json_extract(data,'$.zpiProvisionalResult')=1 limit 1",
+    ).get(messageId)
   )
     return;
   removePendingWrite(db, messageId);
 }
 export function touchSession(db: DatabaseSync, sessionId: string, time: number) {
-  db.prepare("update session set time_updated=max(time_updated,?) where id=?").run(time, sessionId);
+  statement(db, "update session set time_updated=max(time_updated,?) where id=?").run(time, sessionId);
 }
 
 function insertMessage(
@@ -140,40 +147,34 @@ function insertMessage(
   if (recoverable)
     return withTransaction(db, () => {
       const id = insertMessage(db, sessionId, time, data);
-      db.prepare(
+      statement(
+        db,
         "insert into session_entry (id,session_id,type,time_created,time_updated,data) values(?,?,'zpi/pending_write',?,?,?)",
       ).run(pendingWriteId(id), sessionId, time, time, JSON.stringify(id));
       return id;
     });
   const id = sortableId("msg");
-  db.prepare(`insert into message(id,session_id,time_created,time_updated,data,sequence)
-    values(?,?,?,?,?,(select coalesce(max(sequence),-1)+1 from message where session_id=?))`).run(
-    id,
-    sessionId,
-    time,
-    time,
-    JSON.stringify(data),
-    sessionId,
-  );
+  statement(
+    db,
+    `insert into message(id,session_id,time_created,time_updated,data,sequence)
+    values(?,?,?,?,?,(select coalesce(max(sequence),-1)+1 from message where session_id=?))`,
+  ).run(id, sessionId, time, time, JSON.stringify(data), sessionId);
   touchSession(db, sessionId, time);
   return id;
 }
 
 function insertPart(db: DatabaseSync, sessionId: string, messageId: string, time: number, data: object) {
-  const id = sortableId("part");
-  const updated = Date.now();
-  db.prepare(`insert into part(id,session_id,message_id,time_created,time_updated,data,sequence)
-    values(?,?,?,?,?,?,(select coalesce(max(sequence),-1)+1 from part where message_id=?))`).run(
-    id,
-    sessionId,
-    messageId,
-    time,
-    updated,
-    JSON.stringify(data),
-    messageId,
-  );
-  touchSession(db, sessionId, updated);
-  return id;
+  return withTransaction(db, () => {
+    const id = sortableId("part");
+    const updated = Date.now();
+    statement(
+      db,
+      `insert into part(id,session_id,message_id,time_created,time_updated,data,sequence)
+    values(?,?,?,?,?,?,(select coalesce(max(sequence),-1)+1 from part where message_id=?))`,
+    ).run(id, sessionId, messageId, time, updated, JSON.stringify(data), messageId);
+    touchSession(db, sessionId, updated);
+    return id;
+  });
 }
 
 function visibility(origin: string, kind: string, visible: boolean) {
@@ -186,13 +187,11 @@ function visibility(origin: string, kind: string, visible: boolean) {
   };
 }
 
-export function currentSelection(
-  db: DatabaseSync,
-  id: string,
-): { providerId: string; modelId: string; options?: { reasoningLevel: string } } | undefined {
-  const selection = db
-    .prepare("select json_extract(data,'$.modelSelection') as model from session_entry where id=?")
-    .get(`${id}:runtime-model-selection`)?.model;
+export function currentSelection(db: DatabaseSync, id: string): NativeModelSelection | undefined {
+  const selection = statement(
+    db,
+    "select json_extract(data,'$.modelSelection') as model from session_entry where id=?",
+  ).get(`${id}:runtime-model-selection`)?.model;
   return selection ? JSON.parse(String(selection)) : undefined;
 }
 
@@ -216,11 +215,12 @@ function userInfo(db: DatabaseSync, id: string, time: number) {
 function assistantInfo(db: DatabaseSync, sessionId: string, message: AssistantMessage) {
   const { role, timestamp, provider, model, stopReason, usage, content: _content, ...fields } = message;
   const { input, output, cacheRead, cacheWrite, totalTokens, reasoning, ...usageFields } = usage;
-  const parent = db
-    .prepare(`select id from message where session_id=? and json_extract(data,'$.role')='user'
-    order by sequence desc limit 1`)
-    .get(sessionId);
-  const cwd = db.prepare("select directory from session where id=?").get(sessionId)?.directory;
+  const parent = statement(
+    db,
+    `select id from message where session_id=? and json_extract(data,'$.role')='user'
+    order by sequence desc limit 1`,
+  ).get(sessionId);
+  const cwd = statement(db, "select directory from session where id=?").get(sessionId)?.directory;
   return {
     role,
     time: { created: timestamp, completed: timestamp },
@@ -276,11 +276,10 @@ function insertAssistantStep(db: DatabaseSync, sessionId: string, info: ReturnTy
 }
 
 function findToolPart(db: DatabaseSync, sessionId: string, messageId: string, callId: string) {
-  return db
-    .prepare(
-      "select id,data,message_id,time_created from part where message_id=? and session_id=? and json_extract(data,'$.callID')=? order by sequence desc limit 1",
-    )
-    .get(messageId, sessionId, callId);
+  return statement(
+    db,
+    "select id,data,message_id,time_created from part where message_id=? and session_id=? and json_extract(data,'$.callID')=? order by sequence desc limit 1",
+  ).get(messageId, sessionId, callId);
 }
 
 export function startAssistantTool(
@@ -293,7 +292,8 @@ export function startAssistantTool(
   const existing = findToolPart(db, sessionId, messageId, call.id);
   const now = Date.now();
   if (existing) {
-    db.prepare(
+    statement(
+      db,
       "update part set data=json_set(data,'$.state.status','running','$.state.time',json_object('start',?)),time_updated=? where id=? and json_extract(data,'$.state.status')='pending'",
     ).run(now, now, existing.id);
     touchSession(db, sessionId, now);
@@ -325,12 +325,22 @@ export function stageAssistantCompletion(
   const info = assistantInfo(db, sessionId, message);
   const pending =
     activeId &&
-    db
-      .prepare(
-        "select time_created from message where id=? and session_id=? and json_extract(data,'$.zpi.writingPid') is not null",
-      )
-      .get(activeId, sessionId);
-  const messageId = pending && activeId ? activeId : insertAssistantStep(db, sessionId, info);
+    statement(
+      db,
+      "select time_created from message where id=? and session_id=? and json_extract(data,'$.zpi.writingPid') is not null",
+    ).get(activeId, sessionId);
+  // Imports and complete SDK messages are already inside the publication transaction.
+  // A provisional writer and its cleanup are only needed for live, separately committed steps.
+  const completeMessage = !activeId && db.isTransaction;
+  let messageId: string;
+  if (completeMessage) {
+    const completed = Date.now();
+    messageId = insertMessage(db, sessionId, message.timestamp, {
+      ...info,
+      time: { created: message.timestamp, completed },
+    });
+    insertPart(db, sessionId, messageId, completed, { type: "step-start" });
+  } else messageId = pending && activeId ? activeId : insertAssistantStep(db, sessionId, info);
   const created = pending ? Number(pending.time_created) : message.timestamp;
   const blocks = message.content.map((block, index) => ({ block, index }));
   // ZCode writes returned reasoning before visible text. blockIndex retains the model block order.
@@ -341,12 +351,21 @@ export function stageAssistantCompletion(
     const existing = block.type === "toolCall" ? findToolPart(db, sessionId, messageId, block.id) : undefined;
     if (existing) {
       const old = JSON.parse(String(existing.data));
-      db.prepare("update part set data=?,time_updated=? where id=?").run(
+      statement(db, "update part set data=?,time_updated=? where id=?").run(
         JSON.stringify({ ...old, ...part, state: { ...old.state, input: (block as ToolCall).arguments } }),
         Date.now(),
         existing.id,
       );
     } else insertPart(db, sessionId, messageId, message.timestamp, part);
+  }
+  if (completeMessage) {
+    insertPart(db, sessionId, messageId, Date.now(), {
+      type: "step-finish",
+      reason: info.finish,
+      cost: info.cost,
+      tokens: info.tokens,
+    });
+    return () => ({ role: "assistant", messageId, provider: message.provider, model: message.model });
   }
   const waitForTools =
     Boolean(activeId) &&
@@ -355,7 +374,7 @@ export function stageAssistantCompletion(
   if (!waitForTools) saveStepFinish(db, sessionId, messageId, info.finish, info.cost, info.tokens);
   return () => {
     const completed = Date.now();
-    db.prepare("update message set data=?,time_updated=? where id=? and session_id=?").run(
+    statement(db, "update message set data=?,time_updated=? where id=? and session_id=?").run(
       JSON.stringify({
         ...info,
         finish: waitForTools ? undefined : info.finish,
@@ -377,11 +396,10 @@ export function stageAssistantCompletion(
 }
 
 function unsettledTool(db: DatabaseSync, messageId: string) {
-  return db
-    .prepare(
-      "select 1 from part where message_id=? and json_extract(data,'$.state.status') in ('pending','running') limit 1",
-    )
-    .get(messageId);
+  return statement(
+    db,
+    "select 1 from part where message_id=? and json_extract(data,'$.state.status') in ('pending','running') limit 1",
+  ).get(messageId);
 }
 
 function saveStepFinish(
@@ -392,19 +410,19 @@ function saveStepFinish(
   cost: number,
   tokens: unknown,
 ) {
-  const finish = db
-    .prepare("select id from part where message_id=? and json_extract(data,'$.type')='step-finish' limit 1")
-    .get(messageId);
+  const finish = statement(
+    db,
+    "select id from part where message_id=? and json_extract(data,'$.type')='step-finish' limit 1",
+  ).get(messageId);
   if (!finish)
     insertPart(db, sessionId, messageId, Date.now(), { type: "step-finish", reason, cost, tokens });
 }
 
 function finishSettledStep(db: DatabaseSync, sessionId: string, messageId: string) {
-  const row = db
-    .prepare(
-      "select data from message where id=? and session_id=? and json_extract(data,'$.zpi.pendingToolFinish') is not null",
-    )
-    .get(messageId, sessionId);
+  const row = statement(
+    db,
+    "select data from message where id=? and session_id=? and json_extract(data,'$.zpi.pendingToolFinish') is not null",
+  ).get(messageId, sessionId);
   if (!row || unsettledTool(db, messageId)) return;
   const info = JSON.parse(String(row.data));
   const finish = info.zpi.pendingToolFinish;
@@ -412,7 +430,7 @@ function finishSettledStep(db: DatabaseSync, sessionId: string, messageId: strin
   delete info.zpi.toolWriterPid;
   const now = Date.now();
   saveStepFinish(db, sessionId, messageId, finish, info.cost, info.tokens);
-  db.prepare("update message set time_updated=?,data=? where id=? and session_id=?").run(
+  statement(db, "update message set time_updated=?,data=? where id=? and session_id=?").run(
     now,
     JSON.stringify({ ...info, time: { ...info.time, completed: now }, finish }),
     messageId,
@@ -458,16 +476,18 @@ export function writeToolResult(
   const { role, toolCallId, toolName, timestamp, content, isError, ...fields } = message;
   // Recovery knows the durable part ID. A newer turn may already have reused its provider call ID.
   const existing = partId
-    ? db
-        .prepare("select id,data,message_id,time_created from part where id=? and session_id=?")
-        .get(partId, sessionId)
+    ? statement(db, "select id,data,message_id,time_created from part where id=? and session_id=?").get(
+        partId,
+        sessionId,
+      )
     : streamingFor
       ? findToolPart(db, sessionId, streamingFor, toolCallId)
-      : db
-          .prepare(`select id,data,message_id,time_created from part where session_id=?
+      : statement(
+          db,
+          `select id,data,message_id,time_created from part where session_id=?
         and json_extract(data,'$.callID')=? and (json_extract(data,'$.state.status') in ('running','pending') or json_extract(data,'$.zpiProvisionalResult')=1)
-        order by rowid desc limit 1`)
-          .get(sessionId, toolCallId);
+        order by rowid desc limit 1`,
+        ).get(sessionId, toolCallId);
   let toolPartId: string;
   let part: ToolPart;
   if (existing) {
@@ -505,7 +525,7 @@ export function writeToolResult(
     metadata: { zpi: { fields: { ...fields, ...(toolName !== part.tool ? { toolName } : {}) }, layout } },
     ...(attachments.length ? { attachments } : {}),
   };
-  db.prepare("update part set data=?,time_updated=? where id=? and session_id=?").run(
+  statement(db, "update part set data=?,time_updated=? where id=? and session_id=?").run(
     JSON.stringify({
       ...part,
       state,
@@ -525,7 +545,10 @@ export function writeToolResult(
   return { role, toolPartId };
 }
 
-export function decodeToolResult(partId: string, { callID, tool, state }: ToolPart): ToolResultMessage {
+export function decodeToolResult(
+  partId: string,
+  { callID, zpiProviderCallId, tool, state }: ToolPart,
+): ToolResultMessage {
   if (!state.metadata || !state.time) throw new Error(`Incomplete tool result part ${partId}`);
   const output = state.output ?? state.error ?? "";
   let offset = 0;
@@ -537,7 +560,7 @@ export function decodeToolResult(partId: string, { callID, tool, state }: ToolPa
   });
   return {
     role: "toolResult",
-    toolCallId: callID,
+    toolCallId: zpiProviderCallId ?? callID,
     toolName: tool,
     isError: state.status === "error",
     timestamp: state.time.end,
@@ -567,26 +590,55 @@ interface MessageData {
     hasReasoning?: boolean;
   };
 }
-export function readMessage(db: DatabaseSync, sessionId: string, ref: MessageReference): Message {
+export type ToolResultParts = Map<string, ToolPart>;
+export function readMessage(
+  db: DatabaseSync,
+  sessionId: string,
+  ref: MessageReference,
+  toolParts?: ToolResultParts,
+): Message {
   if (ref.toolPartId) {
-    const row = db
-      .prepare("select data from part where id=? and session_id=?")
-      .get(ref.toolPartId, sessionId);
+    const cached = toolParts?.get(ref.toolPartId);
+    if (cached && toolParts) {
+      toolParts.delete(ref.toolPartId);
+      return decodeToolResult(ref.toolPartId, cached);
+    }
+    const row = statement(db, "select data from part where id=? and session_id=?").get(
+      ref.toolPartId,
+      sessionId,
+    );
     if (!row) throw new Error(`Missing tool result part ${ref.toolPartId}`);
     return decodeToolResult(ref.toolPartId, JSON.parse(String(row.data)));
   }
   if (!ref.messageId) throw new Error("Missing transcript message reference");
-  const row = db
-    .prepare("select data from message where id=? and session_id=?")
-    .get(ref.messageId, sessionId);
+  const row = statement(db, "select data from message where id=? and session_id=?").get(
+    ref.messageId,
+    sessionId,
+  );
   if (!row) throw new Error(`Missing transcript message ${ref.messageId}`);
   const data = JSON.parse(String(row.data)) as MessageData;
-  const content = db
-    .prepare(`select data from part where message_id=? and session_id=?
-      and json_extract(data,'$.type') in ('text','reasoning','tool','file')
-    order by coalesce(json_extract(data,'$.blockIndex'),sequence),sequence is null,sequence,time_created,id`)
+  // Most messages have one content block. Read each JSON body once, retaining native
+  // sequence order for ties and honoring explicit block positions on streamed calls.
+  toolParts?.clear();
+  const blocks = statement(
+    db,
+    `select id,data,sequence from part indexed by part_message_sequence_idx
+    where message_id=? and session_id=? order by sequence,time_created,id`,
+  )
     .all(ref.messageId, sessionId)
-    .map((row) => decodePart(JSON.parse(String(row.data))));
+    .map((row) => {
+      const part = JSON.parse(String(row.data));
+      if (part.type === "tool") toolParts?.set(String(row.id), part);
+      return { part, sequence: row.sequence };
+    })
+    .filter(({ part }) => ["text", "reasoning", "tool", "file"].includes(part.type));
+  if (blocks.length > 1)
+    blocks.sort(
+      (a, b) =>
+        (a.part.blockIndex ?? a.sequence ?? -Infinity) - (b.part.blockIndex ?? b.sequence ?? -Infinity) ||
+        Number(a.sequence === null) - Number(b.sequence === null),
+    );
+  const content = blocks.map(({ part }) => decodePart(part));
   if (ref.role !== "assistant")
     return {
       role: ref.role,
@@ -638,10 +690,11 @@ export function beginCompaction(
 ) {
   return withTransaction(db, () => {
     const started = Date.now();
-    const last = db
-      .prepare("select id from message where session_id=? order by sequence desc limit 1")
-      .get(sessionId);
-    const cwd = db.prepare("select directory from session where id=?").get(sessionId)?.directory;
+    const last = statement(
+      db,
+      "select id from message where session_id=? order by sequence desc limit 1",
+    ).get(sessionId);
+    const cwd = statement(db, "select directory from session where id=?").get(sessionId)?.directory;
     const selection = currentSelection(db, sessionId);
     const messageId = insertMessage(db, sessionId, started, {
       role: "assistant",
@@ -691,7 +744,8 @@ export function beginCompaction(
       phase,
       compactReason,
     };
-    db.prepare(
+    statement(
+      db,
       "insert into session_entry(id,session_id,time_created,time_updated,type,data) values(?,?,?,?,'zpi/compacting',?)",
     ).run(compactionKey(sessionId, operationId), sessionId, started, started, JSON.stringify(op));
     return op;
@@ -706,21 +760,22 @@ function endCompaction(
   result: object,
 ) {
   const now = Date.now();
-  db.prepare(
+  statement(
+    db,
     "update message set data=json_set(data,'$.finish',?,'$.time.completed',?),time_updated=? where id=? and session_id=?",
   ).run(status, now, now, op.messageId, sessionId);
   for (const [id, label] of [
     [op.partId, "timelineStatus"],
     [op.timelineId, "status"],
   ]) {
-    db.prepare("update part set data=json_patch(data,?),time_updated=? where id=? and session_id=?").run(
+    statement(db, "update part set data=json_patch(data,?),time_updated=? where id=? and session_id=?").run(
       JSON.stringify({ ...result, [label]: status, time: { end: now } }),
       now,
       id,
       sessionId,
     );
   }
-  db.prepare("delete from session_entry where id=? and session_id=?").run(
+  statement(db, "delete from session_entry where id=? and session_id=?").run(
     compactionKey(sessionId, op.id),
     sessionId,
   );
@@ -728,21 +783,23 @@ function endCompaction(
 
 export function failCompaction(db: DatabaseSync, sessionId: string, id: string, reason: string) {
   withTransaction(db, () => {
-    const row = db
-      .prepare("select data from session_entry where session_id=? and id=?")
-      .get(sessionId, compactionKey(sessionId, id));
+    const row = statement(db, "select data from session_entry where session_id=? and id=?").get(
+      sessionId,
+      compactionKey(sessionId, id),
+    );
     if (row) endCompaction(db, sessionId, JSON.parse(String(row.data)), "failed", { reason });
   });
 }
 
 export function recoverCompactions(db: DatabaseSync, sessionId: string, alive: (pid: number) => boolean) {
-  for (const row of db
-    .prepare("select id,data from session_entry where session_id=? and type='zpi/compacting'")
-    .all(sessionId)) {
+  for (const row of statement(
+    db,
+    "select id,data from session_entry where session_id=? and type='zpi/compacting'",
+  ).all(sessionId)) {
     const op: CompactOperation = JSON.parse(String(row.data));
     if (!alive(op.ownerPid))
       withTransaction(db, () => {
-        if (db.prepare("select 1 from session_entry where id=?").get(row.id))
+        if (statement(db, "select 1 from session_entry where id=?").get(row.id))
           endCompaction(db, sessionId, op, "interrupted", {});
       });
   }
@@ -760,22 +817,23 @@ export function writeCompaction(db: DatabaseSync, sessionId: string, entry: Comp
     ...fields
   } = entry;
   const time = Date.parse(timestamp);
-  const pending = db
-    .prepare(
-      "select data from session_entry where session_id=? and type='zpi/compacting' and json_extract(data,'$.ownerPid')=? order by rowid desc limit 1",
-    )
-    .get(sessionId, process.pid);
+  const pending = statement(
+    db,
+    "select data from session_entry where session_id=? and type='zpi/compacting' and json_extract(data,'$.ownerPid')=? order by rowid desc limit 1",
+  ).get(sessionId, process.pid);
   const operation: CompactOperation = pending
     ? JSON.parse(String(pending.data))
     : beginCompaction(db, sessionId, randomUUID(), "manual");
-  const firstKept = db
-    .prepare("select rowid,json_extract(data,'$.messageId') as id from session_entry where id=?")
-    .get(JSON.stringify([sessionId, firstKeptEntryId]));
+  const firstKept = statement(
+    db,
+    "select rowid,json_extract(data,'$.messageId') as id from session_entry where id=?",
+  ).get(entryKey(sessionId, firstKeptEntryId));
   if (!firstKept) throw new Error("Invalid compaction boundary");
-  const previous = db
-    .prepare(`select json_extract(data,'$.messageId') as id from session_entry
-    where session_id=? and rowid<? and json_extract(data,'$.messageId') is not null order by rowid desc limit 1`)
-    .get(sessionId, firstKept.rowid);
+  const previous = statement(
+    db,
+    `select json_extract(data,'$.messageId') as id from session_entry
+    where session_id=? and rowid<? and json_extract(data,'$.messageId') is not null order by rowid desc limit 1`,
+  ).get(sessionId, firstKept.rowid);
   const messageId = insertMessage(db, sessionId, time, {
     ...userInfo(db, sessionId, time),
     summary: { title: "Compact summary", body: summary, diffs: [] },
@@ -821,10 +879,11 @@ export function readCompaction(
   sessionId: string,
   messageId: string,
 ): Partial<SessionEntry> {
-  const row = db
-    .prepare(`select json_extract(m.data,'$.summary.body') as summary,p.data as data from message m
-    join part p on p.message_id=m.id where m.id=? and m.session_id=? and json_extract(p.data,'$.type')='compaction'`)
-    .get(messageId, sessionId);
+  const row = statement(
+    db,
+    `select json_extract(m.data,'$.summary.body') as summary,p.data as data from message m
+    join part p on p.message_id=m.id where m.id=? and m.session_id=? and json_extract(p.data,'$.type')='compaction'`,
+  ).get(messageId, sessionId);
   if (!row) throw new Error(`Missing compaction boundary for ${messageId}`);
   const part = JSON.parse(String(row.data));
   return {

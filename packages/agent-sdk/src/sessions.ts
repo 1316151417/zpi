@@ -7,9 +7,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { assertSupportedOptions } from "@zpi-dev/ai";
 import {
   applyFileRewind,
+  copyTranscriptPrefix,
   decodeSessionTranscript,
   type FileChange,
-  forkSessionTitle,
   importLegacyTranscript,
   openSessionDatabase,
   planFileRewind,
@@ -22,7 +22,7 @@ import {
   sessionLocator,
   withTransaction,
 } from "@zpi-dev/coding-agent";
-import { assistantMessage, messageText, messageUuids, userMessage } from "./messages.ts";
+import { assistantMessage, messageText, messageUuids, stableUuid, userMessage } from "./messages.ts";
 import {
   mirrorEntries,
   orderedStoreWrite,
@@ -488,6 +488,16 @@ export async function getSessionMessages(
 ): Promise<SessionMessage[]> {
   return messagePage(id, options);
 }
+// Legacy sdk.user records associate client UUIDs by text, even across page boundaries.
+function hasLegacyMessageUuids({ db, sessionId }: SqliteTranscriptStore): boolean {
+  return Boolean(
+    db
+      .prepare(
+        "select 1 from session_entry where session_id=? and type='zpi/transcript/custom' and data->>'$.customType'='sdk.user' limit 1",
+      )
+      .get(sessionId),
+  );
+}
 async function messagePage(
   id: string,
   options: GetSessionMessagesOptions,
@@ -503,14 +513,8 @@ async function messagePage(
   const store = localStore(id, options.zpi, agentId);
   if (!store || (options.dir && resolve(store.getHeader().cwd) !== resolve(options.dir))) return [];
   const { db, sessionId } = store;
-  // Older SDK clients recorded public message UUIDs in separate sdk.user entries.
-  // Their text-based association spans pages and must be replayed across the cutoff.
-  const legacy = db
-    .prepare(
-      "select 1 from session_entry where session_id=? and type='zpi/transcript/custom' and json_extract(data,'$.customType')='sdk.user' limit 1",
-    )
-    .get(sessionId);
-  if (legacy) return messages(SessionManager.fromStore(store, undefined, false).getEntries(), id, options);
+  if (hasLegacyMessageUuids(store))
+    return messages(SessionManager.fromStore(store, undefined, false).getEntries(), id, options);
   const snapshot = store.snapshot();
   const entries: SessionEntry[] = [];
   const parent = db
@@ -603,24 +607,21 @@ export async function listSubagents(id: string, options: ListSubagentsOptions = 
   return subagentIds(id, options);
 }
 async function subagentIds(id: string, options: ListSubagentsOptions): Promise<string[]> {
-  let paths: string[];
-  if (options.sessionStore) {
-    const listKeys = options.sessionStore.listSubkeys?.bind(options.sessionStore);
-    if (!listKeys) throw new Error("sessionStore.listSubkeys is not supported");
-    paths = await storeCall(
-      "sessionStore.listSubkeys",
-      () => listKeys(storeKey(id, options)),
-      options.loadTimeoutMs,
-    );
-    for (const subpath of paths) validateKey({ ...storeKey(id, options), subpath });
-    return [...new Set(paths.map((p) => p.slice("subagents/agent-".length)))].sort();
-  }
-  const db = sessionDatabase(databasePath(options.zpi));
-  const dir = join(legacyDir(options.zpi), id, "subagents");
+  if (!options.sessionStore) return localSubagentIds(id, options.zpi);
+  const listKeys = options.sessionStore.listSubkeys?.bind(options.sessionStore);
+  if (!listKeys) throw new Error("sessionStore.listSubkeys is not supported");
+  const key = storeKey(id, options);
+  const paths = await storeCall("sessionStore.listSubkeys", () => listKeys(key), options.loadTimeoutMs);
+  for (const subpath of paths) validateKey({ ...key, subpath });
+  return [...new Set(paths.map((p) => p.slice("subagents/agent-".length)))].sort();
+}
+function localSubagentIds(id: string, zpi: SessionMutationOptions["zpi"]): string[] {
+  const db = sessionDatabase(databasePath(zpi));
+  const dir = join(legacyDir(zpi), id, "subagents");
   if (existsSync(dir))
     for (const file of readdirSync(dir, { withFileTypes: true })) {
       const match = /^agent-([a-zA-Z0-9_-]+)\.jsonl$/.exec(file.name);
-      if (file.isFile() && match) localStore(id, options.zpi, match[1]);
+      if (file.isFile() && match) localStore(id, zpi, match[1]);
     }
   return db
     .prepare(`select coalesce(json_extract(h.data,'$.sdkAgentId'),json_extract(h.data,'$.id')) as agent
@@ -705,18 +706,113 @@ function forkEntries(entries: SessionEntry[]): { entries: SessionEntry[]; calls:
     });
   return { entries: remapped, calls };
 }
+function forkEndSequence(source: SqliteTranscriptStore, upTo: string) {
+  const { db, sessionId } = source;
+  if (hasLegacyMessageUuids(source)) {
+    const entries = SessionManager.fromStore(source, undefined, false).getEntries();
+    const ids = messageUuids(entries);
+    const index = entries.findIndex((e) => ids.get(e.id) === upTo);
+    if (index >= 0) return index + 1;
+  } else {
+    for (const row of db
+      .prepare(`select e.data->>'$.seq' as seq,e.data->>'$.id' as id,
+      case when e.data->>'$.role'='user' then m.data->>'$.zpi.inputId' end as input
+      from session_entry e left join message m on m.id=e.data->>'$.messageId' and m.session_id=e.session_id
+      where e.session_id=? and e.type='zpi/transcript/message' order by e.rowid`)
+      .iterate(sessionId))
+      if ((row.input ?? stableUuid(String(row.id))) === upTo) return Number(row.seq);
+  }
+  throw new Error("Message not found");
+}
+
+function forkLocalSession(id: string, options: ForkSessionOptions) {
+  const dbPath = databasePath(options.zpi);
+  const db = sessionDatabase(dbPath);
+  const targetId = randomUUID();
+  return withTransaction(db, () => {
+    const source = localStore(id, options.zpi);
+    if (!source) throw new Error("Session not found or does not belong to dir");
+    const manager = SessionManager.fromStore(source, undefined, false);
+    const cwd = manager.getCwd();
+    if (options.dir && resolve(options.dir) !== resolve(cwd))
+      throw new Error("Session not found or does not belong to dir");
+    assertSdkMutation(manager);
+    const agents = localSubagentIds(id, options.zpi);
+    const snapshot = source.snapshot();
+    if (options.upToMessageId) snapshot.endSeq = forkEndSequence(source, options.upToMessageId);
+    const header = (cwd: string, sessionId: string) =>
+      SessionManager.inMemory(cwd, { id: sessionId }).getHeader();
+    try {
+      const target = SqliteTranscriptStore.create(db, header(cwd, targetId), dbPath, id, "fork");
+      const copied = copyTranscriptPrefix(target, id, { snapshot, artifacts: {} }, "sdk");
+      const title =
+        options.title ?? String(db.prepare("select title from session where id=?").get(targetId)!.title);
+      target.append({
+        type: "session_info",
+        id: randomUUID(),
+        parentId: copied.lastId,
+        timestamp: new Date().toISOString(),
+        name: title,
+      });
+      if (!options.title) db.prepare("update session set title_source='generated' where id=?").run(targetId);
+      for (const agent of agents) {
+        const child = localStore(id, options.zpi, agent);
+        if (!child) continue;
+        const cwd = child.getHeader().cwd;
+        if (options.dir && resolve(options.dir) !== resolve(cwd)) continue;
+        const parentTool = db
+          .prepare(`select data->>'$.data.parentToolUseId' as tool from session_entry where session_id=?
+          and type='zpi/transcript/custom' and data->>'$.customType'='sdk.parent' order by rowid limit 1`)
+          .get(child.sessionId)?.tool;
+        const agentId = copied.calls.get(String(parentTool));
+        if (!agentId || !copied.completed.has(String(parentTool))) continue;
+        const clone = SqliteTranscriptStore.create(
+          db,
+          header(cwd, agentId),
+          dbPath,
+          targetId,
+          "subagent_child",
+          agentId,
+        );
+        copyTranscriptPrefix(clone, child.sessionId, { snapshot: child.snapshot(), artifacts: {} }, "sdk");
+        db.prepare(`update session_entry set data=json_set(data,'$.data.parentSessionId',?,'$.data.agentId',?,'$.data.parentToolUseId',?)
+          where session_id=? and type='zpi/transcript/custom' and data->>'$.customType'='sdk.parent'`).run(
+          targetId,
+          agentId,
+          agentId,
+          clone.sessionId,
+        );
+      }
+      return { sessionId: targetId };
+    } catch (error) {
+      throw forkError(targetId, error);
+    }
+  });
+}
+
+function forkError(sessionId: string, cause: unknown) {
+  return Object.assign(
+    new Error(
+      `Session fork failed (${sessionId}): ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    ),
+    { sessionId },
+  );
+}
+
 export async function forkSession(
   id: string,
   options: ForkSessionOptions = {},
 ): Promise<{ sessionId: string }> {
   return exclusive(id, options, async () => {
+    if (options.title !== undefined && (typeof options.title !== "string" || !options.title.trim()))
+      throw new Error("Session title cannot be empty");
+    if (!options.sessionStore) return forkLocalSession(id, options);
     const source = await load(id, options);
     if (!source) throw new Error("Session not found or does not belong to dir");
     assertSdkMutation(source);
-    if (options.sessionStore && !options.sessionStore.listSubkeys)
+    if (!options.sessionStore.listSubkeys)
       throw new Error("sessionStore.listSubkeys is required to fork a session tree");
-    if (options.title !== undefined && (typeof options.title !== "string" || !options.title.trim()))
-      throw new Error("Session title cannot be empty");
     const all = source.getEntries(),
       ids = messageUuids(all);
     const index = options.upToMessageId
@@ -728,10 +824,7 @@ export async function forkSession(
     const selected = all.slice(0, index + 1);
     const { entries: remapped, calls: mapping } = forkEntries(selected);
     target.replaceEntries(remapped);
-    const sourceDb = options.sessionStore ? undefined : sessionDatabase(databasePath(options.zpi));
-    const parentTitle = sourceDb?.prepare("select title from session where id=?").get(id)?.title;
-    if (options.title || typeof parentTitle === "string")
-      target.appendSessionInfo(options.title ?? forkSessionTitle(String(parentTitle)));
+    if (options.title) target.appendSessionInfo(options.title);
     const childAgents = await subagentIds(id, options);
     const completedCalls = new Set<string>();
     for (const entry of selected)
@@ -770,56 +863,28 @@ export async function forkSession(
     const written: SessionKey[] = [];
     const transcripts = [{ id: undefined, entries: transcriptEntries(target) }, ...children];
     try {
-      if (store) {
-        for (const transcript of transcripts) {
-          const key = storeKey(targetId, options, transcript.id);
-          written.push(key);
-          await orderedStoreWrite(store, key, () =>
-            storeCall(
-              "sessionStore.append",
-              () => store.append(key, transcript.entries),
-              options.loadTimeoutMs,
-            ),
-          );
-        }
-      } else {
-        const dbPath = databasePath(options.zpi),
-          db = sessionDatabase(dbPath);
-        withTransaction(db, () => {
-          for (const transcript of transcripts) {
-            const childId = transcript.id;
-            writeTranscript(
-              db,
-              dbPath,
-              validateTranscript(transcript.entries, childId ?? targetId),
-              childId === undefined ? id : targetId,
-              childId === undefined ? "fork" : "subagent_child",
-              childId,
-            );
-            if (childId === undefined && options.title === undefined)
-              db.prepare("update session set title_source='generated' where id=?").run(targetId);
-          }
-        });
+      for (const transcript of transcripts) {
+        const key = storeKey(targetId, options, transcript.id);
+        written.push(key);
+        await orderedStoreWrite(store, key, () =>
+          storeCall(
+            "sessionStore.append",
+            () => store.append(key, transcript.entries),
+            options.loadTimeoutMs,
+          ),
+        );
       }
     } catch (error) {
-      if (store) {
-        const remove = store.delete?.bind(store);
-        if (remove)
-          await Promise.allSettled(
-            written.map((key) =>
-              orderedStoreWrite(store, key, () =>
-                storeCall("sessionStore.delete", () => remove(key), options.loadTimeoutMs),
-              ),
+      const remove = store.delete?.bind(store);
+      if (remove)
+        await Promise.allSettled(
+          written.map((key) =>
+            orderedStoreWrite(store, key, () =>
+              storeCall("sessionStore.delete", () => remove(key), options.loadTimeoutMs),
             ),
-          );
-      }
-      throw Object.assign(
-        new Error(
-          `Session fork failed (${targetId}): ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error },
-        ),
-        { sessionId: targetId },
-      );
+          ),
+        );
+      throw forkError(targetId, error);
     }
     return { sessionId: targetId };
   });

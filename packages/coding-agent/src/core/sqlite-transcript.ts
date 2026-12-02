@@ -6,7 +6,7 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@zpi-dev/ai";
 import type { SessionEntry, SessionHeader } from "./session-manager.ts";
-import { openSessionDatabase, withTransaction } from "./session-sqlite/database.ts";
+import { entryKey, openSessionDatabase, withTransaction } from "./session-sqlite/database.ts";
 import {
   appendEntry,
   createSession,
@@ -127,6 +127,12 @@ export class SqliteTranscriptStore implements TranscriptStore {
   readRange(start: number, end: number, view: TranscriptSnapshot, types?: readonly SessionEntry["type"][]) {
     this.check(view);
     return readRange(this.db, this.sessionId, start, Math.min(end, view.endSeq), types);
+  }
+  readContextRange(start: number, view: TranscriptSnapshot) {
+    this.check(view);
+    // A tool declaration and the following result share one native part. Cache only the most recent
+    // declaration while synchronously consuming this SQLite cursor.
+    return readRange(this.db, this.sessionId, start, view.endSeq, ["message", "microcompact"], new Map());
   }
   readEntryById(id: string, view: TranscriptSnapshot) {
     this.check(view);
@@ -320,6 +326,76 @@ export class SqliteTranscriptStore implements TranscriptStore {
         .run(messageID ?? entry.id, this.sessionId, Date.now(), this.sessionId, input);
     });
   }
+  /** Rewind a desktop run at its start marker. Keep native identities in the surviving prefix. */
+  truncateRun(view: TranscriptSnapshot, startId: string, runId: string) {
+    const db = this.db,
+      id = this.sessionId;
+    withTransaction(db, () => {
+      if (this.check(view).endSeq !== view.endSeq) throw new Error("Stale transcript snapshot");
+      const start = db
+        .prepare(`select rowid from session_entry where id=? and session_id=?
+        and type='zpi/transcript/custom' and data->>'$.customType'='zpi.run'
+        and data->>'$.data.phase'='start' and data->>'$.data.runId'=?`)
+        .get(entryKey(id, startId), id, runId);
+      if (
+        !start ||
+        db
+          .prepare(`select 1 from session_entry where session_id=? and rowid>? and
+        type='zpi/transcript/custom' and data->>'$.customType'='zpi.run' and data->>'$.data.phase'='start' limit 1`)
+          .get(id, start.rowid)
+      )
+        throw new Error("Stale run boundary");
+      if (
+        db
+          .prepare(
+            "select 1 from session_entry where session_id=? and type in ('zpi/pending_write','zpi/compacting') limit 1",
+          )
+          .get(id)
+      )
+        throw new Error("Cannot rewind a session with an active writer");
+      clearPromptSnapshot(db, id);
+      // A result can be published separately from its assistant declaration. Strip the result
+      // state even if the owning declaration survives this boundary.
+      db.prepare(`update part set data=json_remove(json_set(data,'$.state.status','pending'),
+        '$.state.output','$.state.error','$.state.metadata','$.state.attachments','$.state.time','$.state.title')
+        where session_id=? and id in (select data->>'$.toolPartId' from session_entry
+        where session_id=? and rowid>=? and type='zpi/transcript/message' and data->>'$.toolPartId' is not null)`).run(
+        id,
+        id,
+        start.rowid,
+      );
+      db.prepare(
+        "delete from session_entry where session_id=? and rowid>=? and type glob 'zpi/transcript/*'",
+      ).run(id, start.rowid);
+      // Standalone tool results and the native compaction timeline have implicit message owners.
+      db.prepare(`with retained as materialized (
+        select data->>'$.messageId' as mid,data->>'$.toolPartId' as pid,type from session_entry
+        where session_id=? and type in ('zpi/transcript/message','zpi/transcript/compaction')
+      ), owners as materialized (
+        select mid from retained where mid is not null union select p.message_id from retained r
+        cross join part p on p.id=r.pid where p.session_id=? union select message_id from part
+        where session_id=? and data->>'$.summaryMessageId' in (select mid from retained where type='zpi/transcript/compaction')
+      ) delete from message where session_id=? and id not in (select * from owners)`).run(id, id, id, id);
+      const now = Date.now();
+      db.prepare(`update session_input set status='discarded',status_reason='transcript_replaced',promoted_message_id=null,time_updated=?
+        where session_id=? and status='promoted' and not exists (select 1 from message where id=promoted_message_id and session_id=?)`).run(
+        now,
+        id,
+        id,
+      );
+      db.prepare(`update session set title_message_id=null,title=case when title_source='first_input' then 'Untitled session' else title end
+        where id=? and title_message_id is not null and not exists (select 1 from message where id=title_message_id and session_id=?)`).run(
+        id,
+        id,
+      );
+      db.prepare("update session set time_compacting=null,time_updated=? where id=?").run(now, id);
+      db.prepare("delete from session_entry where session_id=? and type='zpi/generation'").run(id);
+      db.prepare(
+        "insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,'zpi/generation',?,?,?)",
+      ).run(randomUUID(), id, now, now, JSON.stringify(randomUUID()));
+    });
+    this.assistantId = undefined;
+  }
   replace(header: SessionHeader, entries: Iterable<SessionEntry>) {
     if (header.id !== this.getHeader().id) throw new Error("Cannot replace another session's transcript");
     withTransaction(this.db, () => {
@@ -358,7 +434,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
             .prepare(
               "update session_input set promoted_message_id=(select json_extract(data,'$.messageId') from session_entry where id=?) where session_id=? and id=? and status='promoted'",
             )
-            .run(JSON.stringify([this.sessionId, entry.id]), this.sessionId, entry.message.inputId);
+            .run(entryKey(this.sessionId, entry.id), this.sessionId, entry.message.inputId);
       }
       this.db
         .prepare(`update session_input set status='discarded',status_reason='transcript_replaced',time_updated=?

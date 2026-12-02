@@ -1,9 +1,10 @@
 import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { isJsonObject } from "@zpi-dev/ai";
-import type { FileChange, SessionEntry } from "@zpi-dev/coding-agent";
+import type { FileChange, SessionEntry, SnapshotPaths } from "@zpi-dev/coding-agent";
 import { patchLineCounts, readFileBounded } from "@zpi-dev/coding-agent";
 import type { DiffItem } from "../shared/bridge.ts";
 import { isPathInside } from "./path-bounds.ts";
@@ -37,52 +38,56 @@ export async function readFileSnapshot(
   return readFileBounded(await snapshotPath(path, root, maxBytes), maxBytes);
 }
 /** Forked history owns its snapshots, so deleting its parent cannot break file previews. */
-export async function copyFileChangeSnapshots(
-  entries: SessionEntry[],
+export async function relocateSnapshotPaths(
+  changes: Iterable<SnapshotPaths>,
   sourceRoot: string,
   targetRoot: string,
-): Promise<SessionEntry[]> {
-  const copied = structuredClone(entries);
-  const paths = new Map<string, string>();
-  let targetReady = false;
-  for (const entry of copied) {
-    if (
-      entry.type !== "message" ||
-      entry.message.role !== "toolResult" ||
-      !isJsonObject(entry.message.details) ||
-      !isJsonObject(entry.message.details.fileChange)
-    )
-      continue;
-    const change = entry.message.details.fileChange;
-    for (const key of ["beforeFile", "afterFile", "patchFile"] as const) {
-      const path = change[key];
-      if (typeof path !== "string") continue;
-      let target = paths.get(path);
-      if (!target) {
-        try {
-          const content = await readFileSnapshot(
-            path,
-            sourceRoot,
-            key === "patchFile" ? 8 * 1024 * 1024 : undefined,
-          );
-          if (!targetReady) {
-            await mkdir(targetRoot, { recursive: true });
-            targetReady = true;
-          }
-          target = join(targetRoot, basename(path));
-          await writeFile(target, content, { mode: 0o600 });
-          paths.set(path, target);
-        } catch (error) {
-          // A missing historical artifact must not make an otherwise valid conversation unforkable.
-          delete change[key];
-          change.reason = `文件快照不可用：${String(error)}`;
-          continue;
-        }
-      }
-      change[key] = target;
+) {
+  const paths = new Map<string, Promise<{ path: string | null; reason?: string }>>();
+  let directory: Promise<string | undefined> | undefined;
+  const copy = async (path: string, maxBytes: number) => {
+    let content: Buffer;
+    try {
+      content = await readFileSnapshot(path, sourceRoot, maxBytes);
+    } catch (error) {
+      return { path: null, reason: `文件快照不可用：${String(error)}` };
+    }
+    directory ??= mkdir(targetRoot, { recursive: true });
+    await directory;
+    let target = join(targetRoot, basename(path));
+    try {
+      await writeFile(target, content, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      // Legacy paths in different subdirectories can have the same basename.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      target = join(targetRoot, randomUUID());
+      await writeFile(target, content, { flag: "wx", mode: 0o600 });
+    }
+    return { path: target };
+  };
+  for (const change of changes) {
+    const keys = ["beforeFile", "afterFile", "patchFile"] as const;
+    // Bound concurrent IO to a single change and drain all writes before a failed fork is cleaned up.
+    const results = await Promise.allSettled(
+      keys.map((key) => {
+        const path = change[key];
+        if (typeof path !== "string") return undefined;
+        const maxBytes = (key === "patchFile" ? 8 : 4) * 1024 * 1024;
+        const cacheKey = `${maxBytes}:${path}`;
+        const existing = paths.get(cacheKey);
+        if (existing) return existing;
+        const pending = copy(path, maxBytes);
+        paths.set(cacheKey, pending);
+        return pending;
+      }),
+    );
+    for (const [i, result] of results.entries()) {
+      if (result.status === "rejected") throw result.reason;
+      if (!result.value) continue;
+      change[keys[i]] = result.value.path;
+      if (result.value.reason) change.reason = result.value.reason;
     }
   }
-  return copied;
 }
 // Serialize one-shot workers across requests; opening several panes must not fan out CPU work.
 let pendingPatch: Promise<unknown> = Promise.resolve();

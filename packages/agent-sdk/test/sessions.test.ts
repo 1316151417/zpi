@@ -406,3 +406,53 @@ test("message uuids prefer declared inputId over the legacy sdk.user text associ
   expect(repeated).toBe(stableUuid(users[2].id));
   expect(first).toBe(stableUuid(users[0].id));
 });
+
+test("a local fork at a tool declaration can finish its own remapped call", async () => {
+  const f = await fixture();
+  const { forkSession } = await import("../src/sessions.ts");
+  const declaration = f.target.appendMessage({
+    ...emptyAssistant(fakeModel("")),
+    stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "provider-call", name: "inspect", arguments: {} }],
+  });
+  const result = {
+    role: "toolResult" as const,
+    toolCallId: "provider-call",
+    toolName: "inspect",
+    timestamp: 2,
+    isError: false,
+    content: [{ type: "text" as const, text: "source result" }],
+  };
+  f.target.appendMessage(result);
+  const { sessionId } = await forkSession("target", { zpi: f.zpi, upToMessageId: stableUuid(declaration) });
+  const clone = SessionManager.open(sessionPath(sessionId, f.zpi));
+  const assistant = clone.getEntries().find((e) => e.type === "message" && e.message.role === "assistant");
+  if (
+    assistant?.type !== "message" ||
+    assistant.message.role !== "assistant" ||
+    assistant.message.content[0]?.type !== "toolCall"
+  )
+    throw new Error("Missing copied tool call");
+  const callId = assistant.message.content[0].id;
+  expect(callId).not.toBe("provider-call");
+  clone.appendMessage({ ...result, toolCallId: callId, content: [{ type: "text", text: "fork result" }] });
+  const db = new DatabaseSync(clone.getDatabasePath()!, { readOnly: true });
+  try {
+    expect(
+      db
+        .prepare(
+          "select data->>'$.state.output' output from part where session_id=? and data->>'$.type'='tool'",
+        )
+        .all(sessionId),
+    ).toEqual([{ output: "fork result" }]);
+    expect(
+      db
+        .prepare(
+          "select data->>'$.state.output' output from part where session_id=? and data->>'$.type'='tool'",
+        )
+        .all("target"),
+    ).toEqual([{ output: "source result" }]);
+  } finally {
+    db.close();
+  }
+});

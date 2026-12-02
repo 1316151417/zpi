@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { UserMessage } from "@zpi-dev/ai";
 import manifest from "../../../package.json" with { type: "json" };
 import { isSessionEntry, maxSessionEntryBytes } from "../record-validation.ts";
 import type { SessionEntry, SessionHeader } from "../session-manager.ts";
 import type { IndexedSessionEntry } from "../transcript-store.ts";
-import { withTransaction } from "./database.ts";
+import { entryKey, statement, withTransaction } from "./database.ts";
 import {
   currentSelection,
   decodeToolResult,
@@ -14,16 +15,18 @@ import {
   recoverCompactions,
   removePendingWrite,
   stageAssistantCompletion,
+  type ToolResultParts,
   touchSession,
   writeCompaction,
   writeMessage,
   writeToolResult,
 } from "./messages.ts";
 
+import { saveModelSelection } from "./runtime-entries.ts";
+
 const prefix = "zpi/transcript/";
 const timeline = "type glob 'zpi/transcript/*'";
 const timelineRows = `from session_entry indexed by session_entry_session_idx where session_id=? and ${timeline}`;
-const entryKey = (sessionId: string, id: string) => JSON.stringify([sessionId, id]);
 
 function slugify(value: string) {
   return (
@@ -56,9 +59,12 @@ export function createSession(
     const time = Date.parse(header.timestamp);
     const { id: publicId, cwd, ...original } = header;
     const id = parentId && sdkAgentId !== undefined ? sdkChildSessionId(parentId, sdkAgentId) : publicId;
-    db.prepare(`insert into session
+    statement(
+      db,
+      `insert into session
       (id,project_id,parent_id,trace_id,task_type,slug,directory,path,title,title_source,version,permission,time_created,time_updated,time_title_updated)
-      values(?,?,?,?,?,?,?,?,?,'first_input',?,?,?,?,?)`).run(
+      values(?,?,?,?,?,?,?,?,?,'first_input',?,?,?,?,?)`,
+    ).run(
       id,
       sessionProjectId(cwd),
       parentId ?? null,
@@ -74,7 +80,8 @@ export function createSession(
       time,
       time,
     );
-    db.prepare(
+    statement(
+      db,
       "insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,'zpi/header',?,?,?)",
     ).run(
       `${id}:zpi-header`,
@@ -92,33 +99,46 @@ export function createSession(
 }
 
 export function readHeader(db: DatabaseSync, sessionId: string): SessionHeader | undefined {
-  const row = db
-    .prepare(`select s.directory, json_remove(e.data,'$.sdkAgentId') as data from session s
-    join session_entry e on e.id=s.id||':zpi-header' and e.session_id=s.id where s.id=?`)
-    .get(sessionId);
+  const row = statement(
+    db,
+    `select s.directory, json_remove(e.data,'$.sdkAgentId') as data from session s
+    join session_entry e on e.id=s.id||':zpi-header' and e.session_id=s.id where s.id=?`,
+  ).get(sessionId);
   return row ? { id: sessionId, ...JSON.parse(String(row.data)), cwd: String(row.directory) } : undefined;
 }
 
 function tail(db: DatabaseSync, sessionId: string) {
-  return db
-    .prepare(`select rowid,json_extract(data,'$.id') as id,json_extract(data,'$.seq') as seq
-    ${timelineRows} order by rowid desc limit 1`)
-    .get(sessionId);
+  return statement(
+    db,
+    `select rowid,json_extract(data,'$.id') as id,json_extract(data,'$.seq') as seq
+    ${timelineRows} order by rowid desc limit 1`,
+  ).get(sessionId);
 }
 
 export function tailSequence(db: DatabaseSync, sessionId: string): number {
   return Number(tail(db, sessionId)?.seq ?? 0);
 }
 
+function firstInputTitle(message: UserMessage) {
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join(" ");
+  const compact = text.trim().replace(/\s+/g, " ");
+  return compact.length > 60 ? `${compact.slice(0, 57)}...` : compact;
+}
+
 function updateSessionMetadata(db: DatabaseSync, id: string, entry: SessionEntry, now: number) {
   if (entry.type === "session_info") {
-    db.prepare("update session set title=?,title_source='custom',time_title_updated=? where id=?").run(
+    statement(db, "update session set title=?,title_source='custom',time_title_updated=? where id=?").run(
       entry.name,
       now,
       id,
     );
   } else if (entry.type === "model_change" || entry.type === "thinking_level_change") {
-    const key = `${id}:runtime-model-selection`;
     let selection: NonNullable<ReturnType<typeof currentSelection>>;
     if (entry.type === "model_change") selection = { providerId: entry.provider, modelId: entry.modelId };
     else {
@@ -126,21 +146,15 @@ function updateSessionMetadata(db: DatabaseSync, id: string, entry: SessionEntry
       if (!previous) return;
       selection = { ...previous, options: { ...previous.options, reasoningLevel: entry.thinkingLevel } };
     }
-    db.prepare(`insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,'runtime/model_selection',?,?,?)
-      on conflict(id) do update set time_updated=excluded.time_updated,data=json_set(session_entry.data,'$.modelSelection',json_extract(excluded.data,'$.modelSelection'))`).run(
-      key,
-      id,
-      now,
-      now,
-      JSON.stringify({ modelSelection: selection }),
-    );
+    saveModelSelection(db, id, selection, now);
   }
 }
 
 class EntryConflict extends Error {}
 
 function dropUnpublishedUser(db: DatabaseSync, sessionId: string, id: string) {
-  db.prepare(
+  statement(
+    db,
     "delete from message where id=? and session_id=? and json_type(data,'$.zpiUnpublishedEntry')='object'",
   ).run(id, sessionId);
   removePendingWrite(db, id);
@@ -157,7 +171,7 @@ export function appendEntry(
   if (!isSessionEntry(entry) || Buffer.byteLength(JSON.stringify(entry)) > maxSessionEntryBytes)
     throw new Error("Invalid session entry or exceeds 8 MiB");
   const nextSequence = () => {
-    if (db.prepare("select 1 from session_entry where id=?").get(entryKey(sessionId, entry.id)))
+    if (statement(db, "select 1 from session_entry where id=?").get(entryKey(sessionId, entry.id)))
       throw new EntryConflict("Duplicate session entry IDs");
     const last = tail(db, sessionId);
     if ((last?.id ?? null) !== entry.parentId)
@@ -175,7 +189,11 @@ export function appendEntry(
   ) {
     nextSequence();
     const { message: _body, ...envelope } = entry;
-    reference = writeMessage(db, sessionId, entry.message, envelope);
+    const message = entry.message;
+    const stage = () => writeMessage(db, sessionId, message, envelope);
+    // A string input has one indivisible content block. Commit it with its recovery marker
+    // before publication. Multipart inputs retain their separately recoverable prefixes.
+    reference = typeof message.content === "string" ? withTransaction(db, stage) : stage();
   }
   let complete: (() => MessageReference) | undefined;
   if (activeAssistantId && entry.type === "message" && entry.message.role === "assistant") {
@@ -195,26 +213,18 @@ export function appendEntry(
           ...(reference ?? (complete ? complete() : writeMessage(db, sessionId, entry.message))),
         };
         if (entry.message.role === "user" && !entry.message.synthetic) {
-          const text =
-            typeof entry.message.content === "string"
-              ? entry.message.content
-              : entry.message.content
-                  .filter((block) => block.type === "text")
-                  .map((block) => block.text)
-                  .join(" ");
-          const compact = text.trim().replace(/\s+/g, " ");
-          if (compact)
-            db.prepare(`update session set title=?,time_title_updated=?,title_message_id=?
-          where id=? and title_source='first_input' and title_message_id is null`).run(
-              compact.length > 60 ? `${compact.slice(0, 57)}...` : compact,
-              time,
-              (payload as MessageReference).messageId!,
-              sessionId,
-            );
+          const title = firstInputTitle(entry.message);
+          if (title)
+            statement(
+              db,
+              `update session set title=?,time_title_updated=?,title_message_id=?
+          where id=? and title_source='first_input' and title_message_id is null`,
+            ).run(title, time, (payload as MessageReference).messageId!, sessionId);
         }
       } else if (entry.type === "compaction") payload = writeCompaction(db, sessionId, entry);
       else payload = body;
-      db.prepare(
+      statement(
+        db,
         "insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,?,?,?,?)",
       ).run(
         entryKey(sessionId, id),
@@ -226,7 +236,8 @@ export function appendEntry(
       );
       if (reference?.messageId) {
         removePendingWrite(db, reference.messageId);
-        db.prepare(
+        statement(
+          db,
           "update message set data=json_remove(data,'$.zpiUnpublishedEntry') where id=? and session_id=?",
         ).run(reference.messageId, sessionId);
       }
@@ -249,7 +260,12 @@ interface Row {
   type: string;
   data: string;
 }
-function decode(db: DatabaseSync, sessionId: string, row: Row): IndexedSessionEntry {
+function decode(
+  db: DatabaseSync,
+  sessionId: string,
+  row: Row,
+  toolParts?: ToolResultParts,
+): IndexedSessionEntry {
   const { seq, ...fields } = JSON.parse(row.data);
   const type = row.type.slice(prefix.length);
   if (type === "message") {
@@ -267,7 +283,7 @@ function decode(db: DatabaseSync, sessionId: string, row: Row): IndexedSessionEn
       entry: {
         ...identity,
         type,
-        message: readMessage(db, sessionId, { role, messageId, toolPartId, stringContent }),
+        message: readMessage(db, sessionId, { role, messageId, toolPartId, stringContent }, toolParts),
       },
     };
   }
@@ -283,9 +299,10 @@ export function readEntryById(
   sessionId: string,
   id: string,
 ): IndexedSessionEntry | undefined {
-  const row = db
-    .prepare(`select type,data from session_entry where id=? and session_id=? and ${timeline}`)
-    .get(entryKey(sessionId, id), sessionId);
+  const row = statement(
+    db,
+    `select type,data from session_entry where id=? and session_id=? and ${timeline}`,
+  ).get(entryKey(sessionId, id), sessionId);
   return row ? decode(db, sessionId, row as unknown as Row) : undefined;
 }
 
@@ -300,12 +317,15 @@ function physicalRow(
 ): number | undefined {
   if (!last || seq < 1 || seq > Number(last.seq)) return undefined;
   if (seq === last.seq) return Number(last.rowid);
-  const first = db.prepare(`select rowid ${timelineRows} order by rowid limit 1`).get(sessionId);
+  const first = statement(db, `select rowid ${timelineRows} order by rowid limit 1`).get(sessionId);
   if (!first) return undefined;
   let low = Number(first.rowid) + seq - 1;
   let high = Number(last.rowid) - (Number(last.seq) - seq);
-  const seek = db.prepare(`select rowid,json_extract(data,'$.seq') as seq ${timelineRows}
-    and rowid between ? and ? order by rowid limit 1`);
+  const seek = statement(
+    db,
+    `select rowid,json_extract(data,'$.seq') as seq ${timelineRows}
+    and rowid between ? and ? order by rowid limit 1`,
+  );
   while (low < high) {
     const mid = low + Math.floor((high - low) / 2);
     const found = seek.get(sessionId, mid, high);
@@ -319,9 +339,10 @@ function physicalRow(
 export function readEntry(db: DatabaseSync, sessionId: string, seq: number): IndexedSessionEntry | undefined {
   const position = physicalRow(db, sessionId, seq);
   if (position === undefined) return undefined;
-  const row = db
-    .prepare("select type,data from session_entry where rowid=? and session_id=?")
-    .get(position, sessionId);
+  const row = statement(db, "select type,data from session_entry where rowid=? and session_id=?").get(
+    position,
+    sessionId,
+  );
   return row ? decode(db, sessionId, row as unknown as Row) : undefined;
 }
 
@@ -331,6 +352,7 @@ export function* readRange(
   start: number,
   end: number,
   types?: readonly SessionEntry["type"][],
+  toolParts?: ToolResultParts,
 ): Generator<IndexedSessionEntry, undefined> {
   start = Math.max(1, start);
   if (start > end || (types && !types.length)) return;
@@ -345,7 +367,7 @@ export function* readRange(
     .prepare(`select type,data ${timelineRows}
     and rowid between ? and ? ${filter} order by rowid`)
     .iterate(sessionId, first, last, ...(types?.map((type) => prefix + type) ?? []));
-  for (const row of rows) yield decode(db, sessionId, row as unknown as Row);
+  for (const row of rows) yield decode(db, sessionId, row as unknown as Row, toolParts);
 }
 
 function processIsAlive(pid: number) {
@@ -358,7 +380,7 @@ function processIsAlive(pid: number) {
 }
 
 function publishInterruptedTool(db: DatabaseSync, sessionId: string, partId: string) {
-  const current = db.prepare("select data from part where id=? and session_id=?").get(partId, sessionId);
+  const current = statement(db, "select data from part where id=? and session_id=?").get(partId, sessionId);
   if (!current) return;
   const part = JSON.parse(String(current.data));
   if (!part.zpiProvisionalResult && !["running", "pending"].includes(part.state.status)) return;
@@ -394,25 +416,25 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
   recoverCompactions(db, sessionId, processIsAlive);
   const dirty =
     "select json_extract(data,'$') from session_entry where session_id=? and type='zpi/pending_write'";
-  if (!db.prepare(`${dirty} limit 1`).get(sessionId)) return;
-  const unpublished = db
-    .prepare(
-      `select id,json_extract(data,'$.zpiUnpublishedEntry') as marker from message where id in (${dirty}) and json_type(data,'$.zpiUnpublishedEntry')='object' order by sequence`,
-    )
-    .all(sessionId);
+  if (!statement(db, `${dirty} limit 1`).get(sessionId)) return;
+  const unpublished = statement(
+    db,
+    `select id,json_extract(data,'$.zpiUnpublishedEntry') as marker from message where id in (${dirty}) and json_type(data,'$.zpiUnpublishedEntry')='object' order by sequence`,
+  ).all(sessionId);
   for (const row of unpublished) {
     const { ownerPid, stringContent, ...envelope } = JSON.parse(String(row.marker));
     if (processIsAlive(Number(ownerPid))) continue;
     withTransaction(db, () => {
       if (
-        !db
-          .prepare("select 1 from message where id=? and json_type(data,'$.zpiUnpublishedEntry')='object'")
-          .get(row.id)
+        !statement(
+          db,
+          "select 1 from message where id=? and json_type(data,'$.zpiUnpublishedEntry')='object'",
+        ).get(row.id)
       )
         return;
       if (
         (tail(db, sessionId)?.id ?? null) !== envelope.parentId ||
-        db.prepare("select 1 from session_entry where id=?").get(entryKey(sessionId, envelope.id))
+        statement(db, "select 1 from session_entry where id=?").get(entryKey(sessionId, envelope.id))
       ) {
         dropUnpublishedUser(db, sessionId, String(row.id));
         return;
@@ -432,18 +454,20 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
     });
   }
 
-  const rows = db
-    .prepare(`select id,json_extract(data,'$.zpi.writingPid') as pid from message
-    where id in (${dirty}) and json_extract(data,'$.zpi.writingPid') is not null order by sequence`)
-    .all(sessionId);
+  const rows = statement(
+    db,
+    `select id,json_extract(data,'$.zpi.writingPid') as pid from message
+    where id in (${dirty}) and json_extract(data,'$.zpi.writingPid') is not null order by sequence`,
+  ).all(sessionId);
   for (const row of rows) {
     if (processIsAlive(Number(row.pid))) continue;
     withTransaction(db, () => {
       const messageId = String(row.id);
       if (
-        !db
-          .prepare("select 1 from message where id=? and json_extract(data,'$.zpi.writingPid')=?")
-          .get(messageId, row.pid)
+        !statement(db, "select 1 from message where id=? and json_extract(data,'$.zpi.writingPid')=?").get(
+          messageId,
+          row.pid,
+        )
       )
         return;
       const message = readMessage(db, sessionId, { role: "assistant", messageId });
@@ -462,23 +486,23 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
         messageId,
         true,
       );
-      const tools = db
-        .prepare(
-          "select id from part where message_id=? and json_extract(data,'$.type')='tool' order by sequence",
-        )
-        .all(messageId);
+      const tools = statement(
+        db,
+        "select id from part where message_id=? and json_extract(data,'$.type')='tool' order by sequence",
+      ).all(messageId);
       for (const tool of tools) publishInterruptedTool(db, sessionId, String(tool.id));
     });
   }
   // The runtime can exit after publishing the assistant declaration or persisting a tool output
   // but before publishing its separate SDK toolResult entry. Use native facts at that boundary.
-  const unfinished = db
-    .prepare(`select p.id,coalesce(json_extract(p.data,'$.zpiResultPid'),json_extract(m.data,'$.zpi.toolWriterPid')) as pid
+  const unfinished = statement(
+    db,
+    `select p.id,coalesce(json_extract(p.data,'$.zpiResultPid'),json_extract(m.data,'$.zpi.toolWriterPid')) as pid
     from part p join message m on m.id=p.message_id where p.message_id in (${dirty}) and json_extract(p.data,'$.type')='tool'
       and (json_extract(p.data,'$.zpiProvisionalResult')=1 or
         (json_extract(m.data,'$.zpi.toolWriterPid') is not null and json_extract(p.data,'$.state.status') in ('pending','running')))
-    order by m.sequence,p.sequence`)
-    .all(sessionId);
+    order by m.sequence,p.sequence`,
+  ).all(sessionId);
   for (const row of unfinished) {
     if (processIsAlive(Number(row.pid))) continue;
     withTransaction(db, () => publishInterruptedTool(db, sessionId, String(row.id)));

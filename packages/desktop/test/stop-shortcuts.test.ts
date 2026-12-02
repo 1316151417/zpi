@@ -43,6 +43,12 @@ const listeners = new Map<string, (event: Event) => void>();
 const querySelector = vi.fn(() => null as unknown);
 let activeElement: object;
 let cleanup: undefined | (() => void);
+function customStopShortcuts(platform: string) {
+  const settings = defaultShortcuts(platform);
+  settings.bindings["stop-run"] = settings.bindings["send-alternate"];
+  settings.bindings["send-alternate"] = null;
+  return settings;
+}
 function start(stop = vi.fn()) {
   // biome-ignore lint/correctness/useHookAtTopLevel: React hooks are mocked to expose the actual event handlers without a DOM renderer.
   useStopOnEscape(stop);
@@ -60,8 +66,7 @@ describe("stop shortcut event routing", () => {
     mocks.effects.length = 0;
     listeners.clear();
     querySelector.mockReturnValue(null);
-    mocks.settings = defaultShortcuts("darwin");
-    mocks.settings.bindings["stop-run"] = "Shift+Command+Enter";
+    mocks.settings = customStopShortcuts("darwin");
     activeElement = { conversation: "main" };
     vi.stubGlobal("window", { zpi: { platform: "darwin" }, getSelection: () => null });
     vi.stubGlobal("document", {
@@ -87,9 +92,7 @@ describe("stop shortcut event routing", () => {
     "consumes a valid custom stop key before the real editor inserts a newline on %s",
     (platform) => {
       vi.stubGlobal("window", { zpi: { platform }, getSelection: () => null });
-      mocks.settings = defaultShortcuts(platform);
-      mocks.settings.bindings["stop-run"] =
-        platform === "darwin" ? "Shift+Command+Enter" : "Control+Shift+Enter";
+      mocks.settings = customStopShortcuts(platform);
       expect(validateShortcuts(mocks.settings, platform)).toBeUndefined();
       const stop = start();
       class Element {

@@ -45,6 +45,7 @@ import {
   sessionLocator,
   snapshotPlugins,
   supportedThinkingLevels,
+  type TranscriptCopySource,
   validatePluginSnapshot,
   validateTemplate,
   withPluginResources,
@@ -94,11 +95,11 @@ import { type CustomCommandShellRunner, runCustomCommandShell } from "./custom-c
 import { CustomCommandsStore } from "./custom-commands.ts";
 import { DraftStore } from "./draft-store.ts";
 import { ErrorLog } from "./error-log.ts";
-import { copyFileChangeSnapshots, entryFileChange, fileChanges, readFileSnapshot } from "./file-changes.ts";
+import { fileChanges, readFileSnapshot, relocateSnapshotPaths } from "./file-changes.ts";
 import { readFilePreview } from "./file-preview.ts";
 import { applyFileRewind, planFileRewind } from "./file-rewind.ts";
 import type { HistoryIndex, OnHistoryReplaced } from "./history-index.ts";
-import { HistoryPerformance, historyPerformance, sideChatGuard } from "./history-performance.ts";
+import { historyPerformance, sideChatGuard } from "./history-performance.ts";
 import { HistoryStorage, type WorkerHistoryIndex } from "./history-storage.ts";
 import { SessionInputQueue } from "./input-queue.ts";
 import { localFileCandidate } from "./local-file-path.ts";
@@ -118,7 +119,6 @@ import type { SettingsStore } from "./storage.ts";
 import { retryStorageCleanup } from "./storage-cleanup.ts";
 import { TaskGroupsStore } from "./task-groups.ts";
 import { loadTaskHistories } from "./task-state.ts";
-import { stageTranscript } from "./transcript-copy.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
 import {
@@ -480,6 +480,10 @@ export class SessionHost {
       const committed = this.settings.state.db
         .prepare("SELECT 1 FROM agent_db.session WHERE id=?")
         .get(task.id);
+      if (!committed && (task.sideChatInheritance || task.fork) && /^[a-zA-Z0-9_-]+$/.test(task.id)) {
+        if (task.fork) await this.attachments.deleteSession(task.id);
+        await rm(join(this.dir, "agent", "tool-output", task.id), { recursive: true, force: true });
+      }
       this.settings.state.completeIntent(intent.operationId, () => {
         if (!committed) {
           this.settings.state.db
@@ -961,23 +965,24 @@ export class SessionHost {
     }));
   }
   async getTaskSearchChanges(id: string): Promise<TaskSearchChange[]> {
-    const writes = this.recordedChanges(id, null);
+    this.record(id);
+    const index = this.requiredIndex(id);
     const summaries = new Map<string, TaskSearchChange>();
-    const index = this.indexes.get(id);
-    const turns = [...(index?.listRuns() ?? [])].map((run) => run.start.start).sort((a, b) => a - b);
-    const spans = [...(index?.fileChanges() ?? [])];
-    writes.forEach((write, position) => {
-      const previous = summaries.get(write.path);
-      const offset = spans[position]?.start ?? 0;
-      summaries.set(write.path, {
-        path: write.path,
+    const turns = Array.from(index.listRuns(), (run) => run.start.start).reverse();
+    const writes: FileChange[] = [];
+    let turn = -1;
+    for (const { change, offset } of index.fileChanges()) {
+      writes.push(change);
+      while (turn + 1 < turns.length && turns[turn + 1] <= offset) turn++;
+      summaries.set(change.path, {
+        path: change.path,
         added: 0,
         removed: 0,
-        lastTurnIndex: turns.findLastIndex((start) => start <= offset),
-        writeCount: (previous?.writeCount ?? 0) + 1,
+        lastTurnIndex: turn,
+        writeCount: (summaries.get(change.path)?.writeCount ?? 0) + 1,
       });
-    });
-    for (const file of await this.allChanges(id, null)) {
+    }
+    for (const file of await this.allChanges(id, null, {}, writes)) {
       const summary = summaries.get(file.path);
       if (!summary) continue;
       const counts = file.patch ? patchLineCounts(file.patch) : { additions: 0, deletions: 0 };
@@ -1032,10 +1037,10 @@ export class SessionHost {
       forkParentId?: string;
     },
     fork?: {
+      source: TranscriptCopySource;
+      attachmentIds?: string[];
       id: string;
       parentId: string;
-      spool: string;
-      targetEntry?: string;
       userNote?: string;
       task: Partial<TaskState>;
     },
@@ -1083,6 +1088,20 @@ export class SessionHost {
       creation: { task, groupId: options.groupId ?? null },
     });
     try {
+      if (fork) {
+        await relocateSnapshotPaths(
+          Object.values(fork.source.artifacts),
+          join(this.dir, "agent", "tool-output", fork.parentId),
+          join(this.dir, "agent", "tool-output", id),
+        );
+      }
+      if (fork?.attachmentIds?.length) {
+        const relocated = await this.attachments.copyTo(fork.parentId, id, fork.attachmentIds);
+        fork.source.attachmentPaths = Object.fromEntries(relocated);
+        fork.userNote = relocated.size
+          ? `File attachments were copied for this fork. Use these current paths instead of the historical paths:\n${[...relocated].map(([from, to]) => `${JSON.stringify(from)} -> ${JSON.stringify(to)}`).join("\n")}`
+          : undefined;
+      }
       if (!options.parentSessionId && !fork) this.settings.state.taskIndex.reserve(id, cwd, projectId);
       const index = await this.historyStorage.open(
         file,
@@ -1099,10 +1118,9 @@ export class SessionHost {
         options.taskType ?? (options.parentSessionId ? "subagent_child" : undefined),
         fork
           ? {
-              spool: fork.spool,
+              source: fork.source,
               parentId: fork.parentId,
               commandId: operationId,
-              targetEntry: fork.targetEntry,
               userNote: fork.userNote,
             }
           : undefined,
@@ -1121,6 +1139,10 @@ export class SessionHost {
       this.indexes.set(id, index);
       return structuredClone(record);
     } catch (error) {
+      if (fork && !this.settings.state.db.prepare("select 1 from agent_db.session where id=?").get(id)) {
+        if (fork.attachmentIds?.length) await this.attachments.deleteSession(id);
+        await rm(join(this.dir, "agent", "tool-output", id), { recursive: true, force: true });
+      }
       // Leave the intent and file for deterministic recovery; never adopt an orphan by scanning.
       this.errors.write("session.create", error, { sessionId: id });
       throw error;
@@ -1218,13 +1240,7 @@ export class SessionHost {
       if (run) {
         const start = source.seqAtOffset(run.start.start);
         if (start !== undefined) {
-          cutoff = start - 1;
-          for (const item of source.readRange(start + 1, snapshot.endSeq, snapshot, ["message"])) {
-            if (item.entry.type === "message" && item.entry.message.role === "user") {
-              cutoff = item.seq;
-              break;
-            }
-          }
+          cutoff = source.firstUserAfter(start, snapshot.endSeq) ?? start - 1;
         }
       }
     }
@@ -1234,74 +1250,49 @@ export class SessionHost {
     const parentTask = this.settings.state.getTask(id);
     const selection = parentTask?.currentSelection;
     const lastThinkingLevel = parentTask?.lastThinkingLevel ?? inherited.lastThinkingLevel;
-    const inheritedPerformance = new HistoryPerformance();
     const childId = randomUUID();
-    let targetEntry: string | undefined;
-    const entries = function* () {
-      for (const { seq, entry } of source.readRange(1, cutoff, snapshot)) {
-        inheritedPerformance.add(entry);
-        if (entry.type === "message") targetEntry = entry.id;
-        if (entry.type === "message" || entry.type === "compaction") yield entry;
-        else {
-          const state = source.getStateAt({ ...snapshot, endSeq: seq });
-          yield {
-            id: entry.id,
-            parentId: entry.parentId,
-            timestamp: entry.timestamp,
-            type: "custom" as const,
-            customType: "zpi.context_boundary",
-            data: {
-              historyConfiguration: {
-                model: state.model,
-                thinkingLevel: state.thinkingLevel,
-                lastThinkingLevel: state.lastThinkingLevel,
-                hasThinkingEntry: state.hasThinkingEntry,
-              },
-            },
-          };
-        }
-      }
-    };
-    const sourceArtifacts = join(this.dir, "agent", "tool-output", id);
-    const targetArtifacts = join(this.dir, "agent", "tool-output", childId);
-    const staged = await stageTranscript(entries(), async (entry) =>
-      entryFileChange(entry)
-        ? (await copyFileChangeSnapshots([entry], sourceArtifacts, targetArtifacts))[0]
-        : entry,
+    const { totals: inheritedTotals, source: history } = await source.prepareForkAsync(
+      stable,
+      "selection_side_chat",
     );
-    const inheritedTotals = inheritedPerformance.snapshot;
-    try {
-      return await this.createSessionState(
-        parent.projectId,
-        { cwd: this.cwd(parent), parentSessionId: id, taskType: "selection_side_chat" },
-        {
-          id: childId,
-          parentId: id,
-          spool: staged.path,
-          targetEntry,
-          userNote: sideChatGuard,
-          task: {
-            title: "辅助对话",
-            modelPerformanceTotals: inheritedTotals,
-            sideChatInheritance: {
-              version: 1,
-              childGeneration: childId,
-              parentGeneration: stable.generation,
-              parentEndSeq: cutoff,
-              hiddenEndSeq: staged.count + 1,
-              totals: inheritedTotals,
-            },
-            titleState: "generated",
-            draft: false,
-            frozenConfiguration: this.configuration(id),
-            currentSelection: selection,
-            lastThinkingLevel,
-          },
+    return await this.createSessionState(
+      parent.projectId,
+      { cwd: this.cwd(parent), parentSessionId: id, taskType: "selection_side_chat" },
+      {
+        id: childId,
+        parentId: id,
+        source: {
+          ...history,
+          modelSelection: selection
+            ? {
+                providerId: selection.provider,
+                modelId: selection.modelId,
+                options: {
+                  reasoningLevel: toThinking(selection.reasoning, this.settings.getModel(selection)),
+                },
+              }
+            : undefined,
         },
-      );
-    } finally {
-      await staged.close();
-    }
+        userNote: sideChatGuard,
+        task: {
+          title: "辅助对话",
+          modelPerformanceTotals: inheritedTotals,
+          sideChatInheritance: {
+            version: 1,
+            childGeneration: childId,
+            parentGeneration: stable.generation,
+            parentEndSeq: cutoff,
+            hiddenEndSeq: cutoff + 1,
+            totals: inheritedTotals,
+          },
+          titleState: "generated",
+          draft: false,
+          frozenConfiguration: this.configuration(id),
+          currentSelection: selection,
+          lastThinkingLevel,
+        },
+      },
+    );
   }
   async closeSideChat(id: string): Promise<void> {
     if (!this.record(id).parentSessionId || this.configuration(id).subagentProfile)
@@ -2196,29 +2187,16 @@ export class SessionHost {
     const index = this.requiredIndex(id);
     const boundary = runId ? index.findRun(runId) : undefined;
     if (runId && !boundary) return [];
-    const changes: FileChange[] = [];
-    for (const span of index.fileChanges()) {
-      if (
-        boundary &&
-        (span.start < boundary.start.start || span.start >= (boundary.end?.end ?? index.data.size))
-      )
-        continue;
-      for (const entry of index.read(span)) {
-        const change = entryFileChange(entry);
-        if (change) changes.push(change);
-      }
-    }
-    return changes;
+    return Array.from(index.fileChanges(boundary), ({ change }) => change);
   }
   private async allChanges(
     id: string,
     runId: string | null,
     options: { includePatch?: boolean; includeStats?: boolean; maxPatchBytes?: number } = {},
-    path?: string,
+    changes = this.recordedChanges(id, runId),
   ): Promise<DiffItem[]> {
-    const changes = this.recordedChanges(id, runId);
     const job = fileChanges(
-      path === undefined ? changes : changes.filter((change) => change.path === path),
+      changes,
       join(this.dir, "agent", "tool-output", id),
       runId ? "本轮变更" : "任务变更",
       { ...options, signal: this.diffAbort.signal },
@@ -2258,7 +2236,7 @@ export class SessionHost {
     const first = changes[0],
       last = changes.at(-1);
     if (!first || !last) throw new Error("not_found: 此轮文件快照不存在");
-    const entry = (await this.allChanges(id, runId, {}, path))[0];
+    const entry = (await this.allChanges(id, runId, {}, changes))[0];
     const root = join(this.dir, "agent", "tool-output", id);
     let beforeContent: string | null = null,
       afterContent: string | null = null;
@@ -2306,9 +2284,9 @@ export class SessionHost {
       return change.reason ?? "";
     }
     if (!key.startsWith("file:")) throw new Error("not_found: 修改记录不存在");
-    const change = (await this.allChanges(id, runId, {}, key.slice("file:".length))).find(
-      (entry) => entry.id === key,
-    );
+    const path = key.slice("file:".length);
+    const writes = this.recordedChanges(id, runId).filter((entry) => entry.path === path);
+    const change = (await this.allChanges(id, runId, {}, writes)).find((entry) => entry.id === key);
     if (!change) throw new Error("not_found: 修改记录不存在");
     return change.patch ?? change.reason ?? "";
   }
@@ -2607,111 +2585,64 @@ export class SessionHost {
     const { index, start, end } = this.runBoundary(id, runId);
     if (end === undefined) throw new Error("busy: 只能分叉已结束的回复");
     const snapshot = { ...index.snapshot(), endSeq: end };
-    let hasAnswer = false;
-    let status: RunStatus | undefined;
-    for (const { entry } of index.readRange(start, end, snapshot)) {
-      if (entry.type === "message" && entry.message.role === "assistant")
-        hasAnswer =
-          !entry.message.content.some((part) => part.type === "toolCall") &&
-          entry.message.content.some((part) => part.type === "text" && part.text.trim());
-      if (
-        entry.type === "custom" &&
-        entry.customType === "zpi.run" &&
-        isJsonObject(entry.data) &&
-        entry.data.phase === "end"
-      )
-        status = entry.data.status as RunStatus;
-    }
-    if (!hasAnswer) throw new Error("invalid_input: 此回复没有可分叉的完整正文");
+    const answer = index.lastAssistantSince(start, snapshot);
+    if (
+      answer?.type !== "message" ||
+      answer.message.role !== "assistant" ||
+      answer.message.content.some((part) => part.type === "toolCall") ||
+      !answer.message.content.some((part) => part.type === "text" && part.text.trim())
+    )
+      throw new Error("invalid_input: 此回复没有可分叉的完整正文");
+    const ending = index.getTail(snapshot)?.entry;
+    if (
+      ending?.type !== "custom" ||
+      ending.customType !== "zpi.run" ||
+      !isJsonObject(ending.data) ||
+      ending.data.phase !== "end" ||
+      ending.data.runId !== runId
+    )
+      throw new Error("storage: Invalid run end");
+    const status = ending.data.status as RunStatus;
     await this.ensureSessionResources(id);
     const inherited = index.getStateAt(snapshot);
     const childId = randomUUID();
-    let targetEntry: string | undefined;
-    const relocated = new Map<string, string>();
-    const source = function* () {
-      for (const { entry } of index.readRange(1, end, snapshot)) {
-        if (entry.type === "message") targetEntry = entry.id;
-        yield entry;
-      }
-    };
-    const staged = await stageTranscript(source(), async (entry) => {
-      const copied = (
-        await copyFileChangeSnapshots(
-          [entry],
-          join(this.dir, "agent", "tool-output", id),
-          join(this.dir, "agent", "tool-output", childId),
-        )
-      )[0];
-      if (
-        copied.type === "custom" &&
-        copied.customType === "zpi.run" &&
-        isJsonObject(copied.data) &&
-        Array.isArray(copied.data.attachments)
-      ) {
-        const ids = copied.data.attachments.flatMap((image) =>
-          isJsonObject(image) && typeof image.id === "string" ? [image.id] : [],
-        );
-        const paths = await this.attachments.copyTo(id, childId, ids);
-        for (const [from, to] of paths) relocated.set(from, to);
-        for (const image of copied.data.attachments)
-          if (isJsonObject(image) && typeof image.path === "string")
-            image.path = paths.get(image.path) ?? image.path;
-      }
-      if (copied.type === "message" && copied.message.role === "user" && copied.message.userGuide) {
-        const metadata = copied.message.userGuide.attachments;
-        const paths = await this.attachments.copyTo(
-          id,
-          childId,
-          metadata.map((image) => image.id),
-        );
-        for (const [from, to] of paths) relocated.set(from, to);
-        for (const image of metadata) if ("path" in image) image.path = paths.get(image.path) ?? image.path;
-      }
-      return copied;
-    });
-    const userNote = relocated.size
-      ? `File attachments were copied for this fork. Use these current paths instead of the historical paths:\n${[...relocated].map(([from, to]) => `${JSON.stringify(from)} -> ${JSON.stringify(to)}`).join("\n")}`
-      : undefined;
+    const { source, totals, attachmentIds } = await index.prepareForkAsync(snapshot, "fork");
     const model = inherited.model ? this.settings.getModel(inherited.model) : undefined;
-    try {
-      return await this.createSessionState(
-        parent.projectId,
-        { cwd: this.cwd(parent), forkParentId: id, taskType: "fork" },
-        {
-          id: childId,
-          parentId: id,
-          spool: staged.path,
-          targetEntry,
-          userNote,
-          task: {
-            title: forkSessionTitle(parent.title),
-            titleState: "generated",
-            draft: false,
-            status,
-            frozenConfiguration: this.configuration(id),
-            fork: { sessionId: id, runId },
-            currentSelection: inherited.model
-              ? { ...inherited.model, reasoning: toPreset(inherited.thinkingLevel, model) }
-              : this.settings.state.getTask(id)?.currentSelection,
-            lastThinkingLevel: inherited.lastThinkingLevel,
-            ...(parent.worktree
-              ? { worktree: structuredClone(parent.worktree), newWorktree: parent.newWorktree }
-              : {}),
-          },
+    return await this.createSessionState(
+      parent.projectId,
+      { cwd: this.cwd(parent), forkParentId: id, taskType: "fork" },
+      {
+        id: childId,
+        parentId: id,
+        source,
+        attachmentIds,
+        task: {
+          modelPerformanceTotals: totals,
+          title: forkSessionTitle(parent.title),
+          titleState: "generated",
+          draft: false,
+          status,
+          frozenConfiguration: this.configuration(id),
+          fork: { sessionId: id, runId },
+          currentSelection: inherited.model
+            ? { ...inherited.model, reasoning: toPreset(inherited.thinkingLevel, model) }
+            : this.settings.state.getTask(id)?.currentSelection,
+          lastThinkingLevel: inherited.lastThinkingLevel,
+          ...(parent.worktree
+            ? { worktree: structuredClone(parent.worktree), newWorktree: parent.newWorktree }
+            : {}),
         },
-      );
-    } finally {
-      await staged.close();
-    }
+      },
+    );
   }
   async editUserMessage(id: string, runId: string, input: EditUserInput): Promise<EditUserResult> {
     const record = this.record(id);
     if (record.parentSessionId) throw new Error("invalid_input: 辅助对话不支持编辑历史");
     if (this.closing || this.deleting.has(id) || this.updating.has(id) || record.archivedAt != null)
       throw new Error("busy: 任务正在关闭或更新");
-    const { index, start } = this.runBoundary(id, runId);
+    const { index, start, run } = this.runBoundary(id, runId);
     const latest = index.latestRun();
-    if (latest && latest.start.start !== index.findRun(runId)?.start.start)
+    if (latest && latest.start.start !== run.start.start)
       throw new Error("invalid_input: 只能编辑最新一轮用户消息");
     if (input.workspaceMode !== undefined && !["preserve", "rewind"].includes(input.workspaceMode))
       throw new Error("invalid_input: 文件重置参数无效");
@@ -2731,16 +2662,17 @@ export class SessionHost {
       if (parsed.kind === "compact")
         throw new Error("invalid_input: 历史消息不能替换为 /compact 控制命令，请在输入框直接发送");
       const configuredModel = this.settings.getModel(selection);
-      const context = this.manager(id).buildSessionContext({ ...index.snapshot(), endSeq: start - 1 });
       if (
         !configuredModel?.input.includes("image") &&
         (loaded.images.length ||
-          context.messages.some(
-            (message) =>
-              message.role === "user" &&
-              Array.isArray(message.content) &&
-              message.content.some((part) => part.type === "image"),
-          ))
+          this.manager(id)
+            .buildSessionContext({ ...index.snapshot(), endSeq: start - 1 })
+            .messages.some(
+              (message) =>
+                message.role === "user" &&
+                Array.isArray(message.content) &&
+                message.content.some((part) => part.type === "image"),
+            ))
       )
         throw new Error("configuration: 当前模型不支持图片，请选择图片模型或移除附件");
       if (!(await stat(this.cwd(record))).isDirectory()) throw new Error("configuration: 工作目录不可用");
@@ -2750,10 +2682,11 @@ export class SessionHost {
       if (this.closing) throw new Error("busy: 应用正在关闭");
       const manager = this.manager(id);
       const current = this.runBoundary(id, runId);
+      await manager.flushAsync();
       const snapshot = current.index.snapshot();
-      const transcript = function* () {
-        for (const { entry } of current.index.readRange(1, current.start - 1, snapshot)) yield entry;
-      };
+      const startEntry = current.index.read(current.run.start)[0];
+      if (!startEntry) throw new Error("storage: Missing run start");
+      const truncate = () => current.index.truncateRunAsync(snapshot, startEntry.id, runId);
       const preserveEditedInput = async () => {
         const queue = this.inputQueue.get(id);
         recoveryItemId = randomUUID();
@@ -2803,11 +2736,11 @@ export class SessionHost {
         );
         if (plan.conflicts.length) return { conflicts: plan.conflicts };
         await preserveEditedInput();
-        const conflicts = await applyFileRewind(plan, () => manager.replaceEntriesAsync(transcript()));
+        const conflicts = await applyFileRewind(plan, truncate);
         if (conflicts.length) return { conflicts };
       } else {
         await preserveEditedInput();
-        await manager.replaceEntriesAsync(transcript());
+        await truncate();
       }
       await this.plugins.historyChanged(id);
       this.sessions.get(id)?.dispose();

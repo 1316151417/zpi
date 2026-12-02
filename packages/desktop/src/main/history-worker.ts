@@ -3,17 +3,24 @@ import { basename } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
-import type { PromptSystemMessage, SessionEntry, SessionHeader } from "@zpi-dev/coding-agent";
+import type {
+  PromptSystemMessage,
+  SessionEntry,
+  SessionHeader,
+  TranscriptSnapshot,
+} from "@zpi-dev/coding-agent";
 import {
+  copyTranscriptPrefix,
   openSessionDatabase,
   readForkCommand,
   recordForkCommand,
   SessionManager,
   SqliteTranscriptStore,
+  type TranscriptCopySource,
   withTransaction,
 } from "@zpi-dev/coding-agent";
 import { remapSessionEntries } from "../../../coding-agent/src/core/session-manager.ts";
-import { HistoryIndex } from "./history-index.ts";
+import { type DesktopForkType, HistoryIndex } from "./history-index.ts";
 import { readTranscriptEntries } from "./transcript-copy.ts";
 import {
   deleteTranscriptIndex,
@@ -24,14 +31,15 @@ import {
 } from "./transcript-schema.ts";
 
 export interface ForkHistory {
-  spool: string;
+  source: TranscriptCopySource;
   parentId: string;
   commandId: string;
-  targetEntry?: string;
   userNote?: string;
 }
 export type HistoryCommand =
   | { type: "init" | "close" }
+  | { type: "truncate-run"; path: string; snapshot: TranscriptSnapshot; startId: string; runId: string }
+  | { type: "prepare-fork"; path: string; snapshot: TranscriptSnapshot; taskType: DesktopForkType }
   | {
       type: "load" | "flush" | "forget";
       path: string;
@@ -81,10 +89,19 @@ async function execute(command: HistoryCommand): Promise<unknown> {
   switch (command.type) {
     case "init":
       return;
+    case "prepare-fork":
+      return (await indexAt(command.path)).prepareFork(command.snapshot, command.taskType);
     case "create": {
       let index: HistoryIndex;
       if (command.fork) {
         const { fork } = command;
+        const sideChat = command.taskType === "selection_side_chat";
+        if (
+          command.parentId !== fork.parentId ||
+          (!sideChat && command.taskType !== "fork") ||
+          sideChat !== Boolean(fork.source.checkpoints)
+        )
+          throw new Error("storage: Invalid fork source");
         withTransaction(sessions, () => {
           const previous = readForkCommand(sessions, fork.parentId, fork.commandId);
           if (previous && previous !== command.header.id)
@@ -97,28 +114,37 @@ async function execute(command: HistoryCommand): Promise<unknown> {
               command.parentId,
               command.taskType,
             );
-            let parentId: string | null = null;
-            for (const entry of remapSessionEntries(readTranscriptEntries(fork.spool))) {
-              child.append(entry);
-              parentId = entry.id;
-            }
+            const { lastId, targetEntry } = copyTranscriptPrefix(
+              child,
+              fork.parentId,
+              fork.source,
+              sideChat ? "side-chat" : "fork",
+            );
             if (fork.userNote) {
               const now = Date.now();
+              const noteId = randomUUID();
               child.append({
                 type: "message",
-                id: randomUUID(),
-                parentId,
+                id: noteId,
+                parentId: lastId,
                 timestamp: new Date(now).toISOString(),
                 message: { role: "user", timestamp: now, content: fork.userNote },
               });
+              if (sideChat) {
+                sessions
+                  .prepare(`update message set data=json_set(data,'$.visibility','model-only','$.semantics.origin','agent_runtime',
+                  '$.semantics.kind','system_reminder','$.semantics.uiVisibility','hidden','$.semantics.transcriptVisibility','hidden')
+                  where session_id=? and id=(select data->>'$.messageId' from session_entry where id=?)`)
+                  .run(child.sessionId, JSON.stringify([child.sessionId, noteId]));
+              }
             }
             recordForkCommand(
               sessions,
               fork.parentId,
               command.header.id,
-              fork.targetEntry,
+              targetEntry,
               fork.commandId,
-              command.taskType === "selection_side_chat" ? "createSelectionSideSession" : "forkAssistant",
+              sideChat ? "createSelectionSideSession" : "forkAssistant",
             );
           }
         });
@@ -197,6 +223,11 @@ async function execute(command: HistoryCommand): Promise<unknown> {
       deleteIndexes(paths);
       for (const [path, index] of indexes) if (index.getHeader().id === command.taskId) indexes.delete(path);
       return;
+    }
+    case "truncate-run": {
+      const index = await indexAt(command.path);
+      index.truncateRun(command.snapshot, command.startId, command.runId);
+      return index.publishedMetadata();
     }
     case "replace": {
       const index = await indexAt(command.path);

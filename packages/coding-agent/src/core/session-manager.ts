@@ -426,10 +426,10 @@ export class SessionManager {
     }
     const retainedCalls = new Set<string>();
     let contextRestored = false;
-    for (const { seq, entry } of this.store.readRange(start, view.endSeq, view, [
-      "message",
-      "microcompact",
-    ])) {
+    const contextEntries =
+      this.store.readContextRange?.(start, view) ??
+      this.store.readRange(start, view.endSeq, view, ["message", "microcompact"]);
+    for (const { seq, entry } of contextEntries) {
       if (compaction && seq >= compaction.seq && !contextRestored) {
         if (compaction.entry.type === "compaction" && compaction.entry.contextMessage)
           messages.push(compaction.entry.contextMessage);

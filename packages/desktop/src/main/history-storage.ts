@@ -2,9 +2,14 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
-import type { PromptSystemMessage } from "@zpi-dev/coding-agent";
+import type { PromptSystemMessage, TranscriptSnapshot } from "@zpi-dev/coding-agent";
 import { type SessionEntry, type SessionHeader, sessionLocator } from "@zpi-dev/coding-agent";
-import { HistoryIndex, type HistoryMetadata, type OnHistoryReplaced } from "./history-index.ts";
+import {
+  type DesktopForkType,
+  HistoryIndex,
+  type HistoryMetadata,
+  type OnHistoryReplaced,
+} from "./history-index.ts";
 import type { ForkHistory, HistoryCommand } from "./history-worker.ts";
 import { stageTranscript } from "./transcript-copy.ts";
 
@@ -178,6 +183,20 @@ export class WorkerHistoryIndex extends HistoryIndex {
   }
   async appendAsync(entry: SessionEntry): Promise<void> {
     this.adoptMetadata(await this.storage.request({ type: "append", path: this.path, entry }));
+  }
+  prepareForkAsync(snapshot: TranscriptSnapshot, taskType: DesktopForkType) {
+    return this.storage.request<ReturnType<HistoryIndex["prepareFork"]>>({
+      type: "prepare-fork",
+      path: this.path,
+      snapshot,
+      taskType,
+    });
+  }
+  async truncateRunAsync(snapshot: TranscriptSnapshot, startId: string, runId: string) {
+    this.adoptMetadata(
+      await this.storage.request({ type: "truncate-run", path: this.path, snapshot, startId, runId }),
+    );
+    this.onReplaced?.(this.path, this.getHeader());
   }
   async replaceAsync(
     header: SessionHeader,

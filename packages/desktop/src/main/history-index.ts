@@ -4,9 +4,12 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import { contentText, isJsonObject, type UserMessage } from "@zpi-dev/ai";
 import type {
+  HistoryConfiguration,
   IndexedSessionEntry,
   PromptSystemMessage,
+  SnapshotPaths,
   TranscriptContextPlan,
+  TranscriptCopySource,
   TranscriptSnapshot,
   TranscriptState,
   TranscriptStore,
@@ -22,6 +25,7 @@ import {
   SqliteTranscriptStore,
 } from "@zpi-dev/coding-agent";
 import { entryFileChange } from "./file-changes.ts";
+import { HistoryPerformance } from "./history-performance.ts";
 import { readTranscriptRecords } from "./transcript-copy.ts";
 import { deleteTranscriptIndex, ensureTranscriptSchema, transcriptPathKey } from "./transcript-schema.ts";
 import {
@@ -37,6 +41,7 @@ export interface Span {
   end: number;
 }
 export type OnHistoryReplaced = (path: string, header: SessionHeader) => void;
+export type DesktopForkType = "fork" | "selection_side_chat";
 export interface RunBoundary {
   start: Span;
   end?: Span;
@@ -614,6 +619,98 @@ export class HistoryIndex implements TranscriptStore {
     state.lastMessageSeq = Number(last?.seq ?? 0);
     return state;
   }
+  lastAssistantSince(start: number, snapshot: TranscriptSnapshot) {
+    this.check(snapshot);
+    const row = this.one(
+      "SELECT seq,entry_id,length FROM transcript_entries WHERE path=? AND type='message' AND role='assistant' AND seq BETWEEN ? AND ? ORDER BY seq DESC LIMIT 1",
+      start,
+      snapshot.endSeq,
+    );
+    return row ? this.readIndexedEntry(row, snapshot).entry : undefined;
+  }
+  firstUserAfter(start: number, end: number): number | undefined {
+    const row = this.one(
+      "SELECT seq FROM transcript_entries WHERE path=? AND type='message' AND role='user' AND seq>? AND seq<=? ORDER BY seq LIMIT 1",
+      start,
+      end,
+    );
+    return row ? Number(row.seq) : undefined;
+  }
+  private forkCheckpoints(endSeq: number) {
+    const checkpoints: NonNullable<TranscriptCopySource["checkpoints"]> = [];
+    const checkpoint = (seq: number, state: TranscriptState) => {
+      const { model, thinkingLevel, lastThinkingLevel, hasThinkingEntry } = state;
+      const config: HistoryConfiguration = { model, thinkingLevel, lastThinkingLevel, hasThinkingEntry };
+      if (JSON.stringify(config) !== JSON.stringify(checkpoints.at(-1)?.config))
+        checkpoints.push({ seq, config });
+    };
+    checkpoint(0, initialState());
+    for (const row of this.all(
+      "SELECT seq,state FROM transcript_checkpoints WHERE path=? AND seq<=? ORDER BY seq",
+      endSeq,
+    ))
+      checkpoint(Number(row.seq), JSON.parse(String(row.state)));
+    return checkpoints;
+  }
+  prepareFork(snapshot: TranscriptSnapshot, taskType: DesktopForkType) {
+    this.check(snapshot);
+    const sideChat = taskType === "selection_side_chat";
+    const attachmentIds = new Set<string>();
+    const performance = new HistoryPerformance();
+    const artifacts: Record<string, SnapshotPaths> = {};
+    const compactUsage =
+      this.sessionDb.prepare(`select json_extract(data,'$.zpi.usage') as usage from part indexed by part_message_sequence_idx
+      where message_id=? and session_id=? and data->>'$.type'='compaction'`);
+    for (const row of this.sessionDb
+      .prepare(`select e.type,e.data->>'$.role' as role,
+      case when e.data->>'$.customType'='zpi.run' then e.data->>'$.data.phase' end phase,
+      e.data->>'$.messageId' as messageId,e.data->>'$.toolPartId' as partId,
+      case when ? then case
+        when e.data->>'$.customType'='zpi.run' then e.data->'$.data.attachments'
+        when e.data->>'$.role'='user' then m.data->'$.zpi.userGuide.attachments' end end as attachments,
+      m.data->'$.tokens' as tokens,m.data->>'$.zpi.usageAvailable' as available,m.data->>'$.zpi.cacheUsageAvailable' as cache,
+      p.data->>'$.state.metadata.zpi.fields.details.fileChange.beforeFile' as beforeFile,
+      p.data->>'$.state.metadata.zpi.fields.details.fileChange.afterFile' as afterFile,
+      p.data->>'$.state.metadata.zpi.fields.details.fileChange.patchFile' as patchFile
+      from session_entry e indexed by session_entry_session_idx
+      left join message m on m.id=e.data->>'$.messageId' and m.session_id=e.session_id
+      left join part p on p.id=e.data->>'$.toolPartId' and p.session_id=e.session_id
+      where e.session_id=? and e.type glob 'zpi/transcript/*' order by e.rowid limit ?`)
+      .iterate(Number(!sideChat), this.source.sessionId, snapshot.endSeq)) {
+      if (row.attachments) {
+        const attachments: unknown = JSON.parse(String(row.attachments));
+        if (Array.isArray(attachments) || isJsonObject(attachments))
+          for (const item of Object.values(attachments))
+            if (isJsonObject(item) && typeof item.id === "string") attachmentIds.add(item.id);
+      }
+      if (row.phase) performance.runPhase(row.phase);
+      if (row.role === "user") performance.user();
+      if (row.role === "assistant") {
+        const tokens = JSON.parse(String(row.tokens));
+        performance.step({
+          usage: {
+            input: tokens.input,
+            output: tokens.output,
+            cacheRead: tokens.cache.read,
+            cacheWrite: tokens.cache.write,
+          },
+          usageAvailable: row.available === 1,
+          cacheUsageAvailable: row.cache === 1,
+        });
+      }
+      if (row.type === "zpi/transcript/compaction") {
+        const usage = compactUsage.get(row.messageId, this.source.sessionId)?.usage;
+        if (usage) performance.step({ usage: JSON.parse(String(usage)), usageAvailable: true });
+      }
+      const files: SnapshotPaths = {};
+      for (const key of ["beforeFile", "afterFile", "patchFile"] as const)
+        if (typeof row[key] === "string") files[key] = row[key];
+      if (Object.keys(files).length) artifacts[String(row.partId)] = files;
+    }
+    const source: TranscriptCopySource = { snapshot, artifacts };
+    if (sideChat) source.checkpoints = this.forkCheckpoints(snapshot.endSeq);
+    return { source, attachmentIds: [...attachmentIds], totals: performance.snapshot };
+  }
   getTail(snapshot: TranscriptSnapshot): IndexedSessionEntry | undefined {
     this.check(snapshot);
     return this.entryAt(snapshot.endSeq);
@@ -707,6 +804,26 @@ export class HistoryIndex implements TranscriptStore {
           throw new Error("storage: Stale transcript snapshot");
         yield entry;
       }
+    }
+  }
+  *readContextRange(start: number, snapshot: TranscriptSnapshot): Iterable<IndexedSessionEntry> {
+    this.check(snapshot);
+    const expected = this.db
+      .prepare(`select seq,entry_id,length from transcript_entries where path=? and seq between ? and ?
+      and type in ('message','microcompact') order by seq`)
+      .iterate(this.key, start, snapshot.endSeq);
+    try {
+      for (const row of this.source.readContextRange(start, snapshot)) {
+        const next = expected.next().value;
+        if (!next || next.seq !== row.seq || next.entry_id !== row.entry.id)
+          throw new Error("storage: Session index boundary mismatch");
+        this.readBytes += Number(next.length);
+        yield row;
+      }
+      if (!expected.next().done || this.source.generation() !== snapshot.generation)
+        throw new Error("storage: Stale transcript snapshot");
+    } finally {
+      expected.return?.();
     }
   }
   getContextPlan(snapshot: TranscriptSnapshot): TranscriptContextPlan {
@@ -806,11 +923,16 @@ export class HistoryIndex implements TranscriptStore {
       .iterate(this.key))
       yield runBoundary(row as Row);
   }
-  *fileChanges(): Iterable<Span> {
-    for (const row of this.db
-      .prepare("SELECT offset,length FROM transcript_entries WHERE path=? AND file_change=1 ORDER BY seq")
-      .iterate(this.key))
-      yield { start: Number(row.offset), end: Number(row.offset) + Number(row.length) };
+  *fileChanges(run?: RunBoundary) {
+    const snapshot = this.snapshot();
+    const rows = this.db
+      .prepare(`SELECT seq,entry_id,offset,length FROM transcript_entries
+        WHERE path=? AND file_change=1 AND offset>=? AND offset<? ORDER BY seq`)
+      .iterate(this.key, run?.start.start ?? 0, run?.end?.end ?? this.data.size);
+    for (const row of rows) {
+      const change = entryFileChange(this.readIndexedEntry(row as Row, snapshot).entry);
+      if (change) yield { offset: Number(row.offset), change };
+    }
   }
   page(
     before = this.seq + 1,
@@ -888,6 +1010,10 @@ export class HistoryIndex implements TranscriptStore {
           queueItemId: row.queue_item_id === null ? undefined : String(row.queue_item_id),
         }
       : undefined;
+  }
+  truncateRun(snapshot: TranscriptSnapshot, startId: string, runId: string): void {
+    this.source.truncateRun(snapshot, startId, runId);
+    this.trackWrite(() => this.refresh());
   }
   replace(header: SessionHeader, entries: Iterable<SessionEntry>): void {
     const source = this.source;

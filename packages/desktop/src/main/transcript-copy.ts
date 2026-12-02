@@ -5,32 +5,21 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { maxSessionEntryBytes, readTranscriptLines, type SessionEntry } from "@zpi-dev/coding-agent";
 
-/** Relocate artifacts with bounded records; spool IO yields to the main event loop. */
-export async function stageTranscript(
-  source: Iterable<SessionEntry>,
-  transform?: (entry: SessionEntry) => Promise<SessionEntry | undefined>,
-): Promise<{
-  path: string;
-  count: number;
-  close: () => Promise<void>;
-}> {
+/** Stage a replacement transcript for the history worker one bounded record at a time. */
+export async function stageTranscript(source: Iterable<SessionEntry>) {
   const directory = await mkdtemp(join(tmpdir(), "zpi-transcript-copy-"));
   const path = join(directory, "entries.spool");
   const close = () => rm(directory, { recursive: true, force: true });
-  let count = 0;
-  async function* records() {
+  function* records() {
     for (const entry of source) {
-      const next = transform ? await transform(entry) : entry;
-      if (!next) continue;
-      const bytes = Buffer.from(`${JSON.stringify(next)}\n`);
+      const bytes = Buffer.from(`${JSON.stringify(entry)}\n`);
       if (bytes.length - 1 > maxSessionEntryBytes) throw new Error("storage: 复制记录超过大小限制");
-      count++;
       yield bytes;
     }
   }
   try {
     await pipeline(records(), createWriteStream(path, { flags: "wx", mode: 0o600, flush: true }));
-    return { path, count, close };
+    return { path, close };
   } catch (error) {
     await close();
     throw error;

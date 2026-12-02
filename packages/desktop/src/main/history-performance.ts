@@ -1,5 +1,10 @@
 import { isJsonObject } from "@zpi-dev/ai";
-import { type ModelPerformanceTotals, type SessionEntry, SessionPerformance } from "@zpi-dev/coding-agent";
+import {
+  type ModelPerformanceTotals,
+  type PerformanceUsage,
+  type SessionEntry,
+  SessionPerformance,
+} from "@zpi-dev/coding-agent";
 
 export const sideChatGuard =
   "The preceding conversation was inherited from the parent task for reference only. Do not continue the parent's active work automatically; answer only new questions sent in this side chat. Modify the workspace only when the user explicitly asks you to do so in this side chat.";
@@ -12,19 +17,24 @@ export class HistoryPerformance {
     this.stats = new SessionPerformance(() => {}, initial);
   }
   add(entry: SessionEntry): void {
-    if (entry.type === "custom" && entry.customType === "zpi.run" && isJsonObject(entry.data)) {
-      if (entry.data.phase === "start") {
-        this.stats.begin();
-        this.inRun = true;
-      }
-      if (entry.data.phase === "end") this.inRun = false;
+    if (entry.type === "custom" && entry.customType === "zpi.run" && isJsonObject(entry.data))
+      this.runPhase(entry.data.phase);
+    if (entry.type === "message" && entry.message.role === "user") this.user();
+    if (entry.type === "message" && entry.message.role === "assistant") this.step(entry.message);
+    if (entry.type === "compaction" && entry.usage) this.step({ usage: entry.usage, usageAvailable: true });
+  }
+  runPhase(phase: unknown) {
+    if (phase === "start") {
+      this.stats.begin();
+      this.inRun = true;
     }
-    if (entry.type === "message") {
-      if (entry.message.role === "user" && !this.inRun) this.stats.begin();
-      if (entry.message.role === "assistant") this.stats.request().finish(false, entry.message);
-    }
-    if (entry.type === "compaction" && entry.usage)
-      this.stats.request().finish(false, { usage: entry.usage, usageAvailable: true });
+    if (phase === "end") this.inRun = false;
+  }
+  user() {
+    if (!this.inRun) this.stats.begin();
+  }
+  step(message: PerformanceUsage) {
+    this.stats.request().finish(false, message);
   }
   get snapshot(): ModelPerformanceTotals {
     return this.stats.snapshot;

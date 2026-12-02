@@ -63,6 +63,8 @@ export interface TranscriptStore {
     snapshot: TranscriptSnapshot,
     types?: readonly SessionEntry["type"][],
   ): Iterable<IndexedSessionEntry>;
+  /** Consumed synchronously while constructing one model request. */
+  readContextRange?(start: number, snapshot: TranscriptSnapshot): Iterable<IndexedSessionEntry>;
   getContextPlan(snapshot: TranscriptSnapshot): TranscriptContextPlan;
   /** Each group contains only an unresolved journal's updates, anchor and canonical turn. */
   readUnresolvedToolJournals(snapshot: TranscriptSnapshot): Iterable<SessionEntry[]>;

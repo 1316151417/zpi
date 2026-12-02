@@ -1,12 +1,14 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
+import { emptyAssistant } from "@zpi-dev/ai";
 import { type SessionEntry, SessionManager } from "@zpi-dev/coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
+import { fakeModel } from "../../../tests/fake-server.ts";
 import { HistoryStorage } from "../src/main/history-storage.ts";
 import { readHistory } from "./helpers/history-reader.ts";
 
@@ -218,20 +220,20 @@ it("removes the replacement spool after worker exit, preserves the old history, 
 it.each([
   ["fork", "forkAssistant"],
   ["selection_side_chat", "createSelectionSideSession"],
-])(
+] as const)(
   "replays a durable %s acknowledgement after restart without copying the history again",
   async (taskType, resultType) => {
     const { dir, storage, index } = await fixture();
     const childId = "child";
     const header = { ...index.getHeader(), id: childId };
-    const spool = join(dir, "fork.spool");
-    await writeFile(spool, `${JSON.stringify(entry("turn"))}\n`);
-    const fork = { spool, parentId: "task", commandId: "retry" };
+    await index.appendAsync(entry("source"));
+    const { source } = await index.prepareForkAsync(index.snapshot(), taskType);
+    const fork = { source, parentId: "task", commandId: "retry" };
     const child = await storage.open("", undefined, header, fork.parentId, taskType, fork);
     expect(child.snapshot().endSeq).toBe(1);
     const messageId = child.getTail(child.snapshot())?.entry.id;
     await storage.close();
-    await rm(spool);
+    source.snapshot.generation = "discarded-generation";
 
     const restarted = new HistoryStorage(join(dir, "history.sqlite"));
     cleanup.push(() => restarted.close());
@@ -250,3 +252,165 @@ it.each([
     }
   },
 );
+
+it("copies only the selected prefix, preserving native JSON fields and rolling back an interrupted batch", async () => {
+  const { storage, index } = await fixture();
+  const body = "private payload ".repeat(20_000);
+  await index.appendAsync({
+    ...entry("first"),
+    type: "message",
+    message: { role: "user", timestamp: 1, content: body },
+  });
+  const { source } = await index.prepareForkAsync(index.snapshot(), "selection_side_chat");
+  await index.appendAsync(entry("excluded", "first"));
+  const db = new DatabaseSync(storage.sessionDatabase);
+  cleanup.push(() => db.close());
+  db.exec(`update part set data=json_set(data,'$.legacy',json('{"unknown":null}'));
+    create trigger reject_child before insert on session_entry
+    when new.session_id='child' and new.type='zpi/transcript/message'
+    begin select raise(abort,'interrupted copy'); end`);
+  const make = () =>
+    storage.open("", undefined, { ...index.getHeader(), id: "child" }, "task", "selection_side_chat", {
+      source,
+      parentId: "task",
+      commandId: "atomic",
+      userNote: "boundary",
+    });
+  await expect(make()).rejects.toThrow("interrupted copy");
+  for (const table of ["session", "message", "part", "session_entry"]) {
+    const key = table === "session" ? "id" : "session_id";
+    expect(db.prepare(`select count(*) as n from ${table} where ${key}='child'`).get()?.n).toBe(0);
+  }
+  expect(db.prepare("select count(*) as n from session_entry where type='v4/command_fact'").get()?.n).toBe(0);
+  db.exec("drop trigger reject_child");
+  const child = await make();
+  expect(child.snapshot().endSeq).toBe(2);
+  const select =
+    db.prepare(`select m.id,m.data->>'$.visibility' as visibility,p.id as part,p.data->>'$.text' as text,
+    json_type(p.data,'$.legacy.unknown') as extra from message m join part p on m.id=p.message_id
+    where m.session_id=? order by m.sequence`);
+  const [original] = select.all("task");
+  const [copy, guard] = select.all("child");
+  expect(copy).toMatchObject({ text: body, extra: "null", visibility: "model-only" });
+  expect(guard).toMatchObject({ text: "boundary", visibility: "model-only" });
+  expect(copy.id).not.toBe(original.id);
+  expect(copy.part).not.toBe(original.part);
+  expect(original.visibility).toBeNull();
+});
+
+it("rejects a replaced generation between file preparation and a side chat commit", async () => {
+  const { storage, index, manager } = await fixture();
+  await index.appendAsync(entry("old"));
+  const { source } = await index.prepareForkAsync(index.snapshot(), "selection_side_chat");
+  await manager.replaceEntriesAsync([entry("new")]);
+  await expect(
+    storage.open("", undefined, { ...index.getHeader(), id: "child" }, "task", "selection_side_chat", {
+      source,
+      parentId: "task",
+      commandId: "stale",
+    }),
+  ).rejects.toThrow("Stale side chat source");
+});
+
+it("remaps native tool and attachment IDs while replaying the original provider call and respecting the result boundary", async () => {
+  const { storage, manager, index } = await fixture();
+  const db = new DatabaseSync(storage.sessionDatabase, { readOnly: true });
+  cleanup.push(() => db.close());
+  await manager.appendMessageAsync({ role: "user", content: "inspect", timestamp: 1 });
+  const call = {
+    type: "toolCall" as const,
+    id: "provider-call",
+    name: "inspect",
+    arguments: { path: "one" },
+  };
+  await manager.appendMessageAsync({
+    ...emptyAssistant(fakeModel("")),
+    content: [call],
+    stopReason: "toolUse",
+  });
+  const { source: before } = await index.prepareForkAsync(index.snapshot(), "selection_side_chat");
+  const result = {
+    role: "toolResult" as const,
+    toolName: "inspect",
+    toolCallId: call.id,
+    isError: false,
+    timestamp: 2,
+    content: [{ type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" }],
+  };
+  await manager.appendMessageAsync(result);
+  const { source: after } = await index.prepareForkAsync(index.snapshot(), "selection_side_chat");
+  const create = (id: string, source: typeof before) =>
+    storage.open("", undefined, { ...index.getHeader(), id }, "task", "selection_side_chat", {
+      source,
+      parentId: "task",
+      commandId: id,
+    });
+  const [early, complete] = await Promise.all([create("early", before), create("complete", after)]);
+  const tool = db.prepare(`select id,message_id,data->>'$.callID' as native,data->>'$.state.status' as status,
+    data->>'$.state.attachments[0].id' as attachment,data->>'$.state.attachments[0].messageID' as owner,
+    data->>'$.state.attachments[0].sessionID' as session from part where session_id=? and data->>'$.type'='tool'`);
+  const first = tool.get("early"),
+    second = tool.get("complete");
+  expect(first).toMatchObject({ status: "pending", attachment: null });
+  expect(second).toMatchObject({
+    status: "completed",
+    attachment: expect.any(String),
+    owner: second?.message_id,
+    session: "complete",
+  });
+  expect(new Set([call.id, first?.native, second?.native]).size).toBe(3);
+  expect(SessionManager.fromStore(early).buildSessionContext().messages.at(-1)).toMatchObject({
+    content: [call],
+  });
+  expect(complete.getTail(complete.snapshot())?.entry).toMatchObject({ message: result });
+  expect(
+    db
+      .prepare(
+        `select data->>'$.metadata.forkOrigin.targetMessageId' as target from session_entry where id=?`,
+      )
+      .get("v4_command_fact:child:task:complete")?.target,
+  ).toBe(tool.get("task")?.message_id);
+});
+
+it("rewinds only the latest run atomically and preserves prior promoted message identities", async () => {
+  const { index, storage, manager } = await fixture();
+  const db = new DatabaseSync(storage.sessionDatabase);
+  cleanup.push(() => db.close());
+  const user = (inputId: string) => ({ role: "user" as const, content: inputId, timestamp: 1, inputId });
+  for (const name of ["keep", "edit"]) {
+    await manager.appendCustomEntryAsync("zpi.run", { phase: "start", runId: name, text: name });
+    await index.admitInput(user(name), "startNow");
+    await manager.appendMessageAsync(user(name));
+  }
+  // Composer settings and manual titles are desktop state, independent of the edited turn.
+  const selection = JSON.stringify({ modelSelection: { providerId: "custom", modelId: "current" } });
+  db.prepare(
+    "insert into session_entry(id,session_id,type,time_created,time_updated,data) values('task:runtime-model-selection','task','runtime/model_selection',1,1,?)",
+  ).run(selection);
+  db.exec("update session set title='My task', title_source='custom' where id='task'");
+  const snapshot = index.snapshot();
+  const retained = db.prepare("select promoted_message_id id from session_input where id='keep'").get()?.id;
+  const entries = Array.from(index.readRange(1, 4, snapshot));
+  const truncate = () => index.truncateRunAsync(snapshot, entries[2].entry.id, "edit");
+  await expect(index.truncateRunAsync(snapshot, entries[0].entry.id, "keep")).rejects.toThrow("Stale run");
+  db.exec(
+    "create trigger fail_generation before insert on session_entry when new.type='zpi/generation' begin select raise(abort,'generation fault'); end",
+  );
+  await expect(truncate()).rejects.toThrow("generation fault");
+  expect(index.snapshot()).toEqual(snapshot);
+  expect(db.prepare("select count(*) n from message").get()?.n).toBe(2);
+  db.exec("drop trigger fail_generation");
+  await truncate();
+  expect(index.snapshot().generation).not.toBe(snapshot.generation);
+  expect(
+    db.prepare("select data from session_entry where id='task:runtime-model-selection'").get()?.data,
+  ).toBe(selection);
+  expect(db.prepare("select title from session where id='task'").get()?.title).toBe("My task");
+  expect(index.snapshot().endSeq).toBe(2);
+  expect(db.prepare("select id from message").get()?.id).toBe(retained);
+  expect(
+    db.prepare("select status,promoted_message_id from session_input where id='edit'").get(),
+  ).toMatchObject({ status: "discarded", promoted_message_id: null });
+  expect((await storage.open(index.path)).snapshot()).toEqual(index.snapshot());
+  await expect(truncate()).rejects.toThrow("Stale transcript");
+});

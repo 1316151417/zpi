@@ -28,7 +28,7 @@ export {
 } from "./core/legacy-sessions.ts";
 export { type MarkdownFrontmatter, parseMarkdownFrontmatter } from "./core/markdown.ts";
 export * from "./core/mentions.ts";
-export type { ModelPerformance, ModelPerformanceTotals } from "./core/model-performance.ts";
+export type { ModelPerformance, ModelPerformanceTotals, PerformanceUsage } from "./core/model-performance.ts";
 export { modelPerformance, SessionPerformance, validPerformanceTotals } from "./core/model-performance.ts";
 export type {
   MediaProjectionContext,
@@ -51,6 +51,12 @@ export type { CreateAgentSessionOptions, CreateAgentSessionResult } from "./core
 export { createAgentSession } from "./core/sdk.ts";
 export type { SessionContext, SessionEntry, SessionHeader } from "./core/session-manager.ts";
 export { SessionManager } from "./core/session-manager.ts";
+export {
+  copyTranscriptPrefix,
+  type HistoryConfiguration,
+  type SnapshotPaths,
+  type TranscriptCopySource,
+} from "./core/session-sqlite/copy.ts";
 export { openSessionDatabase, withTransaction } from "./core/session-sqlite/database.ts";
 export { sdkChildSessionId } from "./core/session-sqlite/entries.ts";
 export {

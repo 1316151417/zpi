@@ -2,11 +2,11 @@ import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createEditTool, type FileChange, type SessionEntry } from "@zpi-dev/coding-agent";
 import { createTwoFilesPatch } from "diff";
-import { expect, test, vi } from "vitest";
+import { assert, expect, test, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { recordFileChange } from "../../coding-agent/src/core/tools/file-change.ts";
 import * as changesModule from "../src/main/file-changes.ts";
-import { copyFileChangeSnapshots, entryFileChange, fileChanges } from "../src/main/file-changes.ts";
+import { entryFileChange, fileChanges, relocateSnapshotPaths } from "../src/main/file-changes.ts";
 import { projectEvent } from "../src/main/projection.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
@@ -192,14 +192,29 @@ test("forked binary snapshots preserve original bytes and do not rewrite parent 
       },
     },
   };
-  const [copied] = await copyFileChangeSnapshots([entry], source, target);
-  const change = entryFileChange(copied);
-  expect(change?.failed).toBe(true);
-  expect(change?.beforeFile).toBe(join(target, "binary.before"));
-  expect(change?.afterFile).toBe(join(target, "binary.after"));
+  const change = entryFileChange(entry);
+  assert(change);
+  await relocateSnapshotPaths([change], source, target);
+  expect(change.failed).toBe(true);
+  expect(change.beforeFile).toBe(join(target, "binary.before"));
+  expect(change.afterFile).toBe(join(target, "binary.after"));
   expect(await readFile(join(target, "binary.before"))).toEqual(before);
   expect(await readFile(join(target, "binary.after"))).toEqual(after);
   expect(entryFileChange(entry)).toMatchObject({ beforeFile, afterFile });
+});
+
+test("forked snapshots with the same legacy basename keep both files", async () => {
+  const { dir } = await fixture();
+  const source = join(dir, "source"),
+    target = join(dir, "fork");
+  await mkdir(join(source, "earlier"), { recursive: true });
+  const change = { beforeFile: join(source, "earlier", "snapshot"), afterFile: join(source, "snapshot") };
+  await writeFile(change.beforeFile, "before");
+  await writeFile(change.afterFile, "after");
+  await relocateSnapshotPaths([change], source, target);
+  expect(change.beforeFile).not.toBe(change.afterFile);
+  expect(await readFile(change.beforeFile, "utf8")).toBe("before");
+  expect(await readFile(change.afterFile, "utf8")).toBe("after");
 });
 
 test("missing and out-of-bounds legacy patches retain diagnostics without dropping valid changes", async () => {
