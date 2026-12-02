@@ -22,6 +22,7 @@ import {
   writeToolResult,
 } from "./messages.ts";
 
+import { historyReference } from "./pinned-history.ts";
 import { saveModelSelection } from "./runtime-entries.ts";
 
 const prefix = "zpi/transcript/";
@@ -116,7 +117,7 @@ function tail(db: DatabaseSync, sessionId: string) {
 }
 
 export function tailSequence(db: DatabaseSync, sessionId: string): number {
-  return Number(tail(db, sessionId)?.seq ?? 0);
+  return Number(tail(db, sessionId)?.seq ?? historyReference(db, sessionId)?.endSeq ?? 0);
 }
 
 function firstInputTitle(message: UserMessage) {
@@ -171,12 +172,18 @@ export function appendEntry(
   if (!isSessionEntry(entry) || Buffer.byteLength(JSON.stringify(entry)) > maxSessionEntryBytes)
     throw new Error("Invalid session entry or exceeds 8 MiB");
   const nextSequence = () => {
-    if (statement(db, "select 1 from session_entry where id=?").get(entryKey(sessionId, entry.id)))
-      throw new EntryConflict("Duplicate session entry IDs");
+    const conflict = statement(
+      db,
+      `select 1 from session_entry where id=? union all
+      select 1 from session_entry p join session_entry e on e.id=json_array(p.data->>'$.source',?)
+      where p.id=? and e.data->>'$.seq'<=p.data->>'$.endSeq' limit 1`,
+    ).get(entryKey(sessionId, entry.id), entry.id, `${sessionId}:pinned-history`);
+    if (conflict) throw new EntryConflict("Duplicate session entry IDs");
     const last = tail(db, sessionId);
-    if ((last?.id ?? null) !== entry.parentId)
+    const pin = !last ? historyReference(db, sessionId) : undefined;
+    if ((last?.id ?? pin?.lastId ?? null) !== entry.parentId)
       throw new EntryConflict("Invalid session entry chain: parent changed");
-    return Number(last?.seq ?? 0) + 1;
+    return Number(last?.seq ?? pin?.endSeq ?? 0) + 1;
   };
   // Live assistant output is written part by part before the terminal info update. Forks, migration,
   // and compact bundles already own their transaction. The public entry becomes visible with completion.
@@ -317,9 +324,12 @@ function physicalRow(
 ): number | undefined {
   if (!last || seq < 1 || seq > Number(last.seq)) return undefined;
   if (seq === last.seq) return Number(last.rowid);
-  const first = statement(db, `select rowid ${timelineRows} order by rowid limit 1`).get(sessionId);
-  if (!first) return undefined;
-  let low = Number(first.rowid) + seq - 1;
+  const first = statement(
+    db,
+    `select rowid,data->>'$.seq' as seq ${timelineRows} order by rowid limit 1`,
+  ).get(sessionId);
+  if (!first || seq < Number(first.seq)) return undefined;
+  let low = Number(first.rowid) + seq - Number(first.seq);
   let high = Number(last.rowid) - (Number(last.seq) - seq);
   const seek = statement(
     db,

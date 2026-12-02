@@ -85,6 +85,8 @@ export function validateTask(value: unknown, id: string): asserts value is TaskS
       object(v) &&
       v.version === 1 &&
       nonempty(v.childGeneration) &&
+      (v.sourceSessionId === undefined ||
+        (typeof v.sourceSessionId === "string" && /^[a-zA-Z0-9_-]+$/.test(v.sourceSessionId))) &&
       integer(v.hiddenEndSeq) &&
       (v.parentGeneration === undefined || nonempty(v.parentGeneration)) &&
       (v.parentEndSeq === undefined || integer(v.parentEndSeq)) &&

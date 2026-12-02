@@ -1,7 +1,8 @@
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { emptyAssistant } from "@zpi-dev/ai";
 import { SessionManager } from "@zpi-dev/coding-agent";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { chunk, done, fakeModel, send } from "../../../tests/fake-server.ts";
 import { StreamingToolJournal } from "../../coding-agent/src/core/streaming-tool-journal.ts";
 import { SessionHost } from "../src/main/session-host.ts";
@@ -123,4 +124,35 @@ it("directly creates a side chat after crash recovery without dropping known jou
     ),
   ).toBe(true);
   expect(f.server.requests).toHaveLength(1);
+});
+
+it("recovers a committed side chat after catalog publication failed and the parent was deleted", async () => {
+  const f = await fixture((_, res) => done(res));
+  const parent = await f.host.createSession(f.a.id);
+  const file = await f.host.importAttachment(parent.id, "proof.txt", Buffer.from("immutable payload"));
+  if (!("path" in file)) throw new Error("Missing file attachment");
+  await f.host.startRun({
+    sessionId: parent.id,
+    text: "original input with attachment",
+    attachments: [file.id],
+  });
+  await f.host.activeRuns.get(parent.id)?.done;
+  vi.spyOn(f.settings.state, "completeIntent").mockImplementationOnce(() => {
+    throw new Error("catalog unavailable");
+  });
+  await expect(f.host.createSideChat(parent.id)).rejects.toThrow("catalog unavailable");
+  const id = f.settings.state.listIntents().find((intent) => intent.kind === "create")?.taskId;
+  if (!id) throw new Error("Missing side chat creation intent");
+  await f.host.deleteSession(parent.id);
+  await f.host.close();
+  const host = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
+  cleanup.push(() => host.close());
+  await host.init();
+  expect(host.listRecentSessions().map((s) => s.id)).toContain(id);
+  expect(await readFile(file.path, "utf8")).toBe("immutable payload");
+  await host.startRun({ sessionId: id, text: "continued after restart" });
+  await host.activeRuns.get(id)?.done;
+  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("original input with attachment");
+  await host.deleteSession(id);
+  await expect(readFile(file.path)).rejects.toMatchObject({ code: "ENOENT" });
 });

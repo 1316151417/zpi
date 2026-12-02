@@ -53,7 +53,9 @@ export type { SessionContext, SessionEntry, SessionHeader } from "./core/session
 export { SessionManager } from "./core/session-manager.ts";
 export {
   copyTranscriptPrefix,
+  deleteHistorySession,
   type HistoryConfiguration,
+  pinSideHistory,
   type SnapshotPaths,
   type TranscriptCopySource,
 } from "./core/session-sqlite/copy.ts";

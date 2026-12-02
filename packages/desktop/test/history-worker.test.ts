@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { emptyAssistant } from "@zpi-dev/ai";
-import { type SessionEntry, SessionManager } from "@zpi-dev/coding-agent";
+import { type SessionEntry, SessionManager, SqliteTranscriptStore } from "@zpi-dev/coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
 import { HistoryStorage } from "../src/main/history-storage.ts";
@@ -253,7 +253,39 @@ it.each([
   },
 );
 
-it("copies only the selected prefix, preserving native JSON fields and rolling back an interrupted batch", async () => {
+it("retains inherited usage without indexing the assistant body and clears it at a local compaction", async () => {
+  const { storage, index, manager } = await fixture();
+  const answer = emptyAssistant(fakeModel(""));
+  answer.content = [{ type: "text", text: "parent-only answer" }];
+  answer.usageAvailable = answer.cacheUsageAvailable = true;
+  answer.usage = { ...answer.usage, input: 10, cacheRead: 90, totalTokens: 100 };
+  await manager.appendMessageAsync(answer);
+  await manager.appendMessageAsync(answer);
+  const { source } = await index.prepareForkAsync(index.snapshot(), "selection_side_chat");
+  const child = await storage.open(
+    "",
+    undefined,
+    { ...index.getHeader(), id: "child" },
+    "task",
+    "selection_side_chat",
+    { source, parentId: "task", commandId: "fork", userNote: "guard" },
+  );
+  const reopened = await storage.open(child.path);
+  expect(reopened.data).toMatchObject({ cacheRead: 180, cacheInput: 200 });
+  expect(reopened.getState().usage).toMatchObject({ message: { content: [], usage: answer.usage } });
+  expect(reopened.searchIndexText()).toBe("");
+  const inherited = reopened.readRange(1, 3, reopened.snapshot());
+  const first = inherited.next().value;
+  if (!first) throw new Error("Missing inherited answer");
+  const local = SessionManager.fromStore(reopened);
+  await local.appendCompactionAsync("local summary", first.entry.id);
+  expect(reopened.getState().usage).toBeUndefined();
+  expect(reopened.data.cacheInput).toBe(0);
+  await local.replaceEntriesAsync(local.iterateEntries());
+  expect(() => inherited.next()).toThrow(/Stale/);
+});
+
+it("pins only the selected prefix and rolls back a failed child creation", async () => {
   const { storage, index } = await fixture();
   const body = "private payload ".repeat(20_000);
   await index.appendAsync({
@@ -290,11 +322,12 @@ it("copies only the selected prefix, preserving native JSON fields and rolling b
     json_type(p.data,'$.legacy.unknown') as extra from message m join part p on m.id=p.message_id
     where m.session_id=? order by m.sequence`);
   const [original] = select.all("task");
-  const [copy, guard] = select.all("child");
-  expect(copy).toMatchObject({ text: body, extra: "null", visibility: "model-only" });
-  expect(guard).toMatchObject({ text: "boundary", visibility: "model-only" });
-  expect(copy.id).not.toBe(original.id);
-  expect(copy.part).not.toBe(original.part);
+  expect(select.all("child")).toEqual([
+    expect.objectContaining({ text: "boundary", visibility: "model-only" }),
+  ]);
+  expect(original).toMatchObject({ text: body, extra: "null" });
+  expect(child.readEntryById("first", child.snapshot())?.entry).toMatchObject({ message: { content: body } });
+  expect(child.readEntryById("excluded", child.snapshot())).toBeUndefined();
   expect(original.visibility).toBeNull();
 });
 
@@ -312,7 +345,7 @@ it("rejects a replaced generation between file preparation and a side chat commi
   ).rejects.toThrow("Stale side chat source");
 });
 
-it("remaps native tool and attachment IDs while replaying the original provider call and respecting the result boundary", async () => {
+it("shares native tool results while keeping each child at its own published boundary", async () => {
   const { storage, manager, index } = await fixture();
   const db = new DatabaseSync(storage.sessionDatabase, { readOnly: true });
   cleanup.push(() => db.close());
@@ -349,16 +382,25 @@ it("remaps native tool and attachment IDs while replaying the original provider 
   const tool = db.prepare(`select id,message_id,data->>'$.callID' as native,data->>'$.state.status' as status,
     data->>'$.state.attachments[0].id' as attachment,data->>'$.state.attachments[0].messageID' as owner,
     data->>'$.state.attachments[0].sessionID' as session from part where session_id=? and data->>'$.type'='tool'`);
-  const first = tool.get("early"),
-    second = tool.get("complete");
-  expect(first).toMatchObject({ status: "pending", attachment: null });
-  expect(second).toMatchObject({
-    status: "completed",
-    attachment: expect.any(String),
-    owner: second?.message_id,
-    session: "complete",
-  });
-  expect(new Set([call.id, first?.native, second?.native]).size).toBe(3);
+  expect(tool.get("early")).toBeUndefined();
+  expect(tool.get("complete")).toBeUndefined();
+  const expectedEarly = SessionManager.fromStore(early).buildSessionContext().messages;
+  const expectedComplete = SessionManager.fromStore(complete).buildSessionContext().messages;
+  expect(expectedEarly).toHaveLength(2);
+  expect(expectedComplete).toHaveLength(3);
+  const originalTool = tool.get("task");
+  // Keep a reader paused on the live parent while another connection archives that generation.
+  const reader = new SqliteTranscriptStore(db, "complete", storage.sessionDatabase);
+  const cursor = reader.readContextRange(1, reader.snapshot())[Symbol.iterator]();
+  const first = cursor.next().value;
+  expect(first?.entry.type).toBe("message");
+  reader.getStateAt(reader.snapshot());
+  await manager.replaceEntriesAsync([entry("replacement")]);
+  const rest = Array.from({ [Symbol.iterator]: () => cursor }, (row) => row.entry);
+  expect(rest.map((entry) => entry.type === "message" && entry.message)).toEqual(expectedComplete.slice(1));
+  expect(db.prepare("select count(*) as n from session where task_type='history_snapshot'").get()?.n).toBe(1);
+  expect(SessionManager.fromStore(early).buildSessionContext().messages).toEqual(expectedEarly);
+  expect(SessionManager.fromStore(complete).buildSessionContext().messages).toEqual(expectedComplete);
   expect(SessionManager.fromStore(early).buildSessionContext().messages.at(-1)).toMatchObject({
     content: [call],
   });
@@ -369,7 +411,7 @@ it("remaps native tool and attachment IDs while replaying the original provider 
         `select data->>'$.metadata.forkOrigin.targetMessageId' as target from session_entry where id=?`,
       )
       .get("v4_command_fact:child:task:complete")?.target,
-  ).toBe(tool.get("task")?.message_id);
+  ).toBe(originalTool?.message_id);
 });
 
 it("rewinds only the latest run atomically and preserves prior promoted message identities", async () => {

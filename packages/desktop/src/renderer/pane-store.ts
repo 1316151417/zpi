@@ -390,7 +390,7 @@ export async function openSideChat(parentId: string, reference?: ConversationSel
           if (current()) await loadSideChat(record.id, current);
           const parent = useStore.getState().sessions.get(parentId);
           if (!current() || !parent || parent.archivedAt != null || ownerDeleted(parentId)) {
-            await closeSideChat(record.id);
+            await releaseSideChatTab(parentId, record.id);
             await closeTab(tabId);
             return;
           }
@@ -404,7 +404,7 @@ export async function openSideChat(parentId: string, reference?: ConversationSel
           }));
           return record.id;
         } catch (error) {
-          if (created) await closeSideChat(created).catch(report);
+          if (created) await releaseSideChatTab(parentId, created).catch(report);
           const stillOpen = current();
           await closeTab(tabId);
           if (stillOpen) throw error;
@@ -741,6 +741,10 @@ export async function deleteSessionWithPanes(sessionId: string) {
     recentClosed: usePane.getState().recentClosed.filter(({ tab }) => tabOwner(tab) !== sessionId),
   });
 }
+async function releaseSideChatTab(parent: string, child: string) {
+  if (ownerDeleted(parent)) retainedSessionViews.delete(child);
+  else await closeSideChat(child);
+}
 export async function closeTab(id: string) {
   const state = usePane.getState(),
     tab = state.tabs.find((t) => t.id === id);
@@ -760,9 +764,7 @@ export async function closeTab(id: string) {
   }
   if (tab.type === "browser") unwrap(await window.zpi.closeBrowser(id));
   if (tab.type === "subagent") retainedSessionViews.delete(tab.childSessionId);
-  if (tab.type === "side-chat") {
-    await closeSideChat(tab.childSessionId);
-  }
+  if (tab.type === "side-chat") await releaseSideChatTab(tab.sessionId, tab.childSessionId);
   const current = usePane.getState();
   const tabs = current.tabs.filter((item) => item.id !== id);
   const preferences = new Map(current.preferences);

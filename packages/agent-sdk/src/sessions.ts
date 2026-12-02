@@ -528,16 +528,29 @@ async function messagePage(
     entries.push(record.entry);
   };
   if (parent) appendRow(parent.id);
-  const query =
-    db.prepare(`select json_extract(data,'$.id') as id from session_entry where session_id=? and type='zpi/transcript/message'
-    and json_extract(data,'$.seq')<=? and (? or json_extract(data,'$.role')<>'system') order by rowid limit ? offset ?`);
-  for (const row of query.iterate(
-    sessionId,
-    snapshot.endSeq,
-    Number(options.includeSystemMessages === true),
-    options.limit ?? -1,
-    options.offset ?? 0,
-  ))
+  const rows = `select data->>'$.id' id,data->>'$.seq' seq from session_entry
+    where session_id=? and type='zpi/transcript/message' and data->>'$.seq'<=?
+    and (? or data->>'$.role'<>'system')`;
+  const includeSystem = Number(options.includeSystemMessages === true);
+  const local = [sessionId, snapshot.endSeq, includeSystem];
+  const page = [options.limit ?? -1, options.offset ?? 0];
+  // Preserve SDK pagination across the shared prefix and the child's own suffix.
+  // Holding the reference cursor keeps its owner visible during a concurrent parent rewind.
+  for (const pin of db
+    .prepare("select data->>'$.source' source,data->>'$.endSeq' endSeq from session_entry where id=?")
+    .iterate(`${sessionId}:pinned-history`)) {
+    const query = db.prepare(`${rows} union all ${rows} order by seq limit ? offset ?`);
+    for (const row of query.iterate(
+      pin.source,
+      Math.min(Number(pin.endSeq), snapshot.endSeq),
+      includeSystem,
+      ...local,
+      ...page,
+    ))
+      appendRow(row.id);
+    return messages(entries, id, { includeSystemMessages: options.includeSystemMessages });
+  }
+  for (const row of db.prepare(`${rows} order by rowid limit ? offset ?`).iterate(...local, ...page))
     appendRow(row.id);
   return messages(entries, id, { includeSystemMessages: options.includeSystemMessages });
 }

@@ -11,7 +11,9 @@ import type {
 } from "@zpi-dev/coding-agent";
 import {
   copyTranscriptPrefix,
+  deleteHistorySession,
   openSessionDatabase,
+  pinSideHistory,
   readForkCommand,
   recordForkCommand,
   SessionManager,
@@ -20,7 +22,7 @@ import {
   withTransaction,
 } from "@zpi-dev/coding-agent";
 import { remapSessionEntries } from "../../../coding-agent/src/core/session-manager.ts";
-import { type DesktopForkType, HistoryIndex } from "./history-index.ts";
+import { type DesktopForkType, HistoryIndex, recordSideChatBoundary } from "./history-index.ts";
 import { readTranscriptEntries } from "./transcript-copy.ts";
 import {
   deleteTranscriptIndex,
@@ -46,6 +48,7 @@ export type HistoryCommand =
       parentId?: string;
       taskType?: string;
       expectedId?: string;
+      hiddenEndSeq?: number;
     }
   | { type: "forget-task"; taskId: string }
   | {
@@ -114,12 +117,9 @@ async function execute(command: HistoryCommand): Promise<unknown> {
               command.parentId,
               command.taskType,
             );
-            const { lastId, targetEntry } = copyTranscriptPrefix(
-              child,
-              fork.parentId,
-              fork.source,
-              sideChat ? "side-chat" : "fork",
-            );
+            const { lastId, targetEntry } = sideChat
+              ? pinSideHistory(child, fork.parentId, fork.source)
+              : copyTranscriptPrefix(child, fork.parentId, fork.source, "fork");
             if (fork.userNote) {
               const now = Date.now();
               const noteId = randomUUID();
@@ -138,6 +138,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
                   .run(child.sessionId, JSON.stringify([child.sessionId, noteId]));
               }
             }
+            if (sideChat) recordSideChatBoundary(sessions, child.sessionId, child.snapshot().endSeq);
             recordForkCommand(
               sessions,
               fork.parentId,
@@ -165,7 +166,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
     }
     case "load": {
       const index = new HistoryIndex(command.path, db, undefined, false, sessions);
-      await index.load(command.parentId, command.taskType, command.expectedId);
+      await index.load(command.parentId, command.taskType, command.expectedId, true, command.hiddenEndSeq);
       // Recovery also persists its interrupted tool facts on this thread, before readers open.
       SessionManager.fromStore(index);
       indexes.set(index.path, index);
@@ -219,7 +220,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
             paths.add(oldPath);
         }
       }
-      sessions.prepare("DELETE FROM session WHERE id=?").run(command.taskId);
+      deleteHistorySession(sessions, command.taskId, workerData.sessionDatabase);
       deleteIndexes(paths);
       for (const [path, index] of indexes) if (index.getHeader().id === command.taskId) indexes.delete(path);
       return;

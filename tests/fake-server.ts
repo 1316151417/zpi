@@ -38,6 +38,7 @@ export async function fakeServer(
       res.writeHead(404).end();
       return;
     }
+    req.setEncoding("utf8");
     let raw = "";
     for await (const c of req) raw += c;
     const body = JSON.parse(raw) as JsonObject;

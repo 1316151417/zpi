@@ -113,7 +113,7 @@ async function migrateDesktop(root: string) {
           if (importPath) {
             const index = new HistoryIndex(path, projection, undefined, false, sessions);
             try {
-              await index.load(parentId, taskType, task.id, false);
+              await index.load(parentId, taskType, task.id, false, task.sideChatInheritance?.hiddenEndSeq);
               tasks.completeDesktopImport(task, index, importPath);
               if (!locator) tasks.upsertTask({ ...task, sessionFile: index.getFile() });
             } finally {

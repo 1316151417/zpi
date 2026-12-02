@@ -20,6 +20,7 @@ export interface TaskState extends SessionRecord {
   sideChatInheritance?: {
     version: 1;
     childGeneration: string;
+    sourceSessionId?: string;
     parentGeneration?: string;
     parentEndSeq?: number;
     hiddenEndSeq: number;

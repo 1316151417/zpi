@@ -6,6 +6,7 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@zpi-dev/ai";
 import type { SessionEntry, SessionHeader } from "./session-manager.ts";
+import { preservePinnedHistory } from "./session-sqlite/copy.ts";
 import { entryKey, openSessionDatabase, withTransaction } from "./session-sqlite/database.ts";
 import {
   appendEntry,
@@ -21,10 +22,12 @@ import {
 import {
   beginAssistantStep,
   beginCompaction,
+  decodeAssistant,
   failCompaction,
   settleAssistantTool,
   startAssistantTool,
 } from "./session-sqlite/messages.ts";
+import { inheritedEntry, pinnedHistory, pinnedState } from "./session-sqlite/pinned-history.ts";
 import {
   clearPromptSnapshot,
   initializeForkMetadata,
@@ -124,24 +127,98 @@ export class SqliteTranscriptStore implements TranscriptStore {
       throw new Error("Stale transcript snapshot");
     return current;
   }
-  readRange(start: number, end: number, view: TranscriptSnapshot, types?: readonly SessionEntry["type"][]) {
+  private *entries(
+    start: number,
+    end: number,
+    view: TranscriptSnapshot,
+    types?: readonly SessionEntry["type"][],
+    context = false,
+  ): Iterable<IndexedSessionEntry> {
     this.check(view);
-    return readRange(this.db, this.sessionId, start, Math.min(end, view.endSeq), types);
+    end = Math.min(end, view.endSeq);
+    const parts = context ? new Map() : undefined;
+    for (const pin of pinnedHistory(this.db, this.sessionId)) {
+      if (start <= pin.endSeq) {
+        // Historical desktop run/setting records become model-only context boundaries.
+        const filter = types?.includes("custom") ? undefined : types;
+        for (const row of readRange(this.db, pin.source, start, Math.min(end, pin.endSeq), filter, parts)) {
+          const inherited = inheritedEntry(pin, row);
+          if (!types || types.includes(inherited.entry.type)) yield inherited;
+        }
+        start = pin.endSeq + 1;
+      }
+    }
+    yield* readRange(this.db, this.sessionId, start, end, types, parts);
+  }
+  readRange(start: number, end: number, view: TranscriptSnapshot, types?: readonly SessionEntry["type"][]) {
+    return this.entries(start, end, view, types);
   }
   readContextRange(start: number, view: TranscriptSnapshot) {
-    this.check(view);
-    // A tool declaration and the following result share one native part. Cache only the most recent
-    // declaration while synchronously consuming this SQLite cursor.
-    return readRange(this.db, this.sessionId, start, view.endSeq, ["message", "microcompact"], new Map());
+    return this.entries(start, view.endSeq, view, ["message", "microcompact"], true);
   }
   readEntryById(id: string, view: TranscriptSnapshot) {
     this.check(view);
-    const found = readEntryById(this.db, this.sessionId, id);
-    return found && found.seq <= view.endSeq ? found : undefined;
+    const local = readEntryById(this.db, this.sessionId, id);
+    if (local) return local.seq <= view.endSeq ? local : undefined;
+    for (const pin of pinnedHistory(this.db, this.sessionId)) {
+      const row = readEntryById(this.db, pin.source, id);
+      if (row && row.seq <= Math.min(view.endSeq, pin.endSeq)) return inheritedEntry(pin, row);
+    }
+    return undefined;
   }
   getTail(view: TranscriptSnapshot) {
     this.check(view);
+    for (const pin of pinnedHistory(this.db, this.sessionId))
+      if (view.endSeq <= pin.endSeq) {
+        const row = readEntry(this.db, pin.source, view.endSeq);
+        return row && inheritedEntry(pin, row);
+      }
     return readEntry(this.db, this.sessionId, view.endSeq);
+  }
+  pinnedStateAt(endSeq: number) {
+    for (const pin of pinnedHistory(this.db, this.sessionId))
+      if (pin.endSeq) return pinnedState(this.db, pin, endSeq);
+    return undefined;
+  }
+  assistantUsageSince(start: number, view: TranscriptSnapshot) {
+    this.check(view);
+    // SQLite selects the envelope and message from the unique maximum sequence. No part bodies are needed.
+    for (const pin of pinnedHistory(this.db, this.sessionId)) {
+      if (start > pin.endSeq || !pin.endSeq) break;
+      const owner = new SqliteTranscriptStore(this.db, pin.source, this.dbPath);
+      const inherited = owner.localAssistantUsage(start, Math.min(view.endSeq, pin.endSeq));
+      if (view.endSeq <= pin.endSeq) return inherited;
+      const local = this.localAssistantUsage(pin.endSeq + 1, view.endSeq);
+      if (!inherited || !local) return local ?? inherited;
+      return {
+        entry: local.entry,
+        cacheRead: inherited.cacheRead + local.cacheRead,
+        cacheInput: inherited.cacheInput + local.cacheInput,
+      };
+    }
+    return this.localAssistantUsage(start, view.endSeq);
+  }
+  private localAssistantUsage(start: number, end: number) {
+    const row = this.db
+      .prepare(`select max(e.data->>'$.seq') as seq, e.data as envelope, m.data as message,
+      sum(iif(m.data->>'$.zpi.cacheUsageAvailable',m.data->>'$.tokens.cache.read',0)) as hits,
+      sum(iif(m.data->>'$.zpi.cacheUsageAvailable',(m.data->>'$.tokens.input')+
+        (m.data->>'$.tokens.cache.read')+(m.data->>'$.tokens.cache.write'),0)) as input
+      from session_entry e join message m on m.id=e.data->>'$.messageId' and m.session_id=e.session_id
+      where e.session_id=? and e.type='zpi/transcript/message' and e.data->>'$.role'='assistant'
+      and e.data->>'$.seq' between ? and ? and m.data->>'$.finish' not in ('error','aborted')
+      and coalesce(m.data->>'$.zpi.usageAvailable',m.data->>'$.tokens.total'>0)`)
+      .get(this.sessionId, start, end);
+    if (!row?.seq) return undefined;
+    const { id, parentId, timestamp } = JSON.parse(String(row.envelope));
+    const entry: SessionEntry = {
+      type: "message",
+      id,
+      parentId,
+      timestamp,
+      message: decodeAssistant(JSON.parse(String(row.message)), []),
+    };
+    return { entry, cacheRead: Number(row.hits), cacheInput: Number(row.input) };
   }
   private latest(
     view: TranscriptSnapshot,
@@ -175,23 +252,26 @@ export class SqliteTranscriptStore implements TranscriptStore {
       [`${prefix}model_change`],
     );
     const level = this.latest(view, ["thinking_level_change"]);
-    const thinking = selection?.options?.reasoningLevel ?? level?.thinkingLevel;
+    const inherited = this.pinnedStateAt(view.endSeq);
+    const thinking = selection?.options?.reasoningLevel ?? level?.thinkingLevel ?? inherited?.thinkingLevel;
     return {
       model:
         selection?.providerId && selection?.modelId
           ? { provider: selection.providerId, modelId: selection.modelId }
           : model
             ? { provider: model.provider, modelId: model.modelId ?? model.model }
-            : null,
+            : (inherited?.model ?? null),
       thinkingLevel: thinking ?? "off",
       lastThinkingLevel:
         thinking === "off"
           ? (this.latest(view, ["thinking_level_change"], "and json_extract(data,'$.thinkingLevel')!='off'")
-              ?.thinkingLevel ?? "medium")
+              ?.thinkingLevel ??
+            inherited?.lastThinkingLevel ??
+            "medium")
           : (thinking ?? "medium"),
-      hasThinkingEntry: Boolean(selection?.options?.reasoningLevel || level),
-      lastMessageSeq: this.latest(view, ["message"])?.seq ?? 0,
-      lastCompactionSeq: this.latest(view, ["compaction"])?.seq ?? 0,
+      hasThinkingEntry: Boolean(selection?.options?.reasoningLevel || level || inherited?.hasThinkingEntry),
+      lastMessageSeq: this.latest(view, ["message"])?.seq ?? inherited?.lastMessageSeq ?? 0,
+      lastCompactionSeq: this.latest(view, ["compaction"])?.seq ?? inherited?.lastCompactionSeq ?? 0,
       name:
         desktop && ["generated", "custom"].includes(String(desktop.title_source))
           ? String(desktop.title)
@@ -201,12 +281,34 @@ export class SqliteTranscriptStore implements TranscriptStore {
   getContextPlan(view: TranscriptSnapshot) {
     this.check(view);
     const meta = this.latest(view, ["compaction"]);
-    if (!meta) return { snapshot: view, firstKeptSeq: 1 };
+    if (!meta) {
+      for (const pin of pinnedHistory(this.db, this.sessionId))
+        if (pin.endSeq) {
+          const owner = new SqliteTranscriptStore(this.db, pin.source, this.dbPath);
+          const inherited = owner.localContextPlan(Math.min(view.endSeq, pin.endSeq));
+          return { ...inherited, snapshot: view };
+        }
+      return { snapshot: view, firstKeptSeq: 1 };
+    }
+    return { ...this.compactionPlan(meta, view), snapshot: view };
+  }
+  private localContextPlan(endSeq: number) {
+    const view = { generation: this.generation() ?? this.sessionId, endSeq };
+    const meta = this.latest(view, ["compaction"]);
+    return meta ? this.compactionPlan(meta, view) : { firstKeptSeq: 1 };
+  }
+  private compactionPlan(meta: { id: string; firstKeptEntryId: string }, view: TranscriptSnapshot) {
     const compaction = readEntryById(this.db, this.sessionId, meta.id);
-    const boundary = readEntryById(this.db, this.sessionId, meta.firstKeptEntryId);
-    if (!boundary || !compaction || boundary.seq >= compaction.seq)
+    // The plan needs only the retained sequence. The context reader loads the boundary message.
+    const boundary = this.db
+      .prepare(
+        "select data->>'$.seq' as seq from session_entry where id=? and session_id=? and type glob 'zpi/transcript/*'",
+      )
+      .get(entryKey(this.sessionId, meta.firstKeptEntryId), this.sessionId);
+    const firstKeptSeq = Number(boundary?.seq ?? this.readEntryById(meta.firstKeptEntryId, view)?.seq);
+    if (!firstKeptSeq || !compaction || firstKeptSeq >= compaction.seq)
       throw new Error("Invalid compaction boundary");
-    return { snapshot: view, firstKeptSeq: boundary.seq, compaction };
+    return { snapshot: view, firstKeptSeq, compaction };
   }
   *readUnresolvedToolJournals(view: TranscriptSnapshot): Iterable<SessionEntry[]> {
     this.check(view);
@@ -333,7 +435,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
     withTransaction(db, () => {
       if (this.check(view).endSeq !== view.endSeq) throw new Error("Stale transcript snapshot");
       const start = db
-        .prepare(`select rowid from session_entry where id=? and session_id=?
+        .prepare(`select rowid,data->>'$.seq' seq from session_entry where id=? and session_id=?
         and type='zpi/transcript/custom' and data->>'$.customType'='zpi.run'
         and data->>'$.data.phase'='start' and data->>'$.data.runId'=?`)
         .get(entryKey(id, startId), id, runId);
@@ -353,6 +455,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
           .get(id)
       )
         throw new Error("Cannot rewind a session with an active writer");
+      preservePinnedHistory(this, Number(start.seq));
       clearPromptSnapshot(db, id);
       // A result can be published separately from its assistant declaration. Strip the result
       // state even if the owning declaration survives this boundary.
@@ -406,6 +509,11 @@ export class SqliteTranscriptStore implements TranscriptStore {
       this.db.exec("delete from temp.zpi_replace_entries");
       const stage = this.db.prepare("insert into temp.zpi_replace_entries(data) values(?)");
       for (const entry of entries) stage.run(JSON.stringify(entry));
+      preservePinnedHistory(this);
+      // A replacement supplies the entire logical transcript, including any inherited prefix.
+      this.db
+        .prepare("update session_entry set data=json_set(data,'$.endSeq',0,'$.lastId',null) where id=?")
+        .run(`${this.sessionId}:pinned-history`);
       // Prior projections may refer to messages or system prompts removed by the replacement.
       clearPromptSnapshot(this.db, this.sessionId);
       this.db.prepare("delete from message where session_id=?").run(this.sessionId);

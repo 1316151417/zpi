@@ -53,6 +53,9 @@ interface IndexData {
   header: TranscriptHeader;
   parentId: string | null;
   size: number;
+  hiddenEndSeq: number;
+  inheritedState?: TranscriptState;
+  inheritedUsage?: SessionEntry;
   cacheRead: number;
   cacheInput: number;
   lastActivityAt?: number;
@@ -64,6 +67,10 @@ export interface HistoryMetadata {
 }
 type Row = Record<string, string | number | null>;
 const projectionVersion = "sqlite-session-v2";
+function projectionGeneration(generation: string, hiddenEndSeq: number): string {
+  const version = `${generation}:${projectionVersion}`;
+  return hiddenEndSeq ? `${version}:local-after-${hiddenEndSeq}` : version;
+}
 const pageByteLimit = 2 * 1024 * 1024;
 const initialState = (): TranscriptState => ({
   model: null,
@@ -75,6 +82,23 @@ const initialState = (): TranscriptState => ({
 });
 const isThinkingLevel = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 128 && value === value.trim();
+
+export function recordSideChatBoundary(
+  db: DatabaseSync,
+  id: string,
+  endSeq: number,
+  previousEnd?: number,
+): void {
+  const now = Date.now();
+  db.prepare(`insert into session_entry(id,session_id,type,time_created,time_updated,data)
+    values(?,?,'desktop/side_chat_boundary',?,?,?) on conflict(id) do nothing`).run(
+    `${id}:side-chat-boundary`,
+    id,
+    now,
+    now,
+    JSON.stringify({ endSeq, previousEnd }),
+  );
+}
 
 /** Desktop run boundaries and view projections can be rebuilt from the CLI session database. */
 export class HistoryIndex implements TranscriptStore {
@@ -184,16 +208,73 @@ export class HistoryIndex implements TranscriptStore {
     index.refresh();
     return index;
   }
-  private reset(header: TranscriptHeader, size = 0): void {
-    this.transaction(() => {
-      deleteTranscriptIndex(this.db, this.key);
-    });
-    this.seq = 0;
+  private reset(header: TranscriptHeader, size: number, hiddenEndSeq: number, boundary?: SessionEntry): void {
+    deleteTranscriptIndex(this.db, this.key);
+    this.seq = hiddenEndSeq;
     this.currentRun = "";
-    this.state = initialState();
-    this.data = { header, parentId: null, size, cacheRead: 0, cacheInput: 0 };
+    this.state = hiddenEndSeq ? this.inheritedStateAt(hiddenEndSeq) : initialState();
+    this.data = {
+      header,
+      size,
+      hiddenEndSeq,
+      parentId: boundary?.id ?? null,
+      inheritedState: hiddenEndSeq ? { ...this.state } : undefined,
+      cacheRead: 0,
+      cacheInput: 0,
+      lastActivityAt: boundary ? Date.parse(boundary.timestamp) : undefined,
+    };
+    if (hiddenEndSeq) this.restoreInheritedUsage();
   }
-  async load(parentId?: string, taskType?: string, expectedId?: string, recover = true): Promise<void> {
+  private inheritedStateAt(endSeq: number): TranscriptState {
+    const pinned = this.source.pinnedStateAt(endSeq);
+    if (pinned) {
+      const last = this.sessionDb
+        .prepare(
+          "select data->>'$.seq' seq from session_entry where session_id=? and type='zpi/transcript/message' and data->>'$.seq'<=? order by rowid desc limit 1",
+        )
+        .get(this.source.sessionId, endSeq);
+      return { ...pinned, lastMessageSeq: Number(last?.seq ?? pinned.lastMessageSeq) };
+    }
+    // The fork stores historical composer choices in context boundaries, independently of live selection.
+    const id = this.source.sessionId;
+    const latest = (type: string) =>
+      Number(
+        this.sessionDb
+          .prepare(
+            "select data->>'$.seq' as seq from session_entry where session_id=? and type=? and data->>'$.seq'<=? order by rowid desc limit 1",
+          )
+          .get(id, type, endSeq)?.seq ?? 0,
+      );
+    const row = this.sessionDb
+      .prepare(`select data->'$.data.historyConfiguration' as config from session_entry
+      where session_id=? and type='zpi/transcript/custom' and data->>'$.customType'='zpi.context_boundary'
+      and data->>'$.seq'<=? order by rowid desc limit 1`)
+      .get(id, endSeq);
+    return {
+      ...initialState(),
+      ...(row?.config ? JSON.parse(String(row.config)) : {}),
+      lastMessageSeq: latest("zpi/transcript/message"),
+      lastCompactionSeq: latest("zpi/transcript/compaction"),
+    };
+  }
+  private restoreInheritedUsage(): void {
+    const summary = this.source.assistantUsageSince(this.state.lastCompactionSeq + 1, {
+      ...this.snapshot(),
+      endSeq: this.data.hiddenEndSeq,
+    });
+    this.data.inheritedUsage = summary?.entry;
+    if (summary && this.seq === this.data.hiddenEndSeq) {
+      this.data.cacheRead = summary.cacheRead;
+      this.data.cacheInput = summary.cacheInput;
+    }
+  }
+  async load(
+    parentId?: string,
+    taskType?: string,
+    expectedId?: string,
+    recover = true,
+    hiddenEndSeq?: number,
+  ): Promise<void> {
     if (expectedId && this.source && this.source.getHeader().id !== expectedId)
       throw new Error("storage: Session identity mismatch");
     const legacyKey = this.source ? undefined : this.key;
@@ -226,9 +307,9 @@ export class HistoryIndex implements TranscriptStore {
       }
     }
     if (recover) this.source.recoverAssistantSteps();
-    this.trackWrite(() => this.refresh(legacyKey));
+    this.trackWrite(() => this.refresh(legacyKey, hiddenEndSeq));
   }
-  private refresh(legacyKey?: string): void {
+  private refresh(legacyKey?: string, catalogBoundary?: number): void {
     const snapshot = this.source.snapshot();
     const header = validateTranscriptHeader({
       ...this.source.getHeader(),
@@ -239,22 +320,60 @@ export class HistoryIndex implements TranscriptStore {
     const tail = this.one(
       "SELECT seq,entry_id,offset,length FROM transcript_entries WHERE path=? ORDER BY seq DESC LIMIT 1",
     );
-    const headerSize = Buffer.byteLength(JSON.stringify(header)) + 1;
+    const marker = this.sessionDb
+      .prepare(`select data->>'$.endSeq' as seq, data->>'$.previousEnd' as previousEnd
+      from session_entry where id=? and type='desktop/side_chat_boundary'`)
+      .get(`${this.source.sessionId}:side-chat-boundary`);
+    if (
+      !marker &&
+      catalogBoundary === undefined &&
+      this.sessionDb
+        .prepare("select 1 from session_entry where id=?")
+        .get(`${this.source.sessionId}:pinned-history`)
+    )
+      throw new Error("storage: Missing side chat boundary");
+    const hiddenEndSeq = Number(marker?.seq ?? catalogBoundary ?? 0);
+    if (
+      !Number.isSafeInteger(hiddenEndSeq) ||
+      hiddenEndSeq < 0 ||
+      hiddenEndSeq > snapshot.endSeq ||
+      (catalogBoundary !== undefined && catalogBoundary !== hiddenEndSeq)
+    )
+      throw new Error("storage: Invalid side chat boundary");
+    const boundary = hiddenEndSeq
+      ? this.source.getTail({ ...snapshot, endSeq: hiddenEndSeq })?.entry
+      : undefined;
+    let baseSize = Number(marker?.previousEnd ?? Buffer.byteLength(JSON.stringify(header)) + 1);
+    if (!marker && catalogBoundary !== undefined) {
+      // Old durable input acknowledgements contain absolute byte watermarks. Keep their local offsets.
+      const prior = this.db
+        .prepare("SELECT offset+length AS end FROM transcript_entries WHERE path=? AND seq=? AND entry_id=?")
+        .get(legacyKey ?? this.key, hiddenEndSeq, boundary?.id ?? null);
+      if (prior) baseSize = Number(prior.end);
+      recordSideChatBoundary(
+        this.sessionDb,
+        this.source.sessionId,
+        hiddenEndSeq,
+        prior ? baseSize : undefined,
+      );
+    }
     this.transaction(() => {
       const current =
         !this.missingDerivedTables &&
         cached &&
-        cached.generation === `${snapshot.generation}:${projectionVersion}` &&
+        cached.generation === projectionGeneration(snapshot.generation, hiddenEndSeq) &&
         cached.header === JSON.stringify(header) &&
-        cached.seq === (tail?.seq ?? 0) &&
+        cached.seq === (tail?.seq ?? hiddenEndSeq) &&
         Number(cached.seq) <= snapshot.endSeq &&
-        cached.parent_id === (tail?.entry_id ?? null) &&
-        cached.size === (tail ? Number(tail.offset) + Number(tail.length) : headerSize);
+        cached.parent_id === (tail?.entry_id ?? boundary?.id ?? null) &&
+        cached.size === (tail ? Number(tail.offset) + Number(tail.length) : baseSize);
       if (current) {
         this.seq = Number(cached.seq);
         this.currentRun = String(cached.current_run);
         this.data = {
           header,
+          hiddenEndSeq,
+          inheritedState: hiddenEndSeq ? this.inheritedStateAt(hiddenEndSeq) : undefined,
           parentId: cached.parent_id as string | null,
           size: Number(cached.size),
           cacheRead: Number(cached.cache_read),
@@ -263,12 +382,18 @@ export class HistoryIndex implements TranscriptStore {
         };
         try {
           this.state = this.getStateAt(this.snapshot());
+          if (
+            hiddenEndSeq &&
+            this.state.lastCompactionSeq <= hiddenEndSeq &&
+            !this.one("SELECT 1 FROM transcript_projections WHERE path=? AND key='usage'")
+          )
+            this.restoreInheritedUsage();
           if (this.seq === snapshot.endSeq && !legacyKey) return;
         } catch {
           // Invalid checkpoint JSON belongs only to the derived projection.
-          this.reset(header, headerSize);
+          this.reset(header, baseSize, hiddenEndSeq, boundary);
         }
-      } else this.reset(header, headerSize);
+      } else this.reset(header, baseSize, hiddenEndSeq, boundary);
       this.batchStatements = new Map();
       try {
         for (const { entry } of this.source.readRange(this.seq + 1, snapshot.endSeq, snapshot))
@@ -291,7 +416,10 @@ export class HistoryIndex implements TranscriptStore {
     const seq = this.seq + 1;
     const kept =
       entry.type === "compaction"
-        ? this.one("SELECT seq FROM transcript_entries WHERE path=? AND entry_id=?", entry.firstKeptEntryId)
+        ? (this.one(
+            "SELECT seq FROM transcript_entries WHERE path=? AND entry_id=?",
+            entry.firstKeptEntryId,
+          ) ?? this.inheritedEntry(entry.firstKeptEntryId, this.snapshot()))
         : undefined;
     if (entry.type === "compaction" && !kept)
       throw new Error("storage: Missing compaction retained boundary");
@@ -312,6 +440,7 @@ export class HistoryIndex implements TranscriptStore {
     this.data.size = end;
     if (entry.type === "compaction") {
       this.state.lastCompactionSeq = seq;
+      this.data.inheritedUsage = undefined;
       this.data.cacheRead = this.data.cacheInput = 0;
       this.run("DELETE FROM transcript_projections WHERE path=? AND key='usage'");
     }
@@ -324,6 +453,7 @@ export class HistoryIndex implements TranscriptStore {
         m.usageAvailable !== false &&
         (m.usageAvailable === true || m.usage.totalTokens > 0)
       ) {
+        this.data.inheritedUsage = undefined;
         this.project("usage", seq, { ...entry, message: { ...m, content: [] } });
         if (m.cacheUsageAvailable === true) {
           this.data.cacheRead += m.usage.cacheRead;
@@ -528,7 +658,7 @@ export class HistoryIndex implements TranscriptStore {
   private saveProjectionState(): void {
     this.run(
       "INSERT OR REPLACE INTO transcript_state VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-      `${this.data.header.generation}:${projectionVersion}`,
+      projectionGeneration(this.data.header.generation, this.data.hiddenEndSeq),
       JSON.stringify(this.data.header),
       this.data.size,
       Date.now(),
@@ -598,11 +728,14 @@ export class HistoryIndex implements TranscriptStore {
   }
   getStateAt(snapshot: TranscriptSnapshot): TranscriptState {
     this.check(snapshot);
+    if (snapshot.endSeq < this.data.hiddenEndSeq) return this.inheritedStateAt(snapshot.endSeq);
     const row = this.one(
       "SELECT seq,state FROM transcript_checkpoints WHERE path=? AND seq<=? ORDER BY seq DESC LIMIT 1",
       snapshot.endSeq,
     );
-    const state = row ? (JSON.parse(String(row.state)) as TranscriptState) : initialState();
+    const state = row
+      ? (JSON.parse(String(row.state)) as TranscriptState)
+      : { ...(this.data.inheritedState ?? initialState()) };
     if (
       !state ||
       typeof state !== "object" ||
@@ -616,7 +749,7 @@ export class HistoryIndex implements TranscriptStore {
       "SELECT MAX(seq) AS seq FROM transcript_entries WHERE path=? AND type='message' AND seq<=?",
       snapshot.endSeq,
     );
-    state.lastMessageSeq = Number(last?.seq ?? 0);
+    state.lastMessageSeq = Number(last?.seq ?? state.lastMessageSeq);
     return state;
   }
   lastAssistantSince(start: number, snapshot: TranscriptSnapshot) {
@@ -669,12 +802,16 @@ export class HistoryIndex implements TranscriptStore {
         when e.data->>'$.customType'='zpi.run' then e.data->'$.data.attachments'
         when e.data->>'$.role'='user' then m.data->'$.zpi.userGuide.attachments' end end as attachments,
       m.data->'$.tokens' as tokens,m.data->>'$.zpi.usageAvailable' as available,m.data->>'$.zpi.cacheUsageAvailable' as cache,
-      p.data->>'$.state.metadata.zpi.fields.details.fileChange.beforeFile' as beforeFile,
+      ${
+        sideChat
+          ? "null as beforeFile,null as afterFile,null as patchFile"
+          : `p.data->>'$.state.metadata.zpi.fields.details.fileChange.beforeFile' as beforeFile,
       p.data->>'$.state.metadata.zpi.fields.details.fileChange.afterFile' as afterFile,
-      p.data->>'$.state.metadata.zpi.fields.details.fileChange.patchFile' as patchFile
+      p.data->>'$.state.metadata.zpi.fields.details.fileChange.patchFile' as patchFile`
+      }
       from session_entry e indexed by session_entry_session_idx
       left join message m on m.id=e.data->>'$.messageId' and m.session_id=e.session_id
-      left join part p on p.id=e.data->>'$.toolPartId' and p.session_id=e.session_id
+      ${sideChat ? "" : "left join part p on p.id=e.data->>'$.toolPartId' and p.session_id=e.session_id"}
       where e.session_id=? and e.type glob 'zpi/transcript/*' order by e.rowid limit ?`)
       .iterate(Number(!sideChat), this.source.sessionId, snapshot.endSeq)) {
       if (row.attachments) {
@@ -716,6 +853,8 @@ export class HistoryIndex implements TranscriptStore {
     return this.entryAt(snapshot.endSeq);
   }
   private entryAt(seq: number): IndexedSessionEntry | undefined {
+    if (seq > 0 && seq <= this.data.hiddenEndSeq)
+      return this.source.getTail({ ...this.snapshot(), endSeq: seq });
     const row = this.one("SELECT * FROM transcript_entries WHERE path=? AND seq=?", seq);
     return row ? this.readIndexedEntry(row) : undefined;
   }
@@ -725,6 +864,14 @@ export class HistoryIndex implements TranscriptStore {
     this.readBytes += Number(row.length);
     return result;
   }
+  private inheritedEntry(id: string, snapshot: TranscriptSnapshot) {
+    return this.data.hiddenEndSeq
+      ? this.source.readEntryById(id, {
+          ...snapshot,
+          endSeq: Math.min(snapshot.endSeq, this.data.hiddenEndSeq),
+        })
+      : undefined;
+  }
   readEntryById(id: string, snapshot: TranscriptSnapshot): IndexedSessionEntry | undefined {
     this.check(snapshot);
     const row = this.one(
@@ -732,7 +879,7 @@ export class HistoryIndex implements TranscriptStore {
       id,
       snapshot.endSeq,
     );
-    return row ? this.readIndexedEntry(row, snapshot) : undefined;
+    return row ? this.readIndexedEntry(row, snapshot) : this.inheritedEntry(id, snapshot);
   }
   // Finish the native cursor before yielding to a caller that may write on the same connection.
   private readIndexedBatch(
@@ -755,13 +902,36 @@ export class HistoryIndex implements TranscriptStore {
     }
     return entries;
   }
-  readRange(
+  *readRange(
     start: number,
     end: number,
     snapshot: TranscriptSnapshot,
     types?: readonly SessionEntry["type"][],
   ) {
-    return this.indexedRange(start, Math.min(end, snapshot.endSeq), snapshot, false, types);
+    this.check(snapshot);
+    const inheritedEnd = Math.min(end, snapshot.endSeq, this.data.hiddenEndSeq);
+    // SDK callers may yield to another writer. Close the native cursor before handing them a batch.
+    while (start <= inheritedEnd) {
+      const batch: IndexedSessionEntry[] = [];
+      for (const row of this.source.readRange(start, inheritedEnd, snapshot, types)) {
+        batch.push(row);
+        if (batch.length === 8) break;
+      }
+      if (!batch.length) break;
+      for (const row of batch) {
+        if (this.source.generation() !== snapshot.generation)
+          throw new Error("storage: Stale transcript snapshot");
+        yield row;
+        start = row.seq + 1;
+      }
+    }
+    yield* this.indexedRange(
+      Math.max(start, this.data.hiddenEndSeq + 1),
+      Math.min(end, snapshot.endSeq),
+      snapshot,
+      false,
+      types,
+    );
   }
   readReverse(snapshot: TranscriptSnapshot) {
     return this.indexedRange(1, snapshot.endSeq, snapshot, true);
@@ -814,6 +984,10 @@ export class HistoryIndex implements TranscriptStore {
       .iterate(this.key, start, snapshot.endSeq);
     try {
       for (const row of this.source.readContextRange(start, snapshot)) {
+        if (row.seq <= this.data.hiddenEndSeq) {
+          yield row;
+          continue;
+        }
         const next = expected.next().value;
         if (!next || next.seq !== row.seq || next.entry_id !== row.entry.id)
           throw new Error("storage: Session index boundary mismatch");
@@ -832,6 +1006,7 @@ export class HistoryIndex implements TranscriptStore {
       "SELECT seq,kept_seq FROM transcript_entries WHERE path=? AND type='compaction' AND seq<=? ORDER BY seq DESC LIMIT 1",
       snapshot.endSeq,
     );
+    if (!row && this.data.inheritedState?.lastCompactionSeq) return this.source.getContextPlan(snapshot);
     return {
       snapshot,
       firstKeptSeq: row ? Number(row.kept_seq) : 1,
@@ -883,7 +1058,9 @@ export class HistoryIndex implements TranscriptStore {
     return this.readIndexedBatch(rows, this.snapshot()).map(({ entry }) => entry);
   }
   getState(): Record<string, SessionEntry> {
-    const result: Record<string, SessionEntry> = {};
+    const result: Record<string, SessionEntry> = this.data.inheritedUsage
+      ? { usage: this.data.inheritedUsage }
+      : {};
     for (const row of this.all("SELECT key,value FROM transcript_projections WHERE path=?"))
       result[String(row.key)] = JSON.parse(String(row.value)) as SessionEntry;
     return result;
@@ -946,6 +1123,7 @@ export class HistoryIndex implements TranscriptStore {
       throw new Error("invalid_input: 历史游标无效");
     if (!Number.isSafeInteger(after) || after < 0 || after > this.seq)
       throw new Error("invalid_input: 历史边界无效");
+    after = Math.max(after, this.data.hiddenEndSeq);
     if (before <= after + 1) return { entries: [], cursor: null, calls: 0 };
     const selected: Row[] = [];
     let bytes = 0;

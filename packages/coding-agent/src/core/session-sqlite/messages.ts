@@ -15,6 +15,7 @@ import type { CompactionEntry, SessionEntry } from "../session-manager.ts";
 
 import { entryKey, statement, withTransaction } from "./database.ts";
 
+import { pinnedHistory } from "./pinned-history.ts";
 import type { NativeModelSelection } from "./runtime-entries.ts";
 
 type Block = TextContent | ImageContent | ToolCall | ThinkingContent;
@@ -646,6 +647,10 @@ export function readMessage(
       timestamp: data.time.created,
       content: ref.stringContent ? ((content[0] as TextContent | undefined)?.text ?? "") : content,
     } as Message;
+  return decodeAssistant(data, content);
+}
+
+export function decodeAssistant(data: MessageData, content: Block[]): AssistantMessage {
   const {
     hasReasoning,
     usageFields,
@@ -657,7 +662,7 @@ export function readMessage(
   } = data.zpi ?? {};
   const { input, output, total, reasoning, cache } = data.tokens;
   return {
-    role: ref.role,
+    role: "assistant",
     ...fields,
     provider: data.providerId,
     model: data.modelId,
@@ -824,16 +829,26 @@ export function writeCompaction(db: DatabaseSync, sessionId: string, entry: Comp
   const operation: CompactOperation = pending
     ? JSON.parse(String(pending.data))
     : beginCompaction(db, sessionId, randomUUID(), "manual");
-  const firstKept = statement(
+  let owner = sessionId;
+  const findKept = statement(
     db,
-    "select rowid,json_extract(data,'$.messageId') as id from session_entry where id=?",
-  ).get(entryKey(sessionId, firstKeptEntryId));
+    "select rowid,data->>'$.seq' seq,json_extract(data,'$.messageId') as id from session_entry where id=?",
+  );
+  let firstKept = findKept.get(entryKey(owner, firstKeptEntryId));
+  if (!firstKept)
+    for (const pin of pinnedHistory(db, sessionId)) {
+      const row = findKept.get(entryKey(pin.source, firstKeptEntryId));
+      if (row && Number(row.seq) <= pin.endSeq) {
+        firstKept = row;
+        owner = pin.source;
+      }
+    }
   if (!firstKept) throw new Error("Invalid compaction boundary");
   const previous = statement(
     db,
     `select json_extract(data,'$.messageId') as id from session_entry
     where session_id=? and rowid<? and json_extract(data,'$.messageId') is not null order by rowid desc limit 1`,
-  ).get(sessionId, firstKept.rowid);
+  ).get(owner, firstKept.rowid);
   const messageId = insertMessage(db, sessionId, time, {
     ...userInfo(db, sessionId, time),
     summary: { title: "Compact summary", body: summary, diffs: [] },

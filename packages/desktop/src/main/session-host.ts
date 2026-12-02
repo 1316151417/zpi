@@ -494,6 +494,17 @@ export class SessionHost {
             .run(task.id);
           return;
         }
+        // A native child may have committed before its catalog write failed and the parent was deleted.
+        if (
+          task.sideChatInheritance &&
+          task.parentSessionId &&
+          this.settings.state.db
+            .prepare("SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NOT NULL")
+            .get(task.parentSessionId)
+        ) {
+          task.sideChatInheritance.sourceSessionId = task.parentSessionId;
+          delete task.parentSessionId;
+        }
         this.settings.state.upsertTask(task);
         if (!task.parentSessionId)
           this.taskGroups.update(
@@ -537,6 +548,7 @@ export class SessionHost {
           taskType,
           undefined,
           task.id,
+          task.sideChatInheritance?.hiddenEndSeq,
         );
         if (index.data.header.id !== task.id) throw new Error("Session identity mismatch");
         const importPath = !task.sessionFile?.startsWith("sqlite:")
@@ -571,7 +583,8 @@ export class SessionHost {
           // Older releases could accept a run before retaining its cache, then accept more input.
           // Only unmarked cache requires recovery; read run headers, never message bodies.
           // An unreadable owned transcript needs explicit repair, not payload deletion.
-          if (!index) return this.records.has(sessionId) ? candidates : [];
+          if (!index)
+            return this.records.has(sessionId) || this.hasSnapshotReaders(sessionId) ? candidates : [];
           const ordinaryQueued = new Set(
             this.inputQueue
               .get(sessionId)
@@ -695,16 +708,33 @@ export class SessionHost {
       }
     }
   }
+  private hasSnapshotReaders(owner: string) {
+    return Boolean(
+      this.settings.state.db
+        .prepare(
+          `SELECT 1 FROM agent_db.session s JOIN agent_db.session_entry e ON e.id=s.id||':pinned-history' WHERE s.parent_id=?
+          UNION ALL SELECT 1 FROM tasks WHERE deleted_at IS NULL AND data->>'$.sideChatInheritance.sourceSessionId'=? LIMIT 1`,
+        )
+        .get(owner, owner),
+    );
+  }
   private retryCleanup(id?: string): Promise<void> {
     return retryStorageCleanup(
       this.settings.state,
       this.dir,
       async (taskId, task) => {
         await this.historyStorage.forgetTask(taskId);
-        await this.attachments.deleteSession(taskId);
-        await rm(join(this.dir, "agent", "tool-output", taskId), { recursive: true, force: true });
-        await this.plugins.deleteArtifacts(taskId);
-        await rm(join(this.dir, "agent", "session-context", taskId), { recursive: true, force: true });
+        const owners = [taskId];
+        if (task.sideChatInheritance?.sourceSessionId) owners.push(task.sideChatInheritance.sourceSessionId);
+        for (const owner of owners) {
+          const db = this.settings.state.db;
+          if (!db.prepare("SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NOT NULL").get(owner)) continue;
+          if (this.hasSnapshotReaders(owner)) continue;
+          await this.attachments.deleteSession(owner);
+          await this.plugins.deleteArtifacts(owner);
+          await rm(join(this.dir, "agent", "tool-output", owner), { recursive: true, force: true });
+          await rm(join(this.dir, "agent", "session-context", owner), { recursive: true, force: true });
+        }
         // 删除提交后再释放恢复引用；Git 故障由同一持久清理队列在下次启动重试。
         if (task.worktree && task.archivedWorktreeHead)
           await releaseArchivedWorktree(task.worktree, this.worktreeRoot, task.archivedWorktreeHead);
@@ -1089,7 +1119,7 @@ export class SessionHost {
       creation: { task, groupId: options.groupId ?? null },
     });
     try {
-      if (fork) {
+      if (fork && options.taskType !== "selection_side_chat") {
         await relocateSnapshotPaths(
           Object.values(fork.source.artifacts),
           join(this.dir, "agent", "tool-output", fork.parentId),
@@ -1224,6 +1254,7 @@ export class SessionHost {
     if (
       parent.draft ||
       parent.parentSessionId ||
+      this.settings.state.getTask(id)?.sideChatInheritance ||
       parent.archivedAt != null ||
       this.closing ||
       this.deleting.has(id)
@@ -1281,6 +1312,7 @@ export class SessionHost {
           sideChatInheritance: {
             version: 1,
             childGeneration: childId,
+            sourceSessionId: id,
             parentGeneration: stable.generation,
             parentEndSeq: cutoff,
             hiddenEndSeq: cutoff + 1,
@@ -1766,7 +1798,12 @@ export class SessionHost {
   }
   private sideChatInheritance(id: string) {
     const task = this.settings.state.getTask(id);
-    if (!task?.parentSessionId || this.configuration(id).subagentProfile) return undefined;
+    if (
+      !task ||
+      (!task.parentSessionId && !task.sideChatInheritance) ||
+      this.configuration(id).subagentProfile
+    )
+      return undefined;
     const inherited = task.sideChatInheritance;
     if (!inherited) throw new Error("storage: Missing side chat inheritance");
     const index = this.requiredIndex(id),
@@ -2339,19 +2376,47 @@ export class SessionHost {
     return structuredClone(record);
   }
   async deleteSession(id: string): Promise<void> {
-    if (this.activeRuns.has(id) || this.updating.has(id) || this.deleting.has(id))
+    if (
+      this.activeRuns.has(id) ||
+      this.updating.has(id) ||
+      this.deleting.has(id) ||
+      this.workspaceReaders.has(id)
+    )
       throw new Error("busy: 请先停止运行");
     const record = this.record(id);
     this.deleting.add(id);
     try {
       await this.plugins.beforeDelete(id);
       for (const child of [...this.records.values()])
-        if (child.parentSessionId === id) {
+        if (child.parentSessionId === id && !this.settings.state.getTask(child.id)?.sideChatInheritance) {
           await this.closeChildSession(child.id);
           await this.deleteSession(child.id);
         }
       await this.inputQueue.delete(id);
-      this.settings.state.deleteTask(id);
+      const detached = this.settings.state.transaction("task.delete.children", id, () => {
+        const children = [];
+        for (const child of this.records.values()) {
+          if (child.parentSessionId !== id) continue;
+          const task = this.settings.state.getTask(child.id);
+          if (!task?.sideChatInheritance) continue;
+          children.push(
+            this.settings.state.upsertTask({
+              ...task,
+              parentSessionId: undefined,
+              sideChatInheritance: { ...task.sideChatInheritance, sourceSessionId: id },
+            }),
+          );
+        }
+        this.settings.state.deleteTask(id);
+        return children;
+      });
+      for (const child of detached) {
+        const current = this.record(child.id);
+        delete current.parentSessionId;
+        this.openSideChatIds.delete(child.id);
+        const index = this.indexes.get(child.id);
+        if (index) this.settings.state.taskIndex.indexTranscript(current, index);
+      }
       // SQLite 删除提交后立即移除内存所有者，避免文件清理失败后 rename/upsert 复活墓碑。
       this.records.delete(id);
       this.openSideChatIds.delete(id);
@@ -2592,7 +2657,8 @@ export class SessionHost {
   }
   private async forkSessionState(id: string, runId: string): Promise<SessionRecord> {
     const parent = this.record(id);
-    if (parent.parentSessionId) throw new Error("invalid_input: 辅助对话不支持分叉");
+    if (parent.parentSessionId || this.settings.state.getTask(id)?.sideChatInheritance)
+      throw new Error("invalid_input: 辅助对话不支持分叉");
     if (this.closing || this.deleting.has(id) || this.updating.has(id)) throw new Error("busy: 任务正在更新");
     this.manager(id);
     const { index, start, end } = this.runBoundary(id, runId);
@@ -2650,7 +2716,8 @@ export class SessionHost {
   }
   async editUserMessage(id: string, runId: string, input: EditUserInput): Promise<EditUserResult> {
     const record = this.record(id);
-    if (record.parentSessionId) throw new Error("invalid_input: 辅助对话不支持编辑历史");
+    if (record.parentSessionId || this.settings.state.getTask(id)?.sideChatInheritance)
+      throw new Error("invalid_input: 辅助对话不支持编辑历史");
     if (this.closing || this.deleting.has(id) || this.updating.has(id) || record.archivedAt != null)
       throw new Error("busy: 任务正在关闭或更新");
     const { index, start, run } = this.runBoundary(id, runId);
@@ -2819,7 +2886,7 @@ export class SessionHost {
       finish: () => finish(),
       ordinal: 0,
       preparationAbort: new AbortController(),
-      sideChat: Boolean(record.parentSessionId && !subagent),
+      sideChat: Boolean(this.settings.state.getTask(id)?.sideChatInheritance && !subagent),
       selection,
     };
     this.activeRuns.set(id, run);

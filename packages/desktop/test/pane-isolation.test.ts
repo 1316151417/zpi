@@ -451,7 +451,7 @@ it("does not close task panes when permanent deletion fails", async () => {
   expect(bridge.closeBrowser).not.toHaveBeenCalled();
 });
 
-it("cleans side-chat and terminal panes when the deleted child already returns not_found", async () => {
+it("removes the deleted parent pane without closing the surviving side chat", async () => {
   await openTerminal("A");
   usePane.setState({
     tabs: [
@@ -466,12 +466,8 @@ it("cleans side-chat and terminal panes when the deleted child already returns n
       },
     ],
   });
-  bridge.closeSideChat.mockResolvedValueOnce({
-    ok: false,
-    error: { code: "not_found", message: "child already deleted" },
-  });
   await deleteSessionWithPanes("A");
-  expect(bridge.closeSideChat).toHaveBeenCalledExactlyOnceWith("deleted-child");
+  expect(bridge.closeSideChat).not.toHaveBeenCalled();
   expect(bridge.closeTerminal).toHaveBeenCalledTimes(1);
   expect(visiblePaneTabs("A")).toEqual([]);
   expect(report).not.toHaveBeenCalled();

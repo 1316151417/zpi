@@ -84,6 +84,7 @@ export class HistoryStorage {
     taskType?: string,
     fork?: ForkHistory,
     expectedId?: string,
+    hiddenEndSeq?: number,
   ): Promise<WorkerHistoryIndex> {
     await this.start();
     const metadata = await this.request(
@@ -96,7 +97,7 @@ export class HistoryStorage {
             taskType,
             fork,
           }
-        : { type: "load", path, parentId, taskType, expectedId },
+        : { type: "load", path, parentId, taskType, expectedId, hiddenEndSeq },
     );
     if (!this.reader || !this.sessions) throw new Error("storage: Missing history reader");
     return new WorkerHistoryIndex(metadata, this.reader, this.sessions, this, onReplaced);

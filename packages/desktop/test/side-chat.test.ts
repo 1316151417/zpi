@@ -1,8 +1,11 @@
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { getSessionMessages } from "@zpi-dev/agent-sdk";
 import { SessionManager } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
-import { isolatedHistory, readHistory } from "./helpers/history-reader.ts";
+import { isolatedHistory, readHistory, sessionStoreAt } from "./helpers/history-reader.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
 for (const boundaryType of ["message", "run", "streaming-tools"] as const) {
@@ -77,8 +80,8 @@ for (const boundaryType of ["message", "run", "streaming-tools"] as const) {
 }
 
 it("opens independent hidden chats with inherited context and an empty timeline, retaining isolation after restart", async () => {
-  const f = await fixture((_, response) => {
-    send(response, chunk({ content: "parent answer" }));
+  const f = await fixture((_, response, request) => {
+    send(response, chunk({ content: request === 0 ? "parent answer" : "child answer" }));
     done(response);
   });
   const parent = await f.host.createSession(f.a.id);
@@ -96,8 +99,21 @@ it("opens independent hidden chats with inherited context and an empty timeline,
   expect(f.host.listRecentSessions().map((s) => s.id)).toEqual([parent.id]);
   expect(f.host.getSessionSnapshot(child.id).view.runs).toHaveLength(0);
   expect(f.host.getHistoryPage(child.id, 0).view.runs).toHaveLength(0);
+  const sideIndex = f.host["requiredIndex"](child.id);
+  const cutoff = sideIndex.snapshot().endSeq;
+  const indexed = (table: string) =>
+    Number(
+      sideIndex.db
+        .prepare(`SELECT count(*) AS n FROM transcript_${table} WHERE path=? AND seq<=?`)
+        .get(sideIndex.key, cutoff)?.n,
+    );
+  expect(["entries", "search", "checkpoints", "projections"].map(indexed)).toEqual([0, 0, 0, 0]);
+  expect(sideIndex.searchIndexText()).toBe("");
   await f.host.startRun({ sessionId: child.id, text: "explain" });
   await f.host.activeRuns.get(child.id)?.done;
+  expect(["entries", "search", "checkpoints", "projections"].map(indexed)).toEqual([0, 0, 0, 0]);
+  expect(sideIndex.searchIndexText()).toContain("explain");
+  expect(sideIndex.searchIndexText()).not.toContain("parent answer");
   const messages = JSON.stringify(f.server.requests.at(-1)?.messages);
   expect(messages).toContain("parent question");
   expect(messages).toContain("parent answer");
@@ -108,11 +124,134 @@ it("opens independent hidden chats with inherited context and an empty timeline,
     f.host.forkSession(child.id, f.host.getSessionSnapshot(child.id).view.runs[0].runId),
   ).rejects.toThrow("不支持分叉");
   await f.host.close();
+  // Simulate a side chat created before the boundary was recorded in the native store.
+  const native = sessionStoreAt(sideIndex.path);
+  native.replace(
+    native.getHeader(),
+    Array.from(native.readRange(1, native.snapshot().endSeq, native.snapshot()), ({ entry }) => entry),
+  );
+  native.db.prepare("delete from session_entry where id=?").run(`${child.id}:pinned-history`);
+  native.db
+    .prepare("DELETE FROM session_entry WHERE session_id=? AND type='desktop/side_chat_boundary'")
+    .run(child.id);
+  const legacy = isolatedHistory(sideIndex.path);
+  await legacy.load();
+  expect(legacy.searchIndexText()).toContain("parent answer");
+  const runId = legacy.latestRun()?.runId;
+  if (!runId) throw new Error("Missing local run");
+  const accepted = legacy.findAcceptedRun(runId);
+  expect(accepted).toBeDefined();
+  await legacy.load(parent.id, "selection_side_chat", child.id, true, cutoff);
+  expect(legacy.findAcceptedRun(runId)).toEqual(accepted);
+  expect(legacy.searchIndexText()).not.toContain("parent answer");
   const restored = new SessionHost(f.dir, f.settings, f.dir, undefined, undefined);
   await restored.init();
   cleanup.push(() => restored.close());
+  const reopenedIndex = restored["requiredIndex"](child.id);
+  expect(reopenedIndex.searchIndexText()).toContain("explain");
+  expect(reopenedIndex.searchIndexText()).not.toContain("parent answer");
+  const inherited = [...reopenedIndex.readRange(1, cutoff, reopenedIndex.snapshot(), ["message"])].find(
+    ({ entry }) => entry.type === "message" && entry.message.role === "user",
+  );
+  if (!inherited) throw new Error("Missing inherited user input");
+  await restored["manager"](child.id).appendCompactionAsync("local summary", inherited.entry.id);
+  expect(reopenedIndex.getContextPlan(reopenedIndex.snapshot()).firstKeptSeq).toBe(inherited.seq);
   expect(restored.listRecentSessions().map((s) => s.id)).toEqual([parent.id]);
   expect(restored.getSessionSnapshot(child.id).view.runs.map((r) => r.userMessage)).toEqual(["explain"]);
+});
+
+it("retains the original context and shared files through parent edits, deletion and restart", async () => {
+  const f = await fixture((_, res, n) => {
+    if (n === 0) {
+      send(
+        res,
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "save",
+              type: "function",
+              function: {
+                name: "write",
+                arguments: JSON.stringify({ path: "saved.txt", content: "original result" }),
+              },
+            },
+          ],
+        }),
+      );
+      done(res, "tool_calls");
+    } else {
+      send(res, chunk({ content: "reply" }));
+      done(res);
+    }
+  });
+  const parent = await f.host.createSession(f.a.id);
+  const run = await f.host.startRun({ sessionId: parent.id, text: "original input" });
+  await f.host.activeRuns.get(parent.id)?.done;
+  const child = await f.host.createSideChat(parent.id);
+  const sibling = await f.host.createSideChat(parent.id);
+  const files = join(f.dir, "agent", "tool-output", parent.id);
+  const after = (await readdir(files)).find((file) => file.endsWith(".after"));
+  if (!after) throw new Error("Missing file snapshot");
+  const snapshotFile = join(files, after);
+  const context = () => f.host["manager"](child.id).buildSessionContext().messages;
+  const original = context();
+  expect(JSON.stringify(original)).toContain(snapshotFile);
+  await expect(readdir(join(f.dir, "agent", "tool-output", child.id))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await f.host.editUserMessage(parent.id, run.runId, { text: "edited input" });
+  await f.host.activeRuns.get(parent.id)?.done;
+  expect(context()).toEqual(original);
+  const later = await f.host.createSideChat(parent.id);
+  const native = sessionStoreAt(f.host.sessionPath(child.id));
+  const db = native.db;
+  const agentDir = join(f.dir, "sdk-reader");
+  await mkdir(join(agentDir, "sessions"), { recursive: true });
+  await symlink(dirname(native.dbPath), join(agentDir, "sessions", "db"));
+  const sdkMessages = () => getSessionMessages(child.id, { zpi: { agentDir } });
+  const initialMessages = await sdkMessages();
+  expect(JSON.stringify(initialMessages)).toContain("original input");
+  const archives = () =>
+    Number(db.prepare("select count(*) n from session where task_type='history_snapshot'").get()?.n);
+  expect(archives()).toBe(1);
+  await f.host.deleteSession(parent.id);
+  expect(db.prepare("select 1 from session where id=?").get(parent.id)).toBeUndefined();
+  expect(archives()).toBe(2);
+  await f.host.close();
+  const restored = new SessionHost(f.dir, f.settings, f.dir, undefined, undefined);
+  await restored.init();
+  cleanup.push(() => restored.close());
+  expect(restored.listRecentSessions().map((r) => r.id)).toEqual(
+    expect.arrayContaining([child.id, sibling.id, later.id]),
+  );
+  await writeFile(join(f.a.path, "saved.txt"), "workspace changed");
+  expect(await readFile(snapshotFile, "utf8")).toBe("original result");
+  for (const [side, expected, excluded] of [
+    [child, "original input", "edited input"],
+    [later, "edited input", "original input"],
+  ] as const) {
+    expect(restored.getSessionSnapshot(side.id).view.runs).toEqual([]);
+    await restored.startRun({ sessionId: side.id, text: "first local question" });
+    await restored.activeRuns.get(side.id)?.done;
+    const payload = JSON.stringify(f.server.requests.at(-1)?.messages);
+    expect(payload).toContain(expected);
+    expect(payload).not.toContain(excluded);
+    expect(payload).toContain("first local question");
+  }
+  const sdkHistory = await sdkMessages();
+  expect(sdkHistory.slice(0, initialMessages.length)).toEqual(initialMessages);
+  expect(
+    await getSessionMessages(child.id, { zpi: { agentDir }, offset: initialMessages.length - 1, limit: 2 }),
+  ).toEqual(sdkHistory.slice(initialMessages.length - 1, initialMessages.length + 1));
+  await restored.deleteSession(child.id);
+  expect(archives()).toBe(2);
+  await restored.deleteSession(later.id);
+  expect(archives()).toBe(1);
+  expect(await readFile(snapshotFile, "utf8")).toBe("original result");
+  await restored.deleteSession(sibling.id);
+  expect(archives()).toBe(0);
+  await expect(readFile(snapshotFile)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it.each(["idle", "running", "deleted historical provider"])(
@@ -206,7 +345,7 @@ it("copies the committed active user input without partial assistant output and 
   childRelease.resolve();
   await f.host.activeRuns.get(parent.id)?.done;
   await f.host.deleteSession(parent.id);
-  expect(() => f.host.getSessionSnapshot(child.id)).toThrow("不存在");
+  expect(f.settings.state.getTask(child.id)?.parentSessionId).toBeUndefined();
 });
 
 it("inherits 2/29 instead of seven internal prompts, rebuilds totals, and pages only local history", async () => {

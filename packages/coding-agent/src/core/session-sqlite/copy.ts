@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { SqliteTranscriptStore } from "../sqlite-transcript.ts";
 import type { TranscriptSnapshot, TranscriptState } from "../transcript-store.ts";
-import { entryKey } from "./database.ts";
+import { entryKey, withTransaction } from "./database.ts";
+import type { PinnedHistory } from "./pinned-history.ts";
 import { clearPromptSnapshot, type NativeModelSelection, saveModelSelection } from "./runtime-entries.ts";
 export type SnapshotPaths = Partial<
   Record<"beforeFile" | "afterFile" | "patchFile" | "reason", string | null>
@@ -130,7 +131,7 @@ function transcriptPlan(db: DatabaseSync, parent: string, snapshot: TranscriptSn
       ["sdk.user", "sdk.result", "zpi.streaming_tools"].includes(data.customType)
     )
       continue;
-    entryIds.set(data.id, randomUUID());
+    entryIds.set(data.id, mode === "archive" ? data.id : randomUUID());
     retained.push(data);
     if (data.type === "zpi/transcript/model_change" && data.provider && data.modelId)
       modelSelection = { providerId: data.provider, modelId: data.modelId };
@@ -350,7 +351,8 @@ function copyEntries(
         keptToolCallIds: remap(boundary.keptToolCallIds),
       };
     }
-    if (!checkpoints && data.anchorId) refs.data = { anchorId: required(entryIds, data.anchorId) };
+    if (!checkpoints && id !== data.id && data.anchorId)
+      refs.data = { anchorId: required(entryIds, data.anchorId) };
     if (data.messageId) refs.messageId = required(messageIds, data.messageId);
     if (data.toolPartId) refs.toolPartId = required(partIds, data.toolPartId);
     if (data.firstKeptEntryId) refs.firstKeptEntryId = required(entryIds, data.firstKeptEntryId);
@@ -404,7 +406,7 @@ function relocateAttachmentMetadata(db: DatabaseSync, child: string, paths: Reco
   }
 }
 
-type CopyMode = "side-chat" | "fork" | "sdk";
+type CopyMode = "side-chat" | "fork" | "sdk" | "archive";
 /** The caller owns BEGIN IMMEDIATE through child creation, transcript copy and publication. */
 export function copyTranscriptPrefix(
   targetStore: SqliteTranscriptStore,
@@ -415,7 +417,10 @@ export function copyTranscriptPrefix(
   const { db, dbPath, sessionId: child } = targetStore;
   const { snapshot } = source;
   const current = new SqliteTranscriptStore(db, parent, dbPath).snapshot();
-  if (!db.prepare("select 1 from session where id=? and time_deleted is null").get(parent))
+  if (
+    mode !== "archive" &&
+    !db.prepare("select 1 from session where id=? and time_deleted is null").get(parent)
+  )
     throw new Error("storage: Missing side chat parent");
   if (
     !db.isTransaction ||
@@ -501,4 +506,88 @@ export function copyTranscriptPrefix(
   const modelSelection = source.modelSelection ?? plan.modelSelection;
   if (modelSelection) saveModelSelection(db, child, modelSelection, Date.now());
   return { lastId: plan.lastId, targetEntry: plan.targetEntry, calls, completed };
+}
+
+/** Pin an append-only published prefix. Only a destructive change to its owner needs a private backing generation. */
+export function pinSideHistory(child: SqliteTranscriptStore, owner: string, source: TranscriptCopySource) {
+  const { db, dbPath, sessionId } = child;
+  const parent = new SqliteTranscriptStore(db, owner, dbPath);
+  const { snapshot, checkpoints } = source;
+  const current = parent.snapshot();
+  if (
+    !db.isTransaction ||
+    !checkpoints?.length ||
+    !Number.isSafeInteger(snapshot.endSeq) ||
+    snapshot.endSeq < 0 ||
+    current.generation !== snapshot.generation ||
+    snapshot.endSeq > current.endSeq ||
+    !db.prepare("select 1 from session where id=? and time_deleted is null").get(owner)
+  )
+    throw new Error("storage: Stale side chat source");
+  if (
+    !db
+      .prepare(
+        "select 1 from session where id=? and parent_id=? and task_type='selection_side_chat' and time_deleted is null",
+      )
+      .get(sessionId, owner) ||
+    child.snapshot().endSeq ||
+    db.prepare("select 1 from session_entry where id=?").get(`${owner}:pinned-history`)
+  )
+    throw new Error("storage: Invalid side chat target or parent");
+  const latest = (messages: boolean) =>
+    db
+      .prepare(`select data->>'$.id' id from session_entry where session_id=?
+    and ${messages ? "type='zpi/transcript/message'" : "type glob 'zpi/transcript/*'"} and data->>'$.seq'<=? order by rowid desc limit 1`)
+      .get(owner, snapshot.endSeq)?.id as string | undefined;
+  const lastId = latest(false) ?? null;
+  const pin: PinnedHistory = {
+    source: owner,
+    generation: snapshot.generation,
+    endSeq: snapshot.endSeq,
+    lastId,
+    checkpoints,
+  };
+  const now = Date.now();
+  db.prepare(
+    "insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,'desktop/pinned_history',?,?,?)",
+  ).run(`${sessionId}:pinned-history`, sessionId, now, now, JSON.stringify(pin));
+  if (source.modelSelection) saveModelSelection(db, sessionId, source.modelSelection, now);
+  return { lastId, targetEntry: latest(true) };
+}
+
+export function preservePinnedHistory(parent: SqliteTranscriptStore, firstChangedSeq = 1) {
+  const { db, sessionId: owner, dbPath } = parent;
+  if (!db.isTransaction) throw new Error("History preservation requires a transaction");
+  const children = db
+    .prepare(`select e.id,e.data->>'$.endSeq' endSeq from session s join session_entry e on e.id=s.id||':pinned-history'
+    where s.parent_id=? and e.data->>'$.source'=? and e.data->>'$.endSeq'>0`)
+    .all(owner, owner);
+  const endSeq = children.reduce((max, row) => Math.max(max, Number(row.endSeq)), 0);
+  if (endSeq < firstChangedSeq) return;
+  const archive = SqliteTranscriptStore.create(
+    db,
+    { ...parent.getHeader(), id: `snapshot.${randomUUID()}` },
+    dbPath,
+    owner,
+    "history_snapshot",
+  );
+  const snapshot = { ...parent.snapshot(), endSeq };
+  copyTranscriptPrefix(archive, owner, { snapshot, artifacts: {} }, "archive");
+  db.prepare("update session set time_deleted=? where id=?").run(Date.now(), archive.sessionId);
+  const redirect = db.prepare("update session_entry set data=json_set(data,'$.source',?) where id=?");
+  for (const child of children) redirect.run(archive.sessionId, child.id);
+}
+
+export function deleteHistorySession(db: DatabaseSync, id: string, dbPath: string) {
+  withTransaction(db, () => {
+    const source = db
+      .prepare("select data->>'$.source' source from session_entry where id=?")
+      .get(`${id}:pinned-history`)?.source;
+    preservePinnedHistory(new SqliteTranscriptStore(db, id, dbPath));
+    db.prepare("delete from session where id=?").run(id);
+    if (source)
+      db.prepare(`delete from session where id=? and task_type='history_snapshot' and not exists (
+      select 1 from session s join session_entry e on e.id=s.id||':pinned-history'
+      where s.parent_id=session.parent_id and e.data->>'$.source'=session.id)`).run(source);
+  });
 }

@@ -54,10 +54,10 @@ export async function recordFileChange(
       const key = randomUUID();
       if (before !== null) {
         change.beforeFile = join(outputDir, `${key}.before`);
-        await writeFile(change.beforeFile, before, { mode: 0o600 });
+        await writeFile(change.beforeFile, before, { mode: 0o600, flag: "wx" });
       }
       change.afterFile = join(outputDir, `${key}.after`);
-      await writeFile(change.afterFile, after, { mode: 0o600 });
+      await writeFile(change.afterFile, after, { mode: 0o600, flag: "wx" });
     }
     if (before?.includes(0) || after.includes(0))
       return { ...change, reason: "二进制或文件超限，无法内联比较" };
@@ -79,7 +79,7 @@ export async function recordFileChange(
     else if (outputDir) {
       await mkdir(outputDir, { recursive: true });
       change.patchFile = join(outputDir, `${randomUUID()}.patch`);
-      await writeFile(change.patchFile, patch, { mode: 0o600 });
+      await writeFile(change.patchFile, patch, { mode: 0o600, flag: "wx" });
     } else change.reason = "Patch 超限；未配置记录目录";
   } catch (e) {
     change.reason = `文件已修改，但记录不可用: ${String(e)}`;
