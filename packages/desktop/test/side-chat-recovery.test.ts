@@ -156,3 +156,41 @@ it("recovers a committed side chat after catalog publication failed and the pare
   await host.deleteSession(id);
   await expect(readFile(file.path)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("lists summaries, shares a concurrent resume, and leaves closed side histories on disk", async () => {
+  const f = await fixture((_, response) => {
+    send(response, chunk({ content: "answer" }));
+    done(response);
+  });
+  const parent = await f.host.createSession(f.a.id);
+  const other = await f.host.createSession(f.a.id);
+  await f.host.startRun({ sessionId: parent.id, text: "parent history marker" });
+  await f.host.activeRuns.get(parent.id)?.done;
+  const child = await f.host.createSideChat(parent.id);
+  await f.host.startRun({ sessionId: child.id, text: "private child marker" });
+  await f.host.activeRuns.get(child.id)?.done;
+  await f.host.closeSideChat(child.id);
+  await f.host.close();
+
+  const restored = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
+  cleanup.push(() => restored.close());
+  const load = vi.spyOn(restored["historyStorage"], "open");
+  await restored.init();
+  expect(restored.listRecentSessions().map((record) => record.id)).toEqual(
+    expect.arrayContaining([parent.id, other.id]),
+  );
+  expect(restored.listRecentSessions().some((record) => record.id === child.id)).toBe(false);
+  expect(restored["records"].has(child.id)).toBe(false);
+  expect(restored.searchTasks("parent history marker")[0]?.snippets).toHaveLength(1);
+  expect(restored.searchTasks("private child marker")).toEqual([]);
+  expect(restored["indexes"].size).toBe(0);
+  await Promise.all([restored.prepareHistory(parent.id), restored.prepareHistory(parent.id)]);
+  expect(load).toHaveBeenCalledTimes(1);
+  await restored.startRun({ sessionId: parent.id, text: "first send after restart" });
+  await restored.activeRuns.get(parent.id)?.done;
+  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("parent history marker");
+  expect([...restored["indexes"].keys()]).toEqual([parent.id]);
+  expect(restored.getSessionSnapshot(child.id).view.runs.map((run) => run.userMessage)).toEqual([
+    "private child marker",
+  ]);
+});

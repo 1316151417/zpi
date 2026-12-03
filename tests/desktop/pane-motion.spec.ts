@@ -105,6 +105,11 @@ test("right pane slides with stable content in both layouts and resizes without 
         width,
       );
       await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+      // Let Chromium deliver the native resize event before starting a transition it would cancel.
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      );
       for (const opening of [true, false]) {
         const middle = await page.evaluate(async () => {
           const toggle = document.querySelector<HTMLButtonElement>('[data-testid="right-sidebar-toggle"]');

@@ -33,6 +33,8 @@ import { type SubagentProfile, type SubagentSummary, summarizeSubagent } from ".
 export class InputPreemption extends Error {}
 
 interface SubagentPort {
+  loadTasks?(id: string): void;
+  loadParentTasks?(id: string): void;
   cwd(parentId: string): string;
   selection(parentId: string): CombinedSelection;
   create(
@@ -223,9 +225,11 @@ export class SubagentPlugin {
     return tools.map((tool) => this.contract(tool));
   }
   list(parentId: string) {
+    this.port.loadTasks?.(parentId);
     return structuredClone([...this.tasks.values()].filter((task) => task.parentSessionId === parentId));
   }
   restore(task: SubagentTask) {
+    if (this.tasks.has(task.agentId)) return;
     this.childAgents.set(task.childSessionId, task.agentId);
     this.tasks.set(task.agentId, {
       ...this.artifacts.paths(task.parentSessionId, task.agentId),
@@ -237,6 +241,7 @@ export class SubagentPlugin {
     });
   }
   taskForChild(childSessionId: string) {
+    this.port.loadParentTasks?.(childSessionId);
     const id = this.childAgents.get(childSessionId);
     return id ? this.tasks.get(id) : undefined;
   }
@@ -278,6 +283,7 @@ export class SubagentPlugin {
     }
   }
   private owned(parentId: string, agentId: string) {
+    this.port.loadTasks?.(parentId);
     const task = this.tasks.get(agentId);
     if (!task || task.parentSessionId !== parentId) throw new Error("not_found: 子智能体不属于当前会话");
     return task;
@@ -442,7 +448,10 @@ export class SubagentPlugin {
   taskBackend(): TaskBackend {
     return {
       kind: "local_agent",
-      owns: (sessionId, taskId) => this.tasks.get(taskId)?.parentSessionId === sessionId,
+      owns: (sessionId, taskId) => {
+        this.port.loadTasks?.(sessionId);
+        return this.tasks.get(taskId)?.parentSessionId === sessionId;
+      },
       output: (parentId, callId, input, signal) => this.taskOutput(parentId, callId, input, signal),
       stop: (parentId, callId, taskId, signal) => this.taskStop(parentId, callId, taskId, signal),
     };
@@ -656,6 +665,7 @@ export class SubagentPlugin {
           };
           if (signal?.aborted || this.closing || this.stopping.has(params.to))
             return failure(`SendMessage was aborted for ${params.to}.`);
+          this.port.loadTasks?.(parentId);
           let task = this.tasks.get(params.to);
           if (!task || task.parentSessionId !== parentId)
             return failure(`No active local_agent task found for target ${params.to}.`);

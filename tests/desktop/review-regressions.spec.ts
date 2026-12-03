@@ -108,7 +108,7 @@ test("reading position survives immediate session switching and closing before t
     app = await launchDesktop({ dir, url: server.url });
     let page = await app.firstWindow();
     await select(page, first.id);
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator('[data-run-id="run-29"]')).toBeVisible();
     const scroll = await page.locator(".conversation").evaluate((element) => {
       element.scrollTop = element.scrollHeight / 2;
       element.dispatchEvent(new Event("scroll", { bubbles: true }));

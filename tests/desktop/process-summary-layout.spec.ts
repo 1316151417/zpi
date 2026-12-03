@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant, type ToolCall } from "@zpi-dev/ai";
 import { SessionManager } from "@zpi-dev/coding-agent";
 import { HistoryIndex } from "../../packages/desktop/src/main/history-index.ts";
-import { StateStore } from "../../packages/desktop/src/main/state-store.ts";
 import { fakeModel } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
@@ -22,8 +22,8 @@ test("process summaries retain ZCode typography and single-line geometry when th
   await mkdir(cwd);
   // 旧夹具直接创建根目录 JSONL，会被当前存储拒绝；使用桌面实际读取的 generation 与索引。
   const { file } = seedHistory(dir, cwd, 0);
-  const state = new StateStore(join(testStorageDirectory(dir), "state.sqlite"));
-  const index = new HistoryIndex(file, state.db);
+  const database = new DatabaseSync(join(testStorageDirectory(dir), "history.sqlite"));
+  const index = new HistoryIndex(file, database);
   await index.load();
   const manager = SessionManager.fromStore(index);
   manager.appendCustomEntry("zpi.run", {
@@ -78,7 +78,8 @@ test("process summaries retain ZCode typography and single-line geometry when th
     status: "completed",
     endedAt: Date.now(),
   });
-  state.close();
+  index.close();
+  database.close();
   let app: Awaited<ReturnType<typeof launchDesktop>>;
   try {
     app = await launchDesktop({ dir, url: "http://127.0.0.1:1/v1" });

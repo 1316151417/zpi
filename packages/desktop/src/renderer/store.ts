@@ -181,7 +181,7 @@ function trimViews(keep?: string): void {
     historyGenerations.set(id, (historyGenerations.get(id) ?? 0) + 1);
     loadedSessions.delete(id);
   }
-  useStore.setState({ views });
+  if (views.size !== state.views.size) useStore.setState({ views });
 }
 const loadedSessions = new Set<string>();
 const historyGenerations = new Map<string, number>();
@@ -519,24 +519,34 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
   localStorage.setItem("zpi.selectedSession", id);
   useStore.setState({ selected: id });
   const unreadAt = useStore.getState().sessions.get(id)?.unreadAt;
-  const active = unwrap(await window.zpi.activateSession(id));
-  const sessions = new Map(useStore.getState().sessions);
-  const record = sessions.get(id);
-  if (record && record.unreadAt === unreadAt) {
-    sessions.set(id, { ...record, unreadAt: active.unreadAt });
-    useStore.setState({ sessions });
-  }
-  await loadDraft(id);
+  const activation = window.zpi
+    .activateSession(id)
+    .then(unwrap)
+    .then((active) => {
+      const record = useStore.getState().sessions.get(id);
+      if (record && record.unreadAt === unreadAt && record.unreadAt !== active.unreadAt) {
+        const sessions = new Map(useStore.getState().sessions);
+        sessions.set(id, { ...record, unreadAt: active.unreadAt });
+        useStore.setState({ sessions });
+      }
+    });
   if (loadedSessions.has(id)) {
-    await refreshSuggestions(id);
+    await Promise.all([activation, loadDraft(id), refreshSuggestions(id)]);
     return;
   }
   const existing = snapshotRequests.get(id);
-  if (existing) return existing;
+  if (existing) {
+    await Promise.all([activation, existing]);
+    return;
+  }
   pendingSnapshots.set(id, []);
   const request = (async () => {
     try {
-      const snapshot = unwrap(await window.zpi.getSessionSnapshot(id));
+      const [snapshot] = await Promise.all([
+        window.zpi.getSessionSnapshot(id).then(unwrap),
+        loadDraft(id),
+        activation,
+      ]);
       let view = snapshot.view,
         cursor = snapshot.historyCursor ?? null;
       try {

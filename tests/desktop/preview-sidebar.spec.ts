@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ElectronApplication } from "@playwright/test";
 import { StateStore } from "../../packages/desktop/src/main/state-store.ts";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
@@ -197,7 +198,15 @@ test("terminal cards use real turn changes, IPC file validation and native/brows
     await expect(md.getByRole("alert")).toHaveCount(0);
     const html = cards.filter({ hasText: "网站 · HTML" });
     await html.getByRole("button", { name: "打开", exact: true }).click();
-    await expect(page.locator(".file-text-preview")).toContainText("真实 HTML 预览");
+    const htmlUrl = pathToFileURL(join(project, "页面 demo.html")).href;
+    await expect
+      .poll(() =>
+        app?.evaluate(async ({ webContents }, url) => {
+          const preview = webContents.getAllWebContents().find((contents) => contents.getURL() === url);
+          return preview?.executeJavaScript("document.body.innerText");
+        }, htmlUrl),
+      )
+      .toContain("真实 HTML 预览");
     await page.getByLabel("收起右侧栏", { exact: true }).click();
     await html.getByLabel("选择打开方式").click();
     await expect(menu.getByRole("menuitem")).toHaveText(fileMenuItems);

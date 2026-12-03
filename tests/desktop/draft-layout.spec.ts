@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
+import { StateStore } from "../../packages/desktop/src/main/state-store.ts";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { testStorageDirectory } from "../helpers/storage.ts";
 import { expect, test } from "../helpers/test.ts";
 
 test("default window, draft spacing and fixed sidebar footer match ZCode", async () => {
@@ -16,7 +18,9 @@ test("default window, draft spacing and fixed sidebar footer match ZCode", async
       return { id: `project-${index}`, name: `Project ${index}`, path, updatedAt: Date.now() };
     }),
   );
-  await writeFile(join(dir, "projects.json"), JSON.stringify(projects));
+  const state = new StateStore(join(testStorageDirectory(dir), "state.sqlite"));
+  state.setProjects(projects);
+  state.close();
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "ok" }));
     done(response);

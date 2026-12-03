@@ -247,7 +247,7 @@ test("an absolute HTML link previews the streamed write before the file exists a
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     await expect(page.locator(".pending-file-preview")).toHaveCount(0);
     expect(await readFile(path, "utf8")).toBe(source);
-    await page.locator(".changes-pane").getByRole("button", { name: "查看源码", exact: true }).click();
+    await page.getByRole("tabpanel").getByRole("button", { name: "查看源码", exact: true }).click();
     await expect(page.locator(".file-text-preview")).toContainText(source);
     await expect(page.locator(".notice-window")).toHaveCount(0);
   } finally {

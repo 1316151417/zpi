@@ -321,10 +321,10 @@ test("submit failures stay with the draft instead of the window overlay", async 
     const page = await app.firstWindow();
     await select(page, id);
     const editor = page.getByLabel("消息", { exact: true });
-    await editor.fill(`保留 [missing](${join(cwd, "missing.txt")})`);
+    await editor.fill("保留 [外部文件](../outside.txt)");
     await editor.press("Enter");
     const notice = page.locator(".composer .input-notice");
-    await expect(notice).toContainText("找不到文件");
+    await expect(notice).toContainText("相对文件链接超出当前工作目录");
     await expect(page.locator(".notice-window")).toHaveCount(0);
     await expect(editor).toContainText("保留");
     expect(server.requests).toHaveLength(0);
@@ -623,7 +623,7 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       "$100",
       "$missing",
       "$中文",
-      "@missing-file",
+      "@zzznomatchqvxyz",
       "@someone@example.com",
     ]) {
       await editor.fill(text);
@@ -847,7 +847,7 @@ test("canonical reference editing, IME, selection, undo/redo, cross-session care
     await expect(editor).toHaveText("前当前X尾");
     await editor.press("Meta+Z");
     await expect(editor).toHaveText("前当前尾");
-    await editor.fill(`甲乙 [missing](${cwd}/missing.txt)`);
+    await editor.fill("甲乙 [missing](../outside.txt)");
     await editor.evaluate((el) => {
       const r = document.createRange();
       r.setStart(el.firstChild as Node, 1);
@@ -869,7 +869,7 @@ test("canonical reference editing, IME, selection, undo/redo, cross-session care
         const r = await page.evaluate((id) => window.zpi.getDraft(id), id);
         return r.ok ? r.value.text : "";
       })
-      .toBe(`甲X乙 [missing](${cwd}/missing.txt)`);
+      .toBe("甲X乙 [missing](../outside.txt)");
     await app.close();
     app = await launchDesktop({ dir, url: server.url });
     page = await app.firstWindow();
@@ -1074,7 +1074,7 @@ test("sidebar expansion, distinct composer entries and equal-width pane tabs", a
     await page.screenshot({ path: "test-results/desktop-layout-light.png" });
     await page.emulateMedia({ colorScheme: "dark" });
     await page.screenshot({ path: "test-results/desktop-layout-dark.png" });
-    await editor.fill(`保留 [missing](${join(workspace, "missing.txt")})`);
+    await editor.fill("保留 [missing](../outside.txt)");
     await editor.press("Enter");
     await expect(page.getByRole("alert")).toBeVisible();
     await expect(editor).toHaveText("保留 missing");

@@ -26,6 +26,7 @@ test("missing file actions in tables show a dismissible window notice without ch
     app = await launchDesktop({ dir, project, url: model.url });
     const page = await app.firstWindow();
     await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
     await page.getByLabel("消息", { exact: true }).fill("展示文件表格");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");

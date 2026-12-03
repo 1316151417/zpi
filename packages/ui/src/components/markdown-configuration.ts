@@ -85,11 +85,13 @@ function groupImages(text: string): string {
   return grouped.join("\n");
 }
 
-export function markdownRemarkPlugins(workspace: LinkContext = {}) {
+export function markdownRemarkPlugins({ cwd, home, documentPath }: LinkContext = {}): Plugin[] {
+  // Streamdown caches processors by plugin name and options. Paths must participate in that key.
+  const context = { cwd, home, documentPath };
   return [
     ...remarkPlugins,
-    spacedFileLinkRemarkPlugin(workspace),
-    fileCitationRemarkPlugin(workspace),
+    [spacedFileLinkRemarkPlugin, context],
+    [fileCitationRemarkPlugin, context],
     markdownLinkRemarkPlugin,
   ];
 }

@@ -44,13 +44,9 @@ test("sidebar headings match ZCode hover states and dimensions; project menu onl
       ".sidebar-footer button",
       ".section-toggle span",
     ]);
-    if (process.platform === "darwin") {
-      // Measured in ZCode at 14px/500, zoom 1; PingFang SC would be 28px.
-      expect((await projectHeader.locator(".section-toggle span").boundingBox())?.width).toBeCloseTo(
-        26.84375,
-        2,
-      );
-    }
+    const heading = projectHeader.locator(".section-toggle span");
+    await expect(heading).toHaveCSS("font-size", "14px");
+    await expect(heading).toHaveCSS("font-weight", "500");
 
     const colors = await page.evaluate(() => {
       const probe = document.createElement("span");

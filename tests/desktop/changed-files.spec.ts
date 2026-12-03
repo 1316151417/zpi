@@ -54,6 +54,7 @@ test("changed files start collapsed, group repeated edits, scroll within the car
     app = await launchDesktop({ dir, project, url: server.url });
     let page = await app.firstWindow();
     await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
     await page.getByLabel("消息", { exact: true }).fill("修改二十个文件");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     const card = page.locator(".changed-files");
@@ -65,15 +66,18 @@ test("changed files start collapsed, group repeated edits, scroll within the car
     release.resolve();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     await expect(summary).toContainText("20 个文件");
-    await expect(summary.locator(".changed-files-totals")).toHaveText("+21-21");
+    await expect(summary.locator(".changed-files-totals")).toHaveText("+20-20");
     await expect(card).not.toHaveAttribute("open");
     await expect(list).toBeHidden();
     await summary.click();
     await expect(list).toBeVisible();
     await expect(card.locator(".changed-file-card")).toHaveCount(20);
-    await expect(card.locator(".changed-file-counts").first()).toHaveText("+2-2");
+    await expect(card.locator(".changed-file-counts").first()).toHaveText("+1-1");
     await expect(card.locator(".changed-file-directory").first()).toHaveText("src/");
-    await expect(card.locator(".changed-file-directory").nth(1)).toHaveText("tests/");
+    const testFile = card
+      .locator(".changed-file-row")
+      .filter({ has: page.getByText("tests/", { exact: true }) });
+    await expect(testFile.locator("strong")).toHaveText("1.txt");
     const first = card.locator(".changed-file-row").first();
     const infoBox = await first.locator(".changed-file-info").boundingBox();
     const countsBox = await first.locator(".changed-file-counts").boundingBox();
@@ -110,17 +114,17 @@ test("changed files start collapsed, group repeated edits, scroll within the car
     ]) {
       await first.click({ position });
       await expect(
-        page.getByRole("tabpanel", { name: "变更", exact: true }).locator("diffs-container"),
+        page.getByRole("tabpanel", { name: "1.txt", exact: true }).locator("diffs-container"),
       ).toContainText("original 0");
       await expect(
-        page.getByRole("tabpanel", { name: "变更", exact: true }).locator("diffs-container"),
+        page.getByRole("tabpanel", { name: "1.txt", exact: true }).locator("diffs-container"),
       ).toContainText("updated again");
       await page.getByLabel("收起右侧栏", { exact: true }).click();
     }
     await first.getByRole("button", { name: "查看修改 1.txt", exact: true }).focus();
     await first.getByRole("button", { name: "查看修改 1.txt", exact: true }).press("Enter");
     await expect(
-      page.getByRole("tabpanel", { name: "变更", exact: true }).locator("diffs-container"),
+      page.getByRole("tabpanel", { name: "1.txt", exact: true }).locator("diffs-container"),
     ).toContainText("updated again");
     await page.getByLabel("收起右侧栏", { exact: true }).click();
     await app.evaluate(({ shell }) => {
@@ -185,16 +189,12 @@ test("changed files start collapsed, group repeated edits, scroll within the car
     await menu.click();
     await page.getByRole("menuitem", { name: "复制相对路径", exact: true }).click();
     await expect(card.getByRole("alert")).toHaveCount(0);
-    await card
-      .locator(".changed-file-row")
-      .nth(1)
-      .getByRole("button", { name: "审查 1.txt", exact: true })
-      .click();
+    await testFile.getByRole("button", { name: "审查 1.txt", exact: true }).click();
     await expect(
-      page.getByRole("tabpanel", { name: "变更", exact: true }).locator("diffs-container"),
+      page.getByRole("tabpanel", { name: "1.txt", exact: true }).locator("diffs-container"),
     ).toContainText("original 1");
     await expect(
-      page.getByRole("tabpanel", { name: "变更", exact: true }).locator("diffs-container"),
+      page.getByRole("tabpanel", { name: "1.txt", exact: true }).locator("diffs-container"),
     ).toContainText("updated 1");
     await page.getByLabel("收起右侧栏", { exact: true }).click();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(840, 720));
@@ -211,7 +211,7 @@ test("changed files start collapsed, group repeated edits, scroll within the car
     page = await app.firstWindow();
     await expect(page.getByTestId("run")).toHaveCount(2);
     await expect(page.locator(".changed-files-list")).toBeHidden();
-    await expect(page.locator(".changed-files-totals")).toHaveText("+21-21");
+    await expect(page.locator(".changed-files-totals")).toHaveText("+20-20");
   } finally {
     release.resolve();
     await runCleanup([
@@ -222,7 +222,7 @@ test("changed files start collapsed, group repeated edits, scroll within the car
   }
 });
 
-test("changed HTML opens in the same built-in browser as conversation links, with explicit default-app opening", async () => {
+test("changed HTML opens as source and its conversation link opens in the built-in browser", async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "zpi-changed-html-")));
   const project = join(dir, "project");
   await mkdir(project);
@@ -270,9 +270,7 @@ test("changed HTML opens in the same built-in browser as conversation links, wit
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     await page.locator(".changed-files summary").click();
     await page.getByRole("button", { name: `打开 ${name}`, exact: true }).click();
-    await expect(page.getByRole("textbox", { name: "浏览器地址", exact: true })).toHaveValue(
-      pathToFileURL(path).href,
-    );
+    await expect(page.getByRole("region", { name: "文件预览" })).toContainText("<h1>Built-in preview</h1>");
     await page.getByLabel("收起右侧栏", { exact: true }).click();
     await page.locator(".answer").getByRole("button", { name: "页面", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "浏览器地址", exact: true })).toHaveValue(

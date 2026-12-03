@@ -293,7 +293,10 @@ test("rename dialog covers the task capsule and expanded panel in both themes", 
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("Run a background task");
     await editor.press("Enter");
-    await expect(page.locator("main .answer")).toContainText("Task finished");
+    const run = page
+      .getByTestId("run")
+      .filter({ has: page.getByText("Run a background task", { exact: true }) });
+    await expect(run.locator(".answer")).toContainText("Task finished");
     const panel = page.locator(".task-activity");
     await expect(panel).toHaveAttribute("data-running", "false");
     await panel.getByRole("button", { name: "展开状态", exact: true }).click();

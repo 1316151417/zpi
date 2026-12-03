@@ -98,7 +98,7 @@ import { ErrorLog } from "./error-log.ts";
 import { fileChanges, readFileSnapshot, relocateSnapshotPaths } from "./file-changes.ts";
 import { readFilePreview } from "./file-preview.ts";
 import { applyFileRewind, planFileRewind } from "./file-rewind.ts";
-import type { HistoryIndex, OnHistoryReplaced } from "./history-index.ts";
+import type { OnHistoryReplaced } from "./history-index.ts";
 import { historyPerformance, sideChatGuard } from "./history-performance.ts";
 import { HistoryStorage, type WorkerHistoryIndex } from "./history-storage.ts";
 import { SessionInputQueue } from "./input-queue.ts";
@@ -382,8 +382,8 @@ export class SessionHost {
         },
       },
       sessions: {
-        get: (id) => this.records.get(id),
-        records: () => this.records.values(),
+        get: (id) => this.findRecord(id),
+        records: () => this.catalogRecords(null),
         cwd: (id) => this.cwd(this.record(id)),
         configuration: (id) => this.configuration(id),
         configure: (id, patch) => {
@@ -420,14 +420,21 @@ export class SessionHost {
         },
         closed: (id) =>
           this.closing ||
-          !this.records.has(id) ||
+          !this.findRecord(id) ||
           this.deleting.has(id) ||
           this.closingChildren.has(id) ||
           this.records.get(id)?.archivedAt != null,
         deleting: (id) => this.deleting.has(id),
         changing: (id) => this.activeRuns.has(id) || this.updating.has(id) || this.deleting.has(id),
         blocked: (id) => this.blocked.has(id),
-        history: (id) => this.requiredIndex(id),
+        history: (id) =>
+          this.indexes.get(id) ?? {
+            // Memory discovery needs only the native watermark; restore content when a source is read.
+            snapshot: () => this.historyStorage.nativeSnapshot(this.record(id).id),
+            readReverse: (snapshot) => this.requiredIndex(id).readReverse(snapshot),
+            readRange: (start, end, snapshot, types) =>
+              this.requiredIndex(id).readRange(start, end, snapshot, types),
+          },
       },
       publish: (id, channel, event) => {
         const record = this.records.get(id);
@@ -458,6 +465,7 @@ export class SessionHost {
   }
   async init(): Promise<void> {
     await this.historyStorage.start();
+    this.settings.state.taskIndex.bindHistoryCache(this.historyStorage.database);
     // A CLI transaction may have committed before the shell published its task. Reconcile
     // only the explicit creation intent, never adopt an unrelated session from the CLI database.
     this.settings.state.bindSessionDatabase(this.historyStorage.sessionDatabase);
@@ -501,7 +509,7 @@ export class SessionHost {
     }
     // Validate all task payloads before recovery writes or runtime restoration.
     const pendingImports = this.settings.state.pendingDesktopImports();
-    const tasks = this.settings.state.listTasks();
+    const tasks = this.settings.state.listTasks("startup");
     this.settings.state.pruneAudit();
 
     // The database owns task identity and location. Unreferenced files are never adopted.
@@ -515,8 +523,21 @@ export class SessionHost {
       // New events must follow the persisted activity watermark after restart.
       this.sequences.set(task.id, record.activitySeq ?? 0);
     }
+    const imports = new Set([
+      ...tasks.filter((task) => !task.sessionFile?.startsWith("sqlite:")).map((task) => task.id),
+      ...pendingImports.keys(),
+    ]);
+    // Header presence/validity is catalog health information. Leave all message pages in SQLite.
+    for (const row of this.settings.state.db
+      .prepare(`SELECT t.id FROM tasks t
+      LEFT JOIN agent_db.session_entry h ON h.id=t.id||':zpi-header' AND h.session_id=t.id AND h.type='zpi/header'
+      WHERE t.deleted_at IS NULL AND t.data->>'$.sessionFile' LIKE 'sqlite:%' AND NOT coalesce(json_valid(h.data),0)`)
+      .all()) {
+      const record = this.findRecord(String(row.id));
+      if (record) record.diagnostic = "storage: Missing or invalid session header";
+    }
     await loadTaskHistories(
-      tasks,
+      [...imports].flatMap((id) => this.settings.state.catalogTask(id) ?? []),
       async (task, { parentId, taskType }) => {
         const record = this.record(task.id);
         const index = await this.historyStorage.open(
@@ -546,24 +567,25 @@ export class SessionHost {
         this.errors.write("session.history", error, { sessionId: task.id });
       },
     );
-    for (const task of tasks)
-      this.inputQueue.restore(
-        task.id,
-        this.settings.state.getQueue(task.id) ?? { items: [], autoDrain: true },
-      );
-    for (const [id, index] of this.indexes)
-      this.settings.state.taskIndex.indexTranscript(this.record(id), index);
+    const queued = this.settings.state.db
+      .prepare(`SELECT DISTINCT task_id FROM queue_items UNION SELECT task_id FROM queue_state
+        WHERE data->>'$.pauseReason' IS NOT NULL OR data->>'$.error' IS NOT NULL`)
+      .all()
+      .map((row) => String(row.task_id))
+      .filter((id) => this.findRecord(id));
+    for (const id of queued) {
+      const state = this.settings.state.getQueue(id);
+      if (state) this.inputQueue.restore(id, state);
+    }
     this.settings.state.recoverRuntime();
     try {
       await this.attachments.cleanUnsent(
         (error, sessionId) => this.errors.write("attachments.cleanup", error, { sessionId }),
         (sessionId, candidates) => {
-          const index = this.indexes.get(sessionId);
           // Older releases could accept a run before retaining its cache, then accept more input.
           // Only unmarked cache requires recovery; read run headers, never message bodies.
           // An unreadable owned transcript needs explicit repair, not payload deletion.
-          if (!index)
-            return this.records.has(sessionId) || this.hasSnapshotReaders(sessionId) ? candidates : [];
+          if (!this.findRecord(sessionId)) return this.hasSnapshotReaders(sessionId) ? candidates : [];
           const ordinaryQueued = new Set(
             this.inputQueue
               .get(sessionId)
@@ -573,6 +595,12 @@ export class SessionHost {
           const pending = new Set(candidates.filter((id) => !ordinaryQueued.has(id)));
           const retained: string[] = [];
           if (!pending.size) return retained;
+          let index: WorkerHistoryIndex;
+          try {
+            index = this.requiredIndex(sessionId);
+          } catch {
+            return candidates;
+          }
           for (const run of index.listRuns()) {
             if (!index.findAcceptedRun(run.runId)) continue;
             const start = index.read(run.start)[0];
@@ -610,10 +638,10 @@ export class SessionHost {
     }
     // Resolve only explicit intents. Never replay a tool or automatically resend an input.
     for (const intent of this.settings.state.listIntents()) {
-      if (!this.records.has(intent.taskId)) continue;
+      if (!this.findRecord(intent.taskId)) continue;
       if (intent.kind === "accept-input" && intent.runId) {
         const recoveredRunId = intent.runId;
-        const index = this.indexes.get(intent.taskId);
+        const index = await this.recoveryIndex(intent.taskId);
         const accepted = index?.findAcceptedRun(intent.runId);
         if (
           accepted &&
@@ -646,13 +674,13 @@ export class SessionHost {
         });
       }
     }
-    for (const task of this.records.values()) {
-      const savedQueue = this.settings.state.getQueue(task.id) ?? { items: [], autoDrain: true };
-      const accepted = this.settings.state.acceptedInputIds(task.id);
+    for (const id of queued) {
+      const savedQueue = this.settings.state.getQueue(id) ?? { items: [], autoDrain: true };
+      const accepted = this.settings.state.acceptedInputIds(id);
       const pendingGuideIds = new Set(
         savedQueue.items.filter((item) => item.delivery === "guide").map((item) => item.id),
       );
-      const index = this.indexes.get(task.id);
+      const index = pendingGuideIds.size ? await this.recoveryIndex(id) : undefined;
       if (index && pendingGuideIds.size) {
         const snapshot = index.snapshot();
         for (const { entry } of index.readRange(1, snapshot.endSeq, snapshot, ["message"])) {
@@ -668,24 +696,21 @@ export class SessionHost {
           if (!pendingGuideIds.size) break;
         }
       }
-      this.inputQueue.restore(task.id, savedQueue, accepted);
+      this.inputQueue.restore(id, savedQueue, accepted);
       if (savedQueue.items.some((item) => item.delivery === "guide"))
-        this.settings.state.setQueue(task.id, this.inputQueue.get(task.id));
-      for (const runtime of this.settings.state.getRuntime(task.id)) {
-        this.plugins.restore(task.id, runtime);
+        this.settings.state.setQueue(id, this.inputQueue.get(id));
+    }
+    for (const runtime of this.settings.state.listRuntime(undefined, "subagent_inbox")) {
+      if (!Array.isArray(runtime.data) || !runtime.data.length || !this.findRecord(runtime.taskId)) continue;
+      const record = this.record(runtime.taskId);
+      if (record.diagnostic) continue;
+      try {
+        this.plugins.restore(runtime.taskId, runtime);
+      } catch (error) {
+        this.historyFailure(runtime.taskId, error);
       }
     }
     await this.retryCleanup();
-    // Validate saved configuration before exposing restored sessions.
-    for (const id of this.records.keys()) {
-      try {
-        const config = this.configuration(id);
-        await Promise.all(config.plugins.map((plugin) => this.localPlugins.verify(plugin)));
-      } catch (error) {
-        if (!this.blocked.has(id)) this.errors.write("session.restore", error, { sessionId: id });
-        this.blocked.set(id, `storage: ${String(error)}`);
-      }
-    }
   }
   private hasSnapshotReaders(owner: string) {
     return Boolean(
@@ -874,15 +899,88 @@ export class SessionHost {
     if (!p) throw new Error("not_found: 项目不存在");
     return p;
   }
+  private findRecord(id: string): SessionRecord | undefined {
+    const loaded = this.records.get(id);
+    if (loaded) return loaded;
+    const task = this.settings.state.catalogTask(id);
+    if (!task) return;
+    const record = { ...this.taskRecord(task), running: false };
+    this.records.set(id, record);
+    this.sequences.set(id, record.activitySeq ?? 0);
+    return record;
+  }
   private record(id: string): SessionRecord {
-    const r = this.records.get(id);
+    const r = this.findRecord(id);
     if (!r) throw new Error("not_found: 会话不存在");
     return r;
   }
-  private requiredIndex(id: string): HistoryIndex {
-    const index = this.indexes.get(id);
-    if (!index) throw new Error("storage: Missing history index");
-    return index;
+  private catalogRecords(parentId?: string | null): SessionRecord[] {
+    return this.settings.state.catalogIds(parentId).map((id) => this.record(id));
+  }
+  private opening = new Map<string, Promise<WorkerHistoryIndex>>();
+  private nativeTask(id: string) {
+    this.record(id);
+    const task = this.settings.state.getTask(id);
+    if (!task?.sessionFile || task.sessionFile !== sessionLocator(this.historyStorage.sessionDatabase, id))
+      throw new Error(this.blocked.get(id) ?? "storage: Invalid task transcript location");
+    return { path: task.sessionFile, boundary: task.sideChatInheritance?.hiddenEndSeq };
+  }
+  private historyFailure(id: string, error: unknown) {
+    const record = this.records.get(id);
+    if (record) record.diagnostic = `storage: ${String(error)}`;
+    this.errors.write("session.history", error, { sessionId: id });
+  }
+  async prepareHistory(id: string): Promise<WorkerHistoryIndex> {
+    const loaded = this.indexes.get(id);
+    if (loaded) return loaded;
+    let pending = this.opening.get(id);
+    if (!pending) {
+      const task = this.nativeTask(id);
+      pending = this.historyStorage
+        .open(
+          task.path,
+          this.onHistoryReplaced,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          id,
+          task.boundary,
+        )
+        .then((index) => {
+          this.record(id);
+          const current = this.indexes.get(id) ?? index;
+          this.indexes.set(id, current);
+          return current;
+        })
+        .catch((error) => {
+          this.historyFailure(id, error);
+          throw error;
+        })
+        .finally(() => this.opening.delete(id));
+      this.opening.set(id, pending);
+    }
+    return pending;
+  }
+  private async recoveryIndex(id: string) {
+    try {
+      return await this.prepareHistory(id);
+    } catch {
+      return undefined;
+    }
+  }
+  private requiredIndex(id: string): WorkerHistoryIndex {
+    const loaded = this.indexes.get(id);
+    if (loaded) return loaded;
+    const task = this.nativeTask(id);
+    try {
+      const index = this.historyStorage.openNativeSync(task.path, id, task.boundary, this.onHistoryReplaced);
+      this.indexes.set(id, index);
+      return index;
+    } catch (error) {
+      this.historyFailure(id, error);
+      throw error;
+    }
   }
   private path(record: SessionRecord): string {
     const file = this.settings.state.getTask(record.id)?.sessionFile;
@@ -967,16 +1065,34 @@ export class SessionHost {
   searchTasks(query: string, workspaceKey: string | null = null): TaskSearchResult[] {
     if (typeof query !== "string" || query.length > 500) throw new Error("invalid_input: 任务查询无效");
     const needle = query.trim().toLocaleLowerCase();
+    if (needle)
+      for (const { id, path, missing } of this.settings.state.taskIndex.pendingSearchProjections()) {
+        const record = this.records.get(id);
+        if (!record || record.diagnostic) continue;
+        if (missing && !this.indexes.has(id)) {
+          try {
+            this.requiredIndex(id);
+          } catch {
+            continue;
+          }
+        }
+        const index = this.indexes.get(id) ?? this.historyStorage.searchProjection(path);
+        this.settings.state.taskIndex.indexTranscript(record, index);
+      }
     return this.settings.state.taskIndex.search(needle, workspaceKey).map((id) => ({
       ...structuredClone(this.record(id)),
       snippets: needle
-        ? buildTaskSearchSnippets(this.indexes.get(id)?.searchTextFor(needle) ?? [], needle)
+        ? buildTaskSearchSnippets(
+            (
+              this.indexes.get(id) ?? this.historyStorage.searchProjection(this.path(this.record(id)))
+            ).searchTextFor(needle),
+            needle,
+          )
         : [],
     }));
   }
   async getTaskSearchChanges(id: string): Promise<TaskSearchChange[]> {
-    this.record(id);
-    const index = this.requiredIndex(id);
+    const index = await this.prepareHistory(id);
     const summaries = new Map<string, TaskSearchChange>();
     const turns = Array.from(index.listRuns(), (run) => run.start.start).reverse();
     const writes: FileChange[] = [];
@@ -1010,7 +1126,9 @@ export class SessionHost {
   }
   listArchivedSessions() {
     return structuredClone(
-      [...this.records.values()]
+      this.settings.state
+        .catalogIds(null)
+        .map((id) => this.record(id))
         .filter((r) => !r.parentSessionId && (r.archivedAt != null || r.diagnostic || this.blocked.has(r.id)))
         .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
         .map((r) => ({
@@ -1228,9 +1346,8 @@ export class SessionHost {
     )
       throw new Error("busy: 此会话无法创建辅助对话");
     await this.ensureSessionResources(id);
+    const source = await this.prepareHistory(id);
     this.manager(id); // Recover durable tool facts before taking the stable inherited snapshot.
-    const source = this.indexes.get(id);
-    if (!source) throw new Error("storage: Missing transcript index");
     const snapshot = source.snapshot();
     let cutoff = snapshot.endSeq;
     const active = this.activeRuns.get(id);
@@ -1337,7 +1454,7 @@ export class SessionHost {
   setVisibleSideChat(id: string | null): void {
     this.visibleSideChatId = undefined;
     if (id === null || this.closing || this.closingChildren.has(id) || this.deleting.has(id)) return;
-    const record = this.records.get(id);
+    const record = this.findRecord(id);
     if (
       !record?.parentSessionId ||
       record.archivedAt != null ||
@@ -1388,7 +1505,7 @@ export class SessionHost {
       if (record.unreadAt === undefined || record.archivedAt != null) continue;
       if (!record.parentSessionId) unread.add(record.id);
       else if (this.openSideChatIds.has(record.id)) {
-        const parent = this.records.get(record.parentSessionId);
+        const parent = this.findRecord(record.parentSessionId);
         if (parent && parent.archivedAt == null) unread.add(parent.id);
       }
     }
@@ -1507,9 +1624,15 @@ export class SessionHost {
       return "任务不符合归档条件";
     if (this.visibleSessionId === record.id) return "任务正在打开";
     if (this.activeRuns.has(record.id) || this.deleting.has(record.id)) return "任务正在运行或删除";
-    const family = [...this.records.values()].filter(
-      (candidate) => candidate.id === record.id || this.isDescendant(candidate, record.id),
-    );
+    const family = [record];
+    const seen = new Set([record.id]);
+    for (const member of family)
+      for (const child of this.catalogRecords(member.id)) {
+        if (!seen.has(child.id)) {
+          seen.add(child.id);
+          family.push(child);
+        }
+      }
     for (const member of family) {
       const draft = this.drafts.get(member.id);
       const plugin = this.plugins.view(member.id);
@@ -1534,7 +1657,7 @@ export class SessionHost {
     while (record.parentSessionId && !seen.has(record.id)) {
       if (record.parentSessionId === parentId) return true;
       seen.add(record.id);
-      const parent = this.records.get(record.parentSessionId);
+      const parent = this.findRecord(record.parentSessionId);
       if (!parent) break;
       record = parent;
     }
@@ -1599,7 +1722,7 @@ export class SessionHost {
     const path = record.worktree?.path;
     if (!path) return;
     if (this.workspaceInUse(path)) throw new Error("busy: 工作树仍有打开的终端，请先关闭");
-    for (const other of this.records.values()) {
+    for (const other of this.catalogRecords()) {
       if (other.id === record.id || this.isDescendant(other, record.id)) continue;
       const cwd =
         other.cwd ??
@@ -1644,8 +1767,7 @@ export class SessionHost {
         if (record.worktree && !record.parentSessionId)
           await checkWorktreeArchive(record.worktree, this.worktreeRoot, confirmation);
         await this.plugins.archive(id);
-        for (const child of this.records.values())
-          if (child.parentSessionId === id) await this.closeChildSession(child.id);
+        for (const child of this.catalogRecords(id)) await this.closeChildSession(child.id);
         if (record.worktree && !record.parentSessionId) {
           try {
             await removeWorktree(
@@ -1717,8 +1839,7 @@ export class SessionHost {
   private manager(id: string): SessionManager {
     let manager = this.managers.get(id);
     if (!manager) {
-      const index = this.indexes.get(id);
-      if (!index) throw new Error("storage: Missing transcript index");
+      const index = this.requiredIndex(id);
       manager = SessionManager.fromStore(index, {
         get: () => {
           const task = this.settings.state.getTask(id);
@@ -1763,8 +1884,7 @@ export class SessionHost {
     }
     return manager;
   }
-  private sideChatInheritance(id: string) {
-    const task = this.settings.state.getTask(id);
+  private sideChatInheritance(id: string, task = this.settings.state.getTask(id)) {
     if (
       !task ||
       (!task.parentSessionId && !task.sideChatInheritance) ||
@@ -1787,10 +1907,9 @@ export class SessionHost {
     return rebound;
   }
   /** Rebuild missing derived performance totals from current transcript facts. */
-  private performanceTotals(id: string) {
-    const inheritance = this.sideChatInheritance(id);
-    const saved = this.settings.state.getTask(id)?.modelPerformanceTotals;
-    if (saved) return saved;
+  private performanceTotals(id: string, task = this.settings.state.getTask(id)) {
+    if (task?.modelPerformanceTotals) return task.modelPerformanceTotals;
+    const inheritance = this.sideChatInheritance(id, task);
     const index = this.requiredIndex(id);
     const snapshot = index.snapshot();
     const totals = historyPerformance(
@@ -1800,22 +1919,29 @@ export class SessionHost {
     this.saveTask(id, { modelPerformanceTotals: totals });
     return totals;
   }
+  async openSessionSnapshot(id: string): Promise<SessionSnapshot> {
+    await this.prepareHistory(id);
+    // IPC makes the renderer's independent copy when it serializes the result.
+    return this.sessionSnapshot(id);
+  }
   getSessionSnapshot(id: string): SessionSnapshot {
+    return structuredClone(this.sessionSnapshot(id));
+  }
+  private sessionSnapshot(id: string): SessionSnapshot {
     const record = this.record(id),
-      index = this.indexes.get(id);
-    if (index && (index.data.header.id !== id || index.data.header.cwd !== this.cwd(record)))
+      index = this.requiredIndex(id);
+    if (index.data.header.id !== id || index.data.header.cwd !== this.cwd(record))
       throw new Error("storage: Session ownership mismatch");
-    if (!index) throw new Error("storage: Missing history index");
+    const task = this.settings.state.getTask(id);
     let view = this.views.get(id);
     if (!view) {
-      const page = index.page(undefined, 10, this.sideChatInheritance(id)?.hiddenEndSeq ?? 0);
+      const page = index.page(undefined, 10, this.sideChatInheritance(id, task)?.hiddenEndSeq ?? 0);
       view = { ...restoreView(id, record.title, page.entries), seq: this.sequences.get(id) ?? 0 };
       this.cursors.set(id, page.cursor);
       this.views.set(id, view);
     }
-    const controls = this.getControls(id);
-    const totals = this.performanceTotals(id);
-    const task = this.settings.state.getTask(id);
+    const controls = this.getControls(id, task);
+    const totals = this.performanceTotals(id, task);
     const forkOrigin = task?.fork;
     view = {
       ...view,
@@ -1829,18 +1955,17 @@ export class SessionHost {
     this.views.delete(id);
     this.views.set(id, view);
     this.trimCaches(id);
-    return structuredClone({
+    return {
       session: { ...record, cwd: this.cwd(record) },
       view,
       seq: view.seq,
       controls,
       historyCursor: this.cursors.get(id) ?? null,
-    });
+    };
   }
   getHistoryPage(id: string, before: number) {
     const record = this.record(id),
-      index = this.indexes.get(id);
-    if (!index) throw new Error("not_found: 会话不存在");
+      index = this.requiredIndex(id);
     const page = index.page(before, 10, this.sideChatInheritance(id)?.hiddenEndSeq ?? 0);
     return { view: restoreView(id, record.title, page.entries), cursor: page.cursor, calls: page.calls };
   }
@@ -1858,11 +1983,9 @@ export class SessionHost {
       this.runtimes.delete(id);
     }
   }
-  private getControls(id: string): SessionControls {
-    const index = this.indexes.get(id);
-    if (!index) throw new Error("not_found: 会话不存在");
+  private getControls(id: string, task = this.settings.state.getTask(id)): SessionControls {
+    const index = this.requiredIndex(id);
     const entries = Object.values(index.getState());
-    const task = this.settings.state.getTask(id);
     const selection = task?.currentSelection ?? null;
     const model = selection ? this.settings.getModel(selection) : undefined;
     const usageModel = this.activeRuns.get(id)?.session?.model ?? model;
@@ -2354,16 +2477,15 @@ export class SessionHost {
     this.deleting.add(id);
     try {
       await this.plugins.beforeDelete(id);
-      for (const child of [...this.records.values()])
-        if (child.parentSessionId === id && !this.settings.state.getTask(child.id)?.sideChatInheritance) {
+      for (const child of this.catalogRecords(id))
+        if (!this.settings.state.getTask(child.id)?.sideChatInheritance) {
           await this.closeChildSession(child.id);
           await this.deleteSession(child.id);
         }
       await this.inputQueue.delete(id);
       const detached = this.settings.state.transaction("task.delete.children", id, () => {
         const children = [];
-        for (const child of this.records.values()) {
-          if (child.parentSessionId !== id) continue;
+        for (const child of this.catalogRecords(id)) {
           const task = this.settings.state.getTask(child.id);
           if (!task?.sideChatInheritance) continue;
           children.push(
@@ -2452,7 +2574,7 @@ export class SessionHost {
     ];
     if (references.length > 30) lines.push("Only the first 30 referenced sessions are available this turn.");
     for (const target of references.slice(0, 30)) {
-      const record = this.records.get(target);
+      const record = this.findRecord(target);
       if (
         !record ||
         target === id ||
@@ -2465,8 +2587,7 @@ export class SessionHost {
         continue;
       }
       try {
-        const index = this.indexes.get(target);
-        if (!index) throw new Error("storage: Missing transcript index");
+        const index = await this.prepareHistory(target);
         const snapshot = index.snapshot();
         const newestFirst = function* () {
           for (const { entry } of index.readReverse(snapshot)) yield entry;
@@ -2606,9 +2727,9 @@ export class SessionHost {
     return this.inputQueue.submit(input, disposition, immediate, delivery);
   }
   private runBoundary(id: string, runId: string) {
-    const index = this.indexes.get(id);
-    const run = index?.findRun(runId);
-    if (!index || !run) throw new Error("not_found: 消息已失效，请重新加载任务");
+    const index = this.requiredIndex(id);
+    const run = index.findRun(runId);
+    if (!run) throw new Error("not_found: 消息已失效，请重新加载任务");
     const start = index.seqAtOffset(run.start.start);
     const end = run.end ? index.seqAtOffset(run.end.start) : undefined;
     if (start === undefined) throw new Error("storage: Missing run boundary");
@@ -2622,6 +2743,7 @@ export class SessionHost {
     if (parent.parentSessionId || this.settings.state.getTask(id)?.sideChatInheritance)
       throw new Error("invalid_input: 辅助对话不支持分叉");
     if (this.closing || this.deleting.has(id) || this.updating.has(id)) throw new Error("busy: 任务正在更新");
+    await this.prepareHistory(id);
     this.manager(id);
     const { index, start, end } = this.runBoundary(id, runId);
     if (end === undefined) throw new Error("busy: 只能分叉已结束的回复");
@@ -2831,7 +2953,8 @@ export class SessionHost {
     if (this.activeRuns.has(id) || this.updating.has(id)) throw new Error("busy: 此会话正在运行或更新");
     if (this.blocked.has(id)) throw new Error(`storage: ${this.blocked.get(id)}`);
     validateRunInputText(input);
-    const selection = this.getControls(id).selection;
+    const task = this.settings.state.getTask(id);
+    const selection = task?.currentSelection;
     if (!selection || !this.settings.isSelectionValid(selection))
       throw new Error("configuration: 模型已删除、关闭或思考程度不可用，请重新选择");
     const selected = { provider: selection.provider, modelId: selection.modelId };
@@ -2848,7 +2971,7 @@ export class SessionHost {
       finish: () => finish(),
       ordinal: 0,
       preparationAbort: new AbortController(),
-      sideChat: Boolean(this.settings.state.getTask(id)?.sideChatInheritance && !subagent),
+      sideChat: Boolean(task?.sideChatInheritance && !subagent),
       selection,
     };
     this.activeRuns.set(id, run);
@@ -2867,6 +2990,7 @@ export class SessionHost {
         );
         this.saveTask(id, { archivedWorktreeHead: undefined, archivedWorktreeBranch: undefined });
       }
+      await this.prepareHistory(id);
       const manager = this.manager(id);
       const loadedInput = await this.loadInput(input);
       const { references, loaded, parsed } = loadedInput;
@@ -2889,20 +3013,25 @@ export class SessionHost {
             )
           : false;
       let inputReferences = loadedInput.inputReferences;
-      const context = manager.buildSessionContext();
+      // Only input compatibility and legacy configurations need to inspect the prior messages here.
+      let context: ReturnType<typeof manager.buildSessionContext> | undefined;
+      const messages = () => {
+        context ??= manager.buildSessionContext();
+        return context.messages;
+      };
       if (!(await stat(this.cwd(record))).isDirectory()) throw new Error("configuration: 工作目录不可用");
       if (
         parsed.kind !== "compact" &&
         !configuredModel.input.includes("image") &&
         (loaded.images.length ||
-          context.messages.some(
+          messages().some(
             (m) => m.role === "user" && Array.isArray(m.content) && m.content.some((c) => c.type === "image"),
           ))
       )
         throw new Error(
           "configuration: 当前模型不支持图片，请选择图片模型或移除附件；有效历史中的图片也需要图片模型",
         );
-      this.getSessionSnapshot(id);
+      if (!this.views.has(id)) this.sessionSnapshot(id);
       const accept = async (model: import("@zpi-dev/ai").Model) => {
         if (this.closing || run.aborted) throw new Error("busy: 请求已停止或应用正在关闭");
         // Cache retention must be durable before accepted facts can survive a crash.
@@ -2920,7 +3049,7 @@ export class SessionHost {
           run.preparationAbort.signal,
         );
         if (!configuration.subagentProfile)
-          this.settings.rememberSelection(this.getControls(id).selection ?? selection);
+          this.settings.rememberSelection(this.settings.state.getTask(id)?.currentSelection ?? selection);
         const startedAt = Date.now();
         const modelLabel = `${config.name} / ${model.name}`;
         this.plugins.started(id, modelLabel);
@@ -3042,7 +3171,7 @@ export class SessionHost {
               agentDir: join(this.dir, "agent"),
               resourceLoader: this.sessionResourceLoader(id, configuration),
               preserveSystemContext:
-                !configuration.resources && context.messages.some((message) => message.role === "system"),
+                !configuration.resources && messages().some((message) => message.role === "system"),
               customInstructions: () => this.plugins.customInstructions(configuration),
               promptTemplate: () => configuration.template,
               projectName: () => this.workspaceInfo(id).projectName,

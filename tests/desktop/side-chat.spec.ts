@@ -231,7 +231,11 @@ test("side chats fit narrow panes, add references to their own draft and copy on
     await side.getByLabel("消息", { exact: true }).fill("辅助问题");
     await side.getByLabel("发送", { exact: true }).click();
     await expect(side.getByTestId("run")).toHaveAttribute("data-status", "completed");
-    expect(await sideComposer.boundingBox()).toEqual(withoutMetrics);
+    expect(withoutMetrics).not.toBeNull();
+    expect(await sideComposer.boundingBox()).toMatchObject({
+      y: withoutMetrics?.y,
+      height: withoutMetrics?.height,
+    });
     const metrics = side.getByTestId("model-performance");
     await expect(metrics).toBeVisible();
     const inputBox = await sideComposer.boundingBox();

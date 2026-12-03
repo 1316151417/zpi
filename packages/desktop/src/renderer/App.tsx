@@ -668,7 +668,12 @@ export function App() {
           }}
         />
       )}
-      <div className="workspace-surface" aria-hidden={settingsOpen} inert={settingsOpen}>
+      <div
+        className="workspace-surface"
+        data-ready={state.ready || undefined}
+        aria-hidden={settingsOpen}
+        inert={settingsOpen}
+      >
         <WindowChrome
           leftCollapsed={collapsed}
           rightOpen={paneOpen}
@@ -1105,7 +1110,7 @@ export function App() {
                   <ChatComposer
                     sessionId={view.sessionId}
                     draftStorage={drafts}
-                    historyScope={record?.cwd}
+                    historyScope={record?.projectId === null ? "_unassigned" : record?.cwd}
                     sentMessages={view.runs
                       .filter((run) => !run.subagentNotification)
                       .map((run) => run.userMessage)}

@@ -90,7 +90,7 @@ test("ZCode reasoning chips edit, add, remove and reorder; custom mappings survi
     const mapping = dialog.getByLabel("推理参数映射", { exact: true });
     await mapping.fill('reasoningLevel == "disabled" ? {} : null');
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
-    await expect(dialog.getByRole("alert")).toContainText("JSON object");
+    await expect(dialog.getByRole("alert")).toContainText("参数映射都必须返回一个 JSON 对象");
     await expect(dialog).toBeVisible();
     await mapping.fill(`reasoningLevel == "disabled"
       ? {"thinking": {"type": "disabled"}}

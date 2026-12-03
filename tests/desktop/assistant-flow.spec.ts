@@ -63,7 +63,7 @@ test("assistant prose stays in order with reasoning and tools, then only the las
       await run
         .getByTestId("process")
         .evaluate((node) =>
-          Array.from(node.children, (child) =>
+          Array.from(node.querySelectorAll(".process-thinking, .tool-block, .process-text"), (child) =>
             child.classList.contains("process-thinking")
               ? "thinking"
               : child.classList.contains("tool-block")
@@ -88,7 +88,7 @@ test("assistant prose stays in order with reasoning and tools, then only the las
     await run.locator(".assistant-message-row").hover();
     await run.locator(".assistant-message-actions").getByLabel("复制", { exact: true }).click();
     expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(
-      "我会先**读取说明**，再给出结论。\n\n说明已经读取，正在整理结论。\n\n## 最终结论\n\n项目说明已验证。",
+      "## 最终结论\n\n项目说明已验证。",
     );
     await run.getByTestId("progress").click();
     await expect(run.locator(".process-text")).toHaveCount(2);

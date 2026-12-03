@@ -85,6 +85,8 @@ export interface BuiltinPluginPorts {
   directory: string;
   homeDirectory: string;
   storage: PluginStorage & {
+    deliveredInputIds?(id: string, ids: string[]): string[];
+    taskRuntime?(id: string): (PluginRuntimeState & { taskId: string })[];
     setRuntime(id: string, kind: string, instanceId: string, data: unknown, status?: string): void;
   };
   sessions: {

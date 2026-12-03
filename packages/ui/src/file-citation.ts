@@ -152,7 +152,7 @@ export function projectFileCitations(text: string, streaming: boolean): string {
   return text;
 }
 export function fileCitationRemarkPlugin(context: LinkContext) {
-  return () => (tree: unknown, file: unknown) => {
+  return (tree: unknown, file: unknown) => {
     const source = String(file ?? "");
     const visit = (node: Node) => {
       if (

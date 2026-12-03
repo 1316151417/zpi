@@ -868,6 +868,7 @@ async function launch(): Promise<void> {
           break;
         case "getHistoryPage":
           if (typeof args[1] !== "number") throw new Error("invalid_input: 历史游标必须为数字");
+          await host.prepareHistory(string(0));
           value = host.getHistoryPage(string(0), args[1]);
           break;
         case "copySessionPath":
@@ -1234,7 +1235,7 @@ async function launch(): Promise<void> {
           value = await host.createSession(args[0] === null ? null : string(0));
           break;
         case "getSessionSnapshot":
-          value = host.getSessionSnapshot(string(0));
+          value = await host.openSessionSnapshot(string(0));
           break;
         case "renameSession":
           value = host.renameSession(string(0), string(1));

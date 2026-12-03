@@ -232,7 +232,7 @@ test("streaming edit previews use the pane height instead of a nested 240-pixel 
               type: "function",
               function: {
                 name: "edit",
-                arguments: `{"path":"report.md","oldText":${JSON.stringify(oldText)},"newText":"`,
+                arguments: `{"path":"report.md","edits":[{"oldText":${JSON.stringify(oldText)},"newText":"`,
               },
             },
           ],
@@ -244,7 +244,7 @@ test("streaming edit previews use the pane height instead of a nested 240-pixel 
         chunk({ tool_calls: [{ index: 0, function: { arguments: JSON.stringify(newText).slice(1, -1) } }] }),
       );
       await complete.promise;
-      send(response, chunk({ tool_calls: [{ index: 0, function: { arguments: '"}' } }] }));
+      send(response, chunk({ tool_calls: [{ index: 0, function: { arguments: '"}]}' } }] }));
       done(response, "tool_calls");
     } else {
       send(response, chunk({ content: "已修订。" }));
@@ -257,6 +257,7 @@ test("streaming edit previews use the pane height instead of a nested 240-pixel 
     const page = await app.firstWindow();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(920, 760));
     await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
     await page.getByLabel("消息", { exact: true }).fill("修订文件");
     await page.getByLabel("发送", { exact: true }).click();
     const edit = page.locator('[data-tool-name="edit"]');

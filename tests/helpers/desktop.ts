@@ -18,6 +18,7 @@ export async function launchDesktop({
   images = [],
   packaged = false,
   entry,
+  windowWidth,
 }: {
   dir: string;
   url: string;
@@ -25,6 +26,7 @@ export async function launchDesktop({
   images?: string[];
   packaged?: boolean;
   entry?: string;
+  windowWidth?: number;
 }) {
   const scope = process.env.ZPI_TEST_SCOPE;
   if (!scope || !(await realpath(dir)).startsWith(`${await realpath(scope)}${sep}`))
@@ -46,7 +48,7 @@ export async function launchDesktop({
   const application = await electron.launch({
     ...executable,
     cwd: dir,
-    env,
+    env: windowWidth ? { ...env, ZPI_TEST_WINDOW_WIDTH: String(windowWidth) } : env,
     timeout: 15000,
   });
   applications.add(application);

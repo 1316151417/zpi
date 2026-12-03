@@ -13,6 +13,10 @@
     opacity 200ms ease-out,
     display 200ms allow-discrete;
 }
+/* Restore reading positions at the saved sidebar width before enabling user-triggered transitions. */
+.workspace-surface:not([data-ready]) > .sidebar {
+  transition: none;
+}
 .workspace-surface[data-sidebar-resizing] > .sidebar {
   transition: opacity 200ms ease-out;
 }
@@ -20,7 +24,7 @@
   opacity: 0;
 }
 @starting-style {
-  .workspace-surface > .sidebar:not([hidden]) {
+  .workspace-surface[data-ready] > .sidebar:not([hidden]) {
     width: 0;
     opacity: 0;
   }

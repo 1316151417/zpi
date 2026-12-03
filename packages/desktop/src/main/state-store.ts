@@ -356,27 +356,54 @@ export class StateStore {
       this.db.prepare("DELETE FROM operation_log WHERE created_at < ?").run(before);
       this.db
         .prepare(
-          "DELETE FROM operation_log WHERE seq NOT IN (SELECT seq FROM operation_log ORDER BY seq DESC LIMIT ?)",
+          "DELETE FROM operation_log WHERE seq <= (SELECT seq FROM operation_log ORDER BY seq DESC LIMIT 1 OFFSET ?)",
         )
         .run(maxRows);
-      this.db
-        .prepare(`DELETE FROM operation_log WHERE seq IN (
-        SELECT seq FROM (SELECT seq, SUM(length(CAST(entity_id AS BLOB))+length(CAST(action AS BLOB))+
-        length(CAST(summary AS BLOB))+length(operation_id)+64) OVER (ORDER BY seq DESC) AS bytes
-        FROM operation_log) WHERE bytes > ?)`)
-        .run(maxBytes);
+      const size =
+        "length(CAST(entity_id AS BLOB))+length(CAST(action AS BLOB))+length(CAST(summary AS BLOB))+length(operation_id)+64";
+      const total = this.db.prepare(`SELECT sum(${size}) AS bytes FROM operation_log`).get();
+      if (Number(total?.bytes) > maxBytes)
+        this.db
+          .prepare(`DELETE FROM operation_log WHERE seq <= (SELECT seq FROM
+          (SELECT seq, sum(${size}) OVER (ORDER BY seq DESC) AS bytes FROM operation_log)
+          WHERE bytes > ? ORDER BY seq DESC LIMIT 1)`)
+          .run(maxBytes);
     });
   }
   getTask(id: string): TaskState | undefined {
     const row = this.db.prepare("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL").get(id);
     return row ? taskFromRow(row) : undefined;
   }
-  listTasks(): TaskState[] {
+  listTasks(scope: "all" | "startup" = "all"): TaskState[] {
+    const startup = scope === "startup";
+    const columns = startup
+      ? "s.id,s.project_id,s.parent_task_id,s.title,s.created_at,s.updated_at,s.revision,json_remove(s.data,'$.frozenConfiguration','$.modelPerformanceTotals','$.sideChatInheritance') AS data"
+      : "s.*";
+    // Legacy imports and interrupted tasks still require recovery before accepting new work.
+    const filter = startup
+      ? `AND ((s.parent_task_id IS NULL AND coalesce(i.archived,0)=0)
+      OR s.data->>'$.status'='running' OR coalesce(s.data->>'$.sessionFile','') NOT LIKE 'sqlite:%')`
+      : "";
     return this.db
-      .prepare(`SELECT s.* FROM main.tasks s LEFT JOIN task_index.tasks i ON i.host_id='local' AND i.task_id=s.id
-        WHERE s.deleted_at IS NULL AND coalesce(i.deleted,0)=0 ORDER BY coalesce(i.cli_updated_at,s.updated_at) DESC,s.id`)
+      .prepare(`SELECT ${columns} FROM main.tasks s LEFT JOIN task_index.tasks i ON i.host_id='local' AND i.task_id=s.id
+      WHERE s.deleted_at IS NULL AND coalesce(i.deleted,0)=0 ${filter} ORDER BY coalesce(i.cli_updated_at,s.updated_at) DESC,s.id`)
       .all()
       .map(taskFromRow);
+  }
+  catalogIds(parentId?: string | null): string[] {
+    const filter = parentId === undefined ? "" : "AND s.parent_task_id IS ?";
+    return this.db
+      .prepare(`SELECT s.id FROM tasks s LEFT JOIN task_index.tasks i ON i.host_id='local' AND i.task_id=s.id
+      WHERE s.deleted_at IS NULL AND coalesce(i.deleted,0)=0 ${filter}`)
+      .all(...(parentId === undefined ? [] : [parentId]))
+      .map((row) => String(row.id));
+  }
+  catalogTask(id: string): TaskState | undefined {
+    const row = this.db
+      .prepare(`SELECT s.* FROM tasks s LEFT JOIN task_index.tasks i ON i.host_id='local' AND i.task_id=s.id
+      WHERE s.id=? AND s.deleted_at IS NULL AND coalesce(i.deleted,0)=0`)
+      .get(id);
+    return row ? taskFromRow(row) : undefined;
   }
   upsertTask(value: TaskState): TaskState {
     const summary: AuditSummary = { changedFields: [] };
@@ -614,27 +641,56 @@ export class StateStore {
       }
     });
   }
+  deliveredInputIds(id: string, ids: string[]): string[] {
+    // Only published user envelopes count as delivered. Admission alone can precede a crash.
+    return this.db
+      .prepare(`SELECT m.data->>'$.zpi.inputId' AS id FROM agent_db.session_entry e
+      JOIN agent_db.message m ON m.id=e.data->>'$.messageId' AND m.session_id=e.session_id
+      WHERE e.session_id=? AND e.type='zpi/transcript/message' AND e.data->>'$.role'='user'
+      AND e.data->>'$.stringContent'=1 AND m.data->>'$.zpi.inputId' IN (SELECT value FROM json_each(?))`)
+      .all(id, JSON.stringify(ids))
+      .map((row) => String(row.id));
+  }
+  taskRuntime(id: string) {
+    return this.db
+      .prepare(`SELECT task_id,kind,status,data FROM task_runtime WHERE task_id=? AND kind='background'
+      UNION ALL SELECT task_id,kind,status,data FROM task_runtime WHERE kind IN ('subagent','background')
+        AND task_id IN (SELECT c.id FROM tasks c WHERE c.parent_task_id=? AND c.deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM task_runtime agent WHERE agent.task_id=c.id AND agent.kind='subagent'))`)
+      .all(id, id)
+      .map((row) => ({
+        taskId: String(row.task_id),
+        kind: String(row.kind),
+        status: String(row.status),
+        data: JSON.parse(String(row.data)),
+      }));
+  }
   getRuntime<T = unknown>(taskId: string, kind?: string): RuntimeState<T>[] {
-    const rows =
-      kind === undefined
-        ? this.db.prepare("SELECT * FROM task_runtime WHERE task_id=?").all(taskId)
-        : this.db.prepare("SELECT * FROM task_runtime WHERE task_id=? AND kind=?").all(taskId, kind);
-    return rows.map((row) => ({
-      taskId,
-      kind: String(row.kind),
-      instanceId: String(row.instance_id),
-      ownerEpoch: String(row.owner_epoch),
-      status: String(row.status),
-      data: JSON.parse(String(row.data)),
-    }));
+    return this.listRuntime<T>(taskId, kind);
   }
   listRuntime<T = unknown>(taskId?: string, kind?: string): RuntimeState<T>[] {
-    if (taskId !== undefined) return this.getRuntime<T>(taskId, kind);
-    const rows =
-      kind === undefined
-        ? this.db.prepare("SELECT DISTINCT task_id FROM task_runtime").all()
-        : this.db.prepare("SELECT DISTINCT task_id FROM task_runtime WHERE kind=?").all(kind);
-    return rows.flatMap((row) => this.getRuntime<T>(String(row.task_id), kind));
+    const conditions = [];
+    const values = [];
+    if (taskId !== undefined) {
+      conditions.push("task_id=?");
+      values.push(taskId);
+    }
+    if (kind !== undefined) {
+      conditions.push("kind=?");
+      values.push(kind);
+    }
+    const where = conditions.length ? " WHERE " + conditions.join(" AND ") : "";
+    return this.db
+      .prepare("SELECT * FROM task_runtime" + where)
+      .all(...values)
+      .map((row) => ({
+        taskId: String(row.task_id),
+        kind: String(row.kind),
+        instanceId: String(row.instance_id),
+        ownerEpoch: String(row.owner_epoch),
+        status: String(row.status),
+        data: JSON.parse(String(row.data)),
+      }));
   }
   setRuntime(taskId: string, kind: string, instanceId: string, data: unknown, status = "running"): void {
     this.transaction("runtime.update", taskId, () => {
@@ -658,7 +714,7 @@ export class StateStore {
         ids.add(intent.queueItemId);
         reservedInputs.set(intent.taskId, ids);
       }
-      for (const row of this.db.prepare("SELECT task_id FROM queue_state").all()) {
+      for (const row of this.db.prepare("SELECT DISTINCT task_id FROM queue_items").all()) {
         const id = String(row.task_id),
           queue = this.getQueue(id);
         if (queue?.items.length)

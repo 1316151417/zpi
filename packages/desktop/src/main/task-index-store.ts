@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { withTransaction } from "@zpi-dev/coding-agent";
 import type { ProjectRecord } from "../shared/bridge.ts";
 import type { HistoryIndex } from "./history-index.ts";
@@ -19,6 +20,14 @@ export class TaskIndexStore {
     );
   }
 
+  private historyCache?: string;
+  bindHistoryCache(path: string) {
+    if (this.historyCache === path) return;
+    const url = pathToFileURL(path);
+    url.searchParams.set("mode", "ro");
+    this.db.prepare("ATTACH DATABASE ? AS history_cache").run(url.href);
+    this.historyCache = path;
+  }
   project(p: ProjectRecord, position: number) {
     const collision = this.db.prepare(
       "SELECT 1 FROM task_index.projects WHERE host_id='local' AND name=? AND project_id<>? AND deleted=0",
@@ -73,7 +82,7 @@ export class TaskIndexStore {
     };
     this.db
       .prepare(`UPDATE task_index.tasks SET root_path=?,worktree_root=?,project_id=?,title=?,task_status=?,provider=?,model=?,forked_from_task_id=?,
-      created_at=?,updated_at=?,pinned=?,archived=?,deleted=?,title_overridden=?,meta_json=?,cli_title=?,cli_title_source=?,cli_created_at=?,cli_updated_at=max(coalesce(cli_updated_at,0),?),
+      created_at=?,updated_at=?,pinned=?,archived=?,deleted=?,title_overridden=?,meta_json=json_patch(?,json_object('zpiSearchVersion',meta_json->>'$.zpiSearchVersion')),cli_title=?,cli_title_source=?,cli_created_at=?,cli_updated_at=max(coalesce(cli_updated_at,0),?),
       cli_last_outcome=coalesce(?,cli_last_outcome),cli_deleted=? WHERE workspace_key=? AND task_id=?`)
       .run(
         root,
@@ -118,17 +127,41 @@ export class TaskIndexStore {
       .all(workspace, workspace, query, query)
       .map((row) => String(row.task_id));
   }
+  /** Repair only unpublished search projections, including after a crash between the two commits. */
+  pendingSearchProjections(): { id: string; path: string; missing: boolean }[] {
+    return this.db
+      .prepare(`WITH candidates AS MATERIALIZED (
+        SELECT s.id,h.path,h.generation||':'||h.seq AS version,i.meta_json->>'$.zpiSearchVersion' AS published,
+          CASE WHEN h.path IS NULL THEN 1 WHEN n.time_updated >= h.modified THEN
+            h.seq <> coalesce((SELECT e.data->>'$.seq' FROM agent_db.session_entry e INDEXED BY session_entry_session_idx
+              WHERE e.session_id=s.id AND e.type GLOB 'zpi/transcript/*' ORDER BY e.rowid DESC LIMIT 1),0)
+            OR h.inode <> coalesce((SELECT g.data->>'$' FROM agent_db.session_entry g WHERE g.session_id=s.id AND g.type='zpi/generation'),
+              (SELECT head.data->>'$.generation' FROM agent_db.session_entry head WHERE head.id=s.id||':zpi-header' AND json_valid(head.data)),s.id)
+            ELSE 0 END AS stale
+        FROM main.tasks s JOIN task_index.tasks i ON i.host_id='local' AND i.task_id=s.id
+        LEFT JOIN history_cache.transcript_state h ON h.path=s.data->>'$.sessionFile'
+        LEFT JOIN agent_db.session n ON n.id=s.id
+        WHERE s.deleted_at IS NULL AND s.parent_task_id IS NULL AND i.deleted=0 AND i.archived=0
+        AND NOT coalesce(s.data->>'$.draft',0))
+      SELECT id,path,stale FROM candidates WHERE stale OR version IS NOT published`)
+      .all()
+      .map((r) => ({ id: String(r.id), path: String(r.path ?? ""), missing: Boolean(r.stale) }));
+  }
   indexTranscript(
     task: Pick<TaskState, "id" | "parentSessionId">,
-    index: Pick<HistoryIndex, "searchIndexText">,
+    index: Pick<HistoryIndex, "searchIndexText" | "path">,
   ) {
     if (task.parentSessionId) return;
+    const version = this.historyCache
+      ? this.db
+          .prepare("SELECT generation||':'||seq AS version FROM history_cache.transcript_state WHERE path=?")
+          .get(index.path)?.version
+      : null;
     const text = index.searchIndexText();
     this.db
-      .prepare(
-        "UPDATE task_index.tasks SET searchable_text=? WHERE host_id='local' AND task_id=? AND searchable_text<>?",
-      )
-      .run(text, task.id, text);
+      .prepare(`UPDATE task_index.tasks SET searchable_text=?,meta_json=json_set(meta_json,'$.zpiSearchVersion',?)
+      WHERE host_id='local' AND task_id=? AND (searchable_text<>? OR meta_json->>'$.zpiSearchVersion' IS NOT ?)`)
+      .run(text, version ?? null, task.id, text, version ?? null);
   }
   reconcile() {
     // A previous process may have stopped after CLI/session commit and before indexing the task.

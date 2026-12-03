@@ -13,6 +13,7 @@ import type { BackgroundTask, BackgroundTaskOutput } from "../types.ts";
 import { processGroupAlive as alive, terminateTaskProcess } from "./processes.ts";
 
 interface Port {
+  loadTasks?(id: string): void;
   publish(task: BackgroundTask): void;
   notify(task: BackgroundTask): Promise<void>;
   error(error: unknown): void;
@@ -68,9 +69,11 @@ export class BackgroundTasks {
   }
 
   list(sessionId: string) {
+    this.port.loadTasks?.(sessionId);
     return [...this.tasks.values()].filter((task) => task.sessionId === sessionId);
   }
   restore(task: BackgroundTask) {
+    if (this.tasks.has(task.taskId)) return;
     // Never signal a persisted PID: it may belong to an unrelated process after restart.
     this.tasks.set(
       task.taskId,
@@ -85,6 +88,7 @@ export class BackgroundTasks {
     );
   }
   private owned(sessionId: string, taskId: string) {
+    this.port.loadTasks?.(sessionId);
     const task = this.tasks.get(taskId);
     if (!task || task.sessionId !== sessionId) throw new Error("not_found: 后台任务不存在");
     return task;
@@ -113,7 +117,10 @@ export class BackgroundTasks {
   taskBackend(): TaskBackend {
     return {
       kind: "local_bash",
-      owns: (sessionId, taskId) => this.tasks.get(taskId)?.sessionId === sessionId,
+      owns: (sessionId, taskId) => {
+        this.port.loadTasks?.(sessionId);
+        return this.tasks.get(taskId)?.sessionId === sessionId;
+      },
       output: (sessionId, _callId, input, signal) => this.output(sessionId, input, signal),
       stop: async (sessionId, _callId, taskId, signal) => {
         signal?.throwIfAborted();

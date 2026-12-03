@@ -65,7 +65,7 @@ function spacedFileLinks(raw: string, context: LinkContext): MarkdownNode[] | nu
 }
 
 export function spacedFileLinkRemarkPlugin(context: LinkContext = {}) {
-  return () => (tree: unknown, file: unknown) => {
+  return (tree: unknown, file: unknown) => {
     const source = String(file ?? "");
     const visit = (node: MarkdownNode) => {
       if (

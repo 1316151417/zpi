@@ -98,12 +98,14 @@ test("plugin settings and feature tabs share memory, notification and collaborat
     await expect(mode).toBeEnabled();
     await tab("记忆");
     await expect(short).toBeChecked();
-    await short.uncheck();
+    await short.click();
+    await expect(short).not.toBeChecked();
     await expect(short).toBeEnabled();
     await tab("插件");
     await expect(mode).toHaveText("关闭");
     await tab("记忆");
-    await short.check();
+    await short.click();
+    await expect(short).toBeChecked();
     await expect(short).toBeEnabled();
     await tab("插件");
     await expect(mode).toHaveText("短记忆");

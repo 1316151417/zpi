@@ -132,11 +132,11 @@ export class SqliteTranscriptStore implements TranscriptStore {
     end: number,
     view: TranscriptSnapshot,
     types?: readonly SessionEntry["type"][],
-    context = false,
   ): Iterable<IndexedSessionEntry> {
     this.check(view);
     end = Math.min(end, view.endSeq);
-    const parts = context ? new Map() : undefined;
+    // A tool call and its result share a native part. Decode it once per sequential read.
+    const parts = new Map();
     for (const pin of pinnedHistory(this.db, this.sessionId)) {
       if (start <= pin.endSeq) {
         // Historical desktop run/setting records become model-only context boundaries.
@@ -154,7 +154,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
     return this.entries(start, end, view, types);
   }
   readContextRange(start: number, view: TranscriptSnapshot) {
-    return this.entries(start, view.endSeq, view, ["message", "microcompact"], true);
+    return this.entries(start, view.endSeq, view, ["message", "microcompact"]);
   }
   readEntryById(id: string, view: TranscriptSnapshot) {
     this.check(view);

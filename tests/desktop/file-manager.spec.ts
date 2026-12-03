@@ -328,8 +328,18 @@ test("file launcher, preview/navigation layout, search, Git filtering, refresh a
     await expect(second.locator(".file-manager-directory")).toBeVisible();
     await page.getByLabel("关闭标签 文件", { exact: true }).last().click();
     await expect(manager.locator(".file-manager-directory")).toBeVisible();
+    const separator = manager.getByLabel("调整文件目录宽度", { exact: true });
+    await separator.focus();
+    await expect(separator).toBeFocused();
+    await expect
+      .poll(() =>
+        separator.evaluate(
+          (el) => Number(el.getAttribute("aria-valuenow")) - Number(el.getAttribute("aria-valuemin")),
+        ),
+      )
+      .toBeGreaterThan(5);
     const directoryBefore = await manager.locator(".file-manager-directory").boundingBox();
-    await manager.getByLabel("调整文件目录宽度", { exact: true }).press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
     await expect
       .poll(async () => (await manager.locator(".file-manager-directory").boundingBox())?.width ?? 0)
       .toBeGreaterThan(directoryBefore?.width ?? 0);

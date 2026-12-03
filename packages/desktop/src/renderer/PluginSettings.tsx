@@ -4,7 +4,7 @@ import type { PluginMetadata } from "@zpi-dev/coding-agent";
 import { ChevronDown, FolderOpen, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { PublicSettings, Result } from "../shared/bridge.ts";
-import { memoryMode } from "../shared/plugins.ts";
+import { collaborationPreset, memoryMode } from "../shared/plugins.ts";
 import { SettingsSelect } from "./SettingsSelect.tsx";
 import { refreshSuggestions, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
@@ -34,7 +34,7 @@ export function PluginSettings() {
       alive = false;
     };
   }, []);
-  const options = useStore((state) => state.settings?.plugins?.options ?? {});
+  const preset = useStore((state) => collaborationPreset(state.settings?.plugins));
   const mode = useStore((state) => memoryMode(state.settings?.plugins ?? defaultPluginSettings));
   const refresh = async () => {
     setLoading(true);
@@ -184,7 +184,7 @@ export function PluginSettings() {
             </span>
             <SettingsSelect
               label="协作提示预设"
-              value={options[desktopPluginIds.collaboration]?.promptPreset === "codex" ? "codex" : "default"}
+              value={preset}
               options={[
                 { value: "default", label: "默认" },
                 { value: "codex", label: "Codex" },

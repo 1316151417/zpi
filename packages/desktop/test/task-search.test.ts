@@ -1,13 +1,15 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { emptyAssistant } from "@zpi-dev/ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chunk, done, send } from "../../../tests/fake-server.ts";
+import { chunk, done, fakeModel, send } from "../../../tests/fake-server.ts";
 import { HistoryIndex } from "../src/main/history-index.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { resolveSearchScope, taskSearchRows } from "../src/renderer/task-search-model.ts";
 import { buildTaskSearchSnippets } from "../src/shared/task-search.ts";
 import { seedHistory } from "./helpers/history-fixture.ts";
+import { sessionStoreAt } from "./helpers/history-reader.ts";
 import { fixture as hostFixture } from "./helpers/host-fixture.ts";
 import { cleanup, setup } from "./helpers/session-fixture.ts";
 
@@ -198,4 +200,26 @@ describe("task list search", () => {
     expect(taskSearchRows([task, task], "needle")).toHaveLength(4);
     expect(taskSearchRows([task, task], "")).toHaveLength(1);
   });
+});
+
+it("finds a native write committed while the desktop was closed", async () => {
+  const f = await setup();
+  const task = await f.host.createSession(null);
+  await f.host.startRun({ sessionId: task.id, text: "original turn" });
+  await f.host.activeRuns.get(task.id)?.done;
+  const locator = f.host.sessionPath(task.id);
+  await f.host.close();
+  const store = sessionStoreAt(locator);
+  store.append({
+    type: "message",
+    id: "offline-reply",
+    parentId: store.getTail(store.snapshot())?.entry.id ?? null,
+    timestamp: new Date().toISOString(),
+    message: { ...emptyAssistant(fakeModel("")), content: [{ type: "text", text: "offline unique answer" }] },
+  });
+  const restored = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
+  cleanup.push(() => restored.close());
+  await restored.init();
+  expect(restored["indexes"].size).toBe(0);
+  expect(restored.searchTasks("offline unique answer")).toMatchObject([{ id: task.id }]);
 });

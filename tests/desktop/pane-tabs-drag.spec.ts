@@ -27,6 +27,7 @@ test("pane tabs preview sorting below the strip with a ZCode overlay and commit 
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.getByLabel("添加项目", { exact: true }).first().click();
+    await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
     await page.getByLabel("消息", { exact: true }).fill("Open these files");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");

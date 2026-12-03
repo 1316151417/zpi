@@ -37,16 +37,21 @@ export class CollaborationInbox {
   restore(id: string, queued: PluginInput[]): void {
     if (!queued.length) return;
     const pending = new Set(queued.map((input) => input.deliveryId ?? input.text));
-    const history = this.ports.sessions.history(id);
-    const snapshot = history.snapshot();
-    for (const { entry } of history.readRange(1, snapshot.endSeq, snapshot, ["message"])) {
-      if (
-        entry.type === "message" &&
-        entry.message.role === "user" &&
-        typeof entry.message.content === "string"
-      )
-        pending.delete(entry.message.inputId ?? entry.message.content);
-      if (!pending.size) break;
+    const ids = queued.flatMap((input) => (input.deliveryId ? [input.deliveryId] : []));
+    if (ids.length === queued.length && this.ports.storage.deliveredInputIds) {
+      for (const accepted of this.ports.storage.deliveredInputIds(id, ids)) pending.delete(accepted);
+    } else {
+      const history = this.ports.sessions.history(id);
+      const snapshot = history.snapshot();
+      for (const { entry } of history.readRange(1, snapshot.endSeq, snapshot, ["message"])) {
+        if (
+          entry.type === "message" &&
+          entry.message.role === "user" &&
+          typeof entry.message.content === "string"
+        )
+          pending.delete(entry.message.inputId ?? entry.message.content);
+        if (!pending.size) break;
+      }
     }
     const inbox = queued.filter((input) => pending.has(input.deliveryId ?? input.text));
     if (inbox.length) this.pending.set(id, inbox);

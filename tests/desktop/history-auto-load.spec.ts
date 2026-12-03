@@ -14,9 +14,9 @@ test("scrolling near older messages loads one page, preserves the anchor and can
   const seed = seedHistory(dir, cwd, 30);
   let app: ElectronApplication | undefined;
   try {
-    app = await launchDesktop({ dir, url: "" });
+    app = await launchDesktop({ dir, windowWidth: 800, url: "" });
     let page = await app.firstWindow();
-    await page.setViewportSize({ width: 700, height: 800 });
+    await expect.poll(() => page.locator(".conversation").evaluate((el) => el.clientWidth)).toBeLessThan(864);
     await expect(page.getByTestId("run")).toHaveCount(10);
     await expect(page.getByRole("button", { name: "回到最新" })).toBeHidden();
     // The first run may be a continuation whose user header arrives in the next page.
@@ -37,9 +37,8 @@ test("scrolling near older messages loads one page, preserves the anchor and can
     const scroll = await page.locator(".conversation").evaluate((el) => el.scrollTop);
     await page.getByLabel("消息", { exact: true }).focus();
     await app.close();
-    app = await launchDesktop({ dir, url: "" });
+    app = await launchDesktop({ dir, windowWidth: 800, url: "" });
     page = await app.firstWindow();
-    await page.setViewportSize({ width: 700, height: 800 });
     await expect(page.locator(`.session-row[data-session-id="${seed.id}"]`)).toBeVisible();
     await expect(page.getByTestId("run")).toHaveCount(20);
     await expect

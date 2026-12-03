@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { parentPort, workerData } from "node:worker_threads";
+import { type MessagePort, parentPort, workerData } from "node:worker_threads";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import type {
   PromptSystemMessage,
@@ -43,7 +43,7 @@ export type HistoryCommand =
   | { type: "truncate-run"; path: string; snapshot: TranscriptSnapshot; startId: string; runId: string }
   | { type: "prepare-fork"; path: string; snapshot: TranscriptSnapshot; taskType: DesktopForkType }
   | {
-      type: "load" | "flush" | "forget";
+      type: "open" | "load" | "flush" | "forget";
       path: string;
       parentId?: string;
       taskType?: string;
@@ -164,7 +164,11 @@ async function execute(command: HistoryCommand): Promise<unknown> {
       indexes.set(index.path, index);
       return index.publishedMetadata();
     }
+    case "open":
     case "load": {
+      const existing = indexes.get(command.path);
+      if (command.type === "open" && existing && existing.getHeader().id === command.expectedId)
+        return existing.publishedMetadata();
       const index = new HistoryIndex(command.path, db, undefined, false, sessions);
       await index.load(command.parentId, command.taskType, command.expectedId, true, command.hiddenEndSeq);
       // Recovery also persists its interrupted tool facts on this thread, before readers open.
@@ -244,13 +248,33 @@ async function execute(command: HistoryCommand): Promise<unknown> {
 }
 // A single writer serializes operations without ever blocking Electron on a SQLite writer lock.
 let queue = Promise.resolve();
-parentPort?.on("message", ({ id, command }: { id: number; command: HistoryCommand }) => {
-  queue = queue.then(async () => {
-    try {
-      parentPort?.postMessage({ id, result: await execute(command) });
-    } catch (error) {
-      parentPort?.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
-    }
-    if (command.type === "close") parentPort?.close();
-  });
-});
+parentPort?.on(
+  "message",
+  ({
+    id,
+    command,
+    port,
+    signal,
+  }: {
+    id: number;
+    command: HistoryCommand;
+    port?: MessagePort;
+    signal?: Int32Array;
+  }) => {
+    queue = queue.then(async () => {
+      const reply = port ?? parentPort;
+      try {
+        reply?.postMessage({ id, result: await execute(command) });
+      } catch (error) {
+        reply?.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+      } finally {
+        if (signal) {
+          Atomics.store(signal, 0, 1);
+          Atomics.notify(signal, 0);
+          port?.close();
+        }
+      }
+      if (command.type === "close") parentPort?.close();
+    });
+  },
+);

@@ -178,7 +178,13 @@ test("long grouped commands keep the running label separate while rolling and at
           expect(commandBox).not.toBeNull();
           if (!labelBox || !commandBox) throw new Error("Missing running label or command");
           expect(commandBox.x - (labelBox.x + labelBox.width)).toBeGreaterThanOrEqual(7);
-          expect(await code.evaluate((el) => el.scrollWidth)).toBeGreaterThan(commandBox.width);
+          const textWidth = await code.evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return range.getBoundingClientRect().width;
+          });
+          const rightEdge = await summary.evaluate((el) => el.getBoundingClientRect().right);
+          expect(textWidth).toBeGreaterThan(rightEdge - commandBox.x);
           expect(await summary.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
         }
       }

@@ -103,7 +103,6 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await expect(page.locator(".settings-tabs button")).toHaveText([
       "常规",
       "界面设置",
-      "行为",
       "快捷键",
       "系统提示词",
       "工具",
@@ -125,8 +124,7 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     const capabilitySwitches = page.locator(".capability-settings input[type=checkbox]");
     await expect(capabilitySwitches).toHaveCount(13);
     await expect(page.getByRole("checkbox", { name: "工具-提问自动继续", exact: true })).toHaveCount(0);
-    for (const toggle of await capabilitySwitches.all())
-      await expect(toggle).toBeChecked({ checked: (await toggle.getAttribute("aria-label")) !== "联网搜索" });
+    for (const toggle of await capabilitySwitches.all()) await expect(toggle).toBeChecked();
     await page.screenshot({ path: "test-results/desktop-settings-capabilities.png" });
     await page.getByRole("button", { name: "系统提示词", exact: true }).click();
     await expect(
@@ -144,7 +142,7 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await expect(rules).toContainText("all answers, conclusions, and deliverables");
     await expect(rules).toContainText("Return web URLs as Markdown links");
     await expect(rules).toContainText("return local file references as Markdown links");
-    const customInstructions = await rules.textContent();
+    const customInstructions = await rules.innerText();
     await expect(page.locator(".resource-settings")).not.toContainText("按启用的插件追加规则");
     await page.getByRole("button", { name: "追加指令说明", exact: true }).hover();
     await expect(page.getByRole("tooltip")).toContainText("按启用的插件追加规则");
@@ -211,15 +209,16 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await page.getByLabel("消息", { exact: true }).press("Escape");
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
-      await page.locator(".topbar-title").click();
-      const border = () => page.locator(".composer").evaluate((el) => getComputedStyle(el).borderColor);
-      const normal = await border();
-      await page.locator(".composer").hover();
-      await expect.poll(border).not.toBe(normal);
-      const hover = await border();
+      await page.getByRole("button", { name: "设置", exact: true }).focus();
+      await page.mouse.move(0, 0);
+      const composer = page.locator(".composer");
+      const rgb = colorScheme === "dark" ? "255, 255, 255" : "13, 13, 13";
+      await expect(composer).toHaveCSS("border-color", `rgba(${rgb}, 0.1)`);
+      await composer.hover();
+      await expect(composer).toHaveCSS("border-color", `rgba(${rgb}, 0.15)`);
       await page.getByLabel("消息", { exact: true }).focus();
-      await expect.poll(border).not.toBe(hover);
-      expect(await border()).not.toBe(normal);
+      await page.mouse.move(0, 0);
+      await expect(composer).toHaveCSS("border-color", `rgba(${rgb}, 0.15)`);
     }
     await page.emulateMedia({ colorScheme: "light" });
     await writeFile(join(project, "existing.txt"), "external old\n");
@@ -232,12 +231,13 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await page.getByLabel("消息", { exact: true }).fill("update file");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
-    const wire = (server.requests[0].messages as unknown as { role: string; content: string }[]).find(
-      (m) => m.role === "system",
-    )?.content;
+    const wire = (server.requests[0].messages as unknown as { role: string; content: string }[])
+      .filter((message) => message.role === "system")
+      .map((message) => message.content)
+      .join("\n");
     expect(wire).toContain("Be concise in your responses");
     expect(wire).toContain("PROJECT POLICY");
-    expect(wire).toContain(customInstructions);
+    for (const line of customInstructions.split("\n").filter(Boolean)) expect(wire).toContain(line);
     expect(wire).not.toContain("available_skills");
     expect(JSON.stringify(server.requests[0].messages)).toContain("image_url");
     await expect(page.locator(".composer .image-chip")).toHaveCount(0);

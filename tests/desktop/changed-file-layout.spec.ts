@@ -73,7 +73,7 @@ test("changed files preserve filenames before directories and remain usable in n
       }
       await card.screenshot({ path: `test-results/changed-file-layout-${scheme}.png` });
     }
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(840, 720));
+    await page.setViewportSize({ width: 700, height: 720 });
     await expect.poll(() => card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
     await expect
       .poll(() =>

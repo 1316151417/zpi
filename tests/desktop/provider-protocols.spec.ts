@@ -40,6 +40,7 @@ test("preset connection protocol changes update endpoints, preserve keys and sur
     await expect(page.getByLabel("Base URL", { exact: true })).toHaveValue(providerBaseUrl("deepseek"));
     for (const [index, preset] of presets.entries()) {
       await page.locator(".provider-list").getByRole("button", { name: preset.name, exact: true }).click();
+      if (index === 0) await page.getByRole("button", { name: "放弃更改并继续", exact: true }).click();
       const select = page.getByRole("combobox", { name: "API 格式", exact: true });
       await expect(select).toContainText("OpenAI Chat Completions");
       await expect(select).toBeEnabled();

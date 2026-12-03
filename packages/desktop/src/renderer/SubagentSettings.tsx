@@ -1,7 +1,7 @@
 // Adapted from ZCode settings/SubagentsSection.tsx; uses the same Lucide Bot and identity colors.
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { desktopPluginIds, desktopPluginManifests } from "@zpi-dev/builtin-plugins";
+import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
 import {
   agentColors,
   type SaveSubagentInput,
@@ -25,6 +25,7 @@ import {
 import { useEffect, useState } from "react";
 import type { CombinedSelection, Result } from "../shared/bridge.ts";
 import { availablePresets, modelDisplayName, modelReasoningLabel } from "../shared/config.ts";
+import { collaborationPreset } from "../shared/plugins.ts";
 import { ProviderLogo } from "./ProviderLogo.tsx";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
@@ -222,12 +223,7 @@ export function SubagentSettings() {
   const enabled = useStore(
     (state) => state.settings?.plugins?.enabled[desktopPluginIds.collaboration] ?? true,
   );
-  const codexSubagentPrompt = useStore(
-    (state) =>
-      (state.settings?.plugins?.options[desktopPluginIds.collaboration]?.promptPreset ??
-        desktopPluginManifests.find((plugin) => plugin.id === desktopPluginIds.collaboration)?.options
-          ?.promptPreset) === "codex",
-  );
+  const codexSubagentPrompt = useStore((state) => collaborationPreset(state.settings?.plugins) === "codex");
   const [deleteTarget, setDeleteTarget] = useState<SubagentProfile>();
   const [listScope, setListScope] = useState<SaveSubagentInput["scope"]>("user");
   const [search, setSearch] = useState("");

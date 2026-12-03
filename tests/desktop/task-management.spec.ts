@@ -332,7 +332,7 @@ test("every new-task entry focuses the composer when creating or reusing a draft
     const unassigned = await selected();
     const globalNew = page.locator(".sidebar-global").getByLabel("新建任务", { exact: true });
     const mac = process.platform === "darwin";
-    await expect(globalNew.locator(".sidebar-action-shortcut")).toHaveText(mac ? "⌘ N" : "Ctrl+N");
+    await expect(globalNew.locator(".sidebar-action-shortcut")).toHaveText(mac ? "⌘N" : "Ctrl+N");
     await globalNew.click();
     await expect(editor(page)).toBeFocused();
     expect(await selected()).toBe(unassigned);
@@ -441,6 +441,8 @@ test("composer focus restores per-task caret on switch/restart and terminal tabs
     await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe("cde");
     await page.getByLabel("展开右侧栏", { exact: true }).click();
     await page.locator(".pane-empty-launcher").getByRole("button", { name: "终端", exact: true }).click();
+    const terminalTabName = await page.getByRole("tab", { selected: true }).getAttribute("aria-label");
+    if (!terminalTabName) throw new Error("Missing terminal tab title");
     const terminal = page.locator(".xterm-helper-textarea");
     await expect(terminal).toBeFocused();
     await page.keyboard.type("printf 'FOCUS_OK\\n'");
@@ -451,7 +453,7 @@ test("composer focus restores per-task caret on switch/restart and terminal tabs
       .locator(".pane-empty-launcher:visible")
       .getByRole("button", { name: "审查", exact: true })
       .click();
-    await page.getByRole("tab", { name: "zsh", exact: true }).click();
+    await page.getByRole("tab", { name: terminalTabName, exact: true }).click();
     await expect(terminal).toBeFocused();
   } finally {
     await runCleanup([

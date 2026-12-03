@@ -111,6 +111,10 @@ if (testMode) {
 export function createDesktopWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow {
   const window = new BrowserWindow({
     ...options,
+    // Set the initial viewport before startup restores the reading position.
+    ...(hiddenTestMode && process.env.ZPI_TEST_WINDOW_WIDTH
+      ? { width: Number(process.env.ZPI_TEST_WINDOW_WIDTH) }
+      : {}),
     ...(hiddenTestMode
       ? { show: false, focusable: false, skipTaskbar: true, modal: false, fullscreen: false, kiosk: false }
       : {}),

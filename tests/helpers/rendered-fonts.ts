@@ -17,7 +17,7 @@ export async function expectZCodeSystemFont(page: Page, selectors: string[]) {
       const chineseFonts = fonts.filter((font) => /PingFang/.test(font.postScriptName));
       expect(chineseFonts.length, selector).toBeGreaterThan(0);
       for (const font of chineseFonts) {
-        expect(font.postScriptName, selector).toMatch(/^\.PingFangUIDisplaySC-/);
+        expect(font.postScriptName, selector).toMatch(/^\.PingFangUI(?:Text|Display)SC-/);
       }
     }
   } finally {

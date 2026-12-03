@@ -145,6 +145,7 @@ test("streaming code, formulas and Mermaid follow both themes; IPC copy reports 
       };
     });
     await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
     await page.getByLabel("消息", { exact: true }).fill("render markdown");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     const thought = page.getByTestId("thinking-block");

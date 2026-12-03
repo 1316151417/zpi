@@ -1151,7 +1151,8 @@ export class HistoryIndex implements TranscriptStore {
       if (run && Number(run.start) < Number(offset)) {
         // A continuation needs grouping, not another copy of a potentially 8 MiB input.
         const anchor = this.one(
-          "SELECT value FROM transcript_anchors WHERE path=? AND offset=?",
+          `SELECT a.value,e.seq FROM transcript_anchors a JOIN transcript_entries e
+            ON e.path=a.path AND e.entry_id=a.value->>'$.id' WHERE a.path=? AND a.offset=?`,
           Number(run.start),
         );
         if (!anchor) throw new Error("storage: Missing run continuation index; rebuild the transcript index");
@@ -1159,9 +1160,9 @@ export class HistoryIndex implements TranscriptStore {
         if (continuation.type !== "custom" || !isJsonObject(continuation.data))
           throw new Error("storage: Invalid run continuation index");
         const preceding = this.one(
-          "SELECT COUNT(*) AS n FROM transcript_entries WHERE path=? AND type='message' AND role<>'system' AND offset>? AND offset<?",
-          Number(run.start),
-          Number(offset),
+          "SELECT COUNT(*) AS n FROM transcript_entries WHERE path=? AND type='message' AND role<>'system' AND seq>? AND seq<?",
+          Number(anchor.seq),
+          first,
         );
         continuation.data.ordinalStart =
           Number(continuation.data.ordinalStart ?? 0) + Number(preceding?.n ?? 0);

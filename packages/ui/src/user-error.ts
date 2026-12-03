@@ -55,6 +55,8 @@ export function userErrorMessage(error: unknown): string {
 
   // Inspect only the summary; response bodies and stacks are never copied into user-facing text.
   const summary = message.split(/[\r\n]/, 1)[0]?.slice(0, 1000) ?? "";
+  if (/^推理等级 .+：model option map must return a JSON object at offset \d+$/.test(summary))
+    return "每个推理等级的参数映射都必须返回一个 JSON 对象。";
   const signal = `${code} ${summary}`;
   const status = typeof details?.status === "number" ? details.status : undefined;
   if (/Model overload retry would exceed the automatic recovery time limit/i.test(signal))

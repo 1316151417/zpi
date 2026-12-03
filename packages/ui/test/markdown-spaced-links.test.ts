@@ -3,9 +3,7 @@ import { unified } from "unified";
 import { expect, it } from "vitest";
 import { spacedFileLinkRemarkPlugin } from "../src/markdown-link-nodes.ts";
 
-const parser = unified()
-  .use(remarkParse)
-  .use(spacedFileLinkRemarkPlugin({ cwd: "/workspace" }));
+const parser = unified().use(remarkParse).use(spacedFileLinkRemarkPlugin, { cwd: "/workspace" });
 
 it.each([
   "`[示例](/tmp/My Files/a.md)`",
@@ -33,14 +31,10 @@ it("keeps standard titles and link destinations unchanged", () => {
 });
 
 it("uses the preview document directory for relative file destinations", () => {
-  const processor = unified()
-    .use(remarkParse)
-    .use(
-      spacedFileLinkRemarkPlugin({
-        cwd: "/workspace",
-        documentPath: "/workspace/doc/current.md",
-      }),
-    );
+  const processor = unified().use(remarkParse).use(spacedFileLinkRemarkPlugin, {
+    cwd: "/workspace",
+    documentPath: "/workspace/doc/current.md",
+  });
   const source = "[文件](../My Files/a.md)";
   expect(processor.runSync(processor.parse(source), source)).toMatchObject({
     children: [{ children: [{ type: "link", url: "../My Files/a.md" }] }],

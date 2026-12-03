@@ -178,6 +178,7 @@ test("draft workspace picker, contextual new tasks and per-project drafts persis
   try {
     app = await launchDesktop({ dir, url: server.url, packaged: false, project });
     let page = await app.firstWindow();
+    const projectPicker = () => page.getByRole("button", { name: "选择项目", exact: true });
     const selectedProject = async () => {
       const result = await page.evaluate(async () => {
         const id = localStorage.getItem("zpi.selectedSession");
@@ -186,17 +187,17 @@ test("draft workspace picker, contextual new tasks and per-project drafts persis
       });
       return result;
     };
-    await expect(page.getByLabel("选择项目", { exact: true })).toHaveText("选择项目");
+    await expect(projectPicker()).toHaveText("选择项目");
     expect(await selectedProject()).toBeNull();
     await page.getByLabel("消息", { exact: true }).fill("非项目草稿");
-    await page.getByLabel("选择项目", { exact: true }).click();
+    await projectPicker().click();
     await expect(page.getByRole("menuitem", { name: "远程连接", exact: true })).toHaveCount(0);
     await page.getByRole("menuitem", { name: "打开文件夹", exact: true }).click();
-    await expect(page.getByLabel("选择项目", { exact: true })).toHaveText("工作项目");
+    await expect(projectPicker()).toHaveText("工作项目");
     await expect(page.getByLabel("消息", { exact: true })).toBeFocused();
     const projectId = await selectedProject();
     expect(projectId).toBeTruthy();
-    await page.getByLabel("选择项目", { exact: true }).click();
+    await projectPicker().click();
     await page.screenshot({ path: "test-results/desktop-draft-project-light.png" });
     await page.emulateMedia({ colorScheme: "dark" });
     await page.screenshot({ path: "test-results/desktop-draft-project-dark.png" });
@@ -205,7 +206,7 @@ test("draft workspace picker, contextual new tasks and per-project drafts persis
     await page.getByLabel("消息", { exact: true }).fill("项目首条消息");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.locator(".answer")).toHaveText("ok");
-    await expect(page.getByLabel("选择项目", { exact: true })).toHaveCount(0);
+    await expect(projectPicker()).toHaveCount(0);
     const editor = () => page.getByLabel("消息", { exact: true });
     await editor().fill("项目第二条消息");
     await editor().press("Enter");
@@ -226,13 +227,13 @@ test("draft workspace picker, contextual new tasks and per-project drafts persis
     await expect(editor()).toHaveText("项目第二条消息修改");
     await editor().fill("");
     await page.getByLabel("新建任务", { exact: true }).first().click();
-    await expect(page.getByLabel("选择项目", { exact: true })).toHaveText("工作项目");
+    await expect(projectPicker()).toHaveText("工作项目");
     await expect(editor()).toBeFocused();
     await editor().press("ArrowUp");
     await expect(editor()).toHaveText("项目第二条消息");
     expect(await selectedProject()).toBe(projectId);
     await page.getByLabel("消息", { exact: true }).fill("项目待发送草稿");
-    await page.getByLabel("选择项目", { exact: true }).click();
+    await projectPicker().click();
     await page.getByRole("menuitem", { name: "不在项目中工作", exact: true }).click();
     await expect(page.getByLabel("消息", { exact: true })).toHaveText("非项目草稿");
     await expect(editor()).toBeFocused();
@@ -240,7 +241,7 @@ test("draft workspace picker, contextual new tasks and per-project drafts persis
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.locator(".answer")).toHaveText("ok");
     await page.getByLabel("新建任务", { exact: true }).first().click();
-    await expect(page.getByLabel("选择项目", { exact: true })).toHaveText("选择项目");
+    await expect(projectPicker()).toHaveText("选择项目");
     await expect(editor()).toBeFocused();
     expect(await selectedProject()).toBeNull();
     await editor().press("ArrowUp");
@@ -249,18 +250,18 @@ test("draft workspace picker, contextual new tasks and per-project drafts persis
     await expect(editor()).toHaveText("非项目草稿");
     await editor().press("ArrowDown");
     await expect(editor()).toHaveText("");
-    await page.getByLabel("选择项目", { exact: true }).click();
+    await projectPicker().click();
     await page.getByLabel("搜索项目", { exact: true }).fill("工作");
     await page.getByRole("menuitem", { name: "工作项目", exact: true }).click();
     await expect(page.getByLabel("消息", { exact: true })).toHaveText("项目待发送草稿");
     await expect(editor()).toBeFocused();
-    await page.getByLabel("选择项目", { exact: true }).click();
+    await projectPicker().click();
     await page.getByRole("menuitem", { name: "工作项目", exact: true }).click();
     await expect(editor()).toBeFocused();
     await app.close();
     app = await launchDesktop({ dir, url: server.url, packaged: false, project });
     page = await app.firstWindow();
-    await expect(page.getByLabel("选择项目", { exact: true })).toHaveText("工作项目");
+    await expect(projectPicker()).toHaveText("工作项目");
     await expect(page.getByLabel("消息", { exact: true })).toHaveText("项目待发送草稿");
     expect(await selectedProject()).toBe(projectId);
     await editor().fill("");

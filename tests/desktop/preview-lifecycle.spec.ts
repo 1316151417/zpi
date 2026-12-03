@@ -212,8 +212,9 @@ test("rewind removes old turn cards and failed change reads suppress only gated 
       { id: id ?? "", runId: runId ?? "" },
     );
     expect(result.ok).toBe(true);
+    await expect(page.getByTestId("run").locator(".user-message-text")).toHaveText("讨论");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
-    await expect(page.locator(".assistant-preview-title")).toHaveText("ok.pdf");
+    await expect(page.locator(".assistant-preview-title")).toHaveText(["ok.pdf"]);
     await app.evaluate(({ ipcMain }) => {
       const bus = ipcMain as typeof ipcMain & {
         _invokeHandlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
@@ -228,7 +229,7 @@ test("rewind removes old turn cards and failed change reads suppress only gated 
       );
     });
     await page.reload();
-    await expect(page.locator(".assistant-preview-title")).toHaveText("ok.pdf");
+    await expect(page.locator(".assistant-preview-title")).toHaveText(["ok.pdf"]);
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),

@@ -59,6 +59,7 @@ for (const delayed of [false, true]) {
         const main = page.locator("main");
         const composer = main.getByLabel("消息", { exact: true });
         await page.getByLabel("添加项目", { exact: true }).first().click();
+        await expect(main.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
         await composer.fill("显示文件");
         await composer.press("Enter");
         await expect(main.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
@@ -308,7 +309,7 @@ test("text preview menu reflects wrap state, copies exact paths and dismisses on
     await wrap.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(trigger).toBeFocused();
-    await expect(preview.getByRole("button", { name: "在编辑器中打开", exact: true })).toBeDisabled();
+    await expect(preview.getByRole("button", { name: "使用默认程序打开", exact: true })).toBeEnabled();
     await page.screenshot({ path: "test-results/file-preview-wrap-menu.png" });
   } finally {
     await runCleanup([

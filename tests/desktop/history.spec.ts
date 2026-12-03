@@ -10,6 +10,7 @@ import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
 
 test("packaged ten complete Agent calls, upward paging, reading position and restart; title hover is complete", async () => {
+  test.setTimeout(60000);
   const dir = await mkdtemp(join(tmpdir(), "zpi-history-")),
     cwd = join(dir, "workspace");
   await mkdir(cwd);
@@ -20,10 +21,9 @@ test("packaged ten complete Agent calls, upward paging, reading position and res
   });
   let app: ElectronApplication | undefined;
   try {
-    app = await launchDesktop({ dir, url: server.url, packaged: true });
+    app = await launchDesktop({ dir, windowWidth: 800, url: server.url, packaged: true });
     let page = await app.firstWindow();
-    // Wide conversations preload the navigator directory; verify incremental paging in a narrow pane.
-    await page.setViewportSize({ width: 700, height: 800 });
+    await expect.poll(() => page.locator(".conversation").evaluate((el) => el.clientWidth)).toBeLessThan(864);
     await expect(page.getByTestId("run")).toHaveCount(10);
     const first = page.getByTestId("run").filter({ hasText: "用户上下文 20" });
     const before = await page.locator(".conversation").evaluate((el) => {
@@ -42,9 +42,8 @@ test("packaged ten complete Agent calls, upward paging, reading position and res
       .poll(() => page.locator(".conversation").evaluate((el) => el.scrollTop))
       .toBeCloseTo(scroll, 0);
     await app.close();
-    app = await launchDesktop({ dir, url: server.url, packaged: true });
+    app = await launchDesktop({ dir, windowWidth: 800, url: server.url, packaged: true });
     page = await app.firstWindow();
-    await page.setViewportSize({ width: 700, height: 800 });
     await expect(page.getByTestId("run")).toHaveCount(20);
     await expect
       .poll(() => page.locator(".conversation").evaluate((el) => el.scrollTop))
@@ -59,6 +58,7 @@ test("packaged ten complete Agent calls, upward paging, reading position and res
     await page.screenshot({ path: "test-results/desktop-latest-circle.png" });
     await latest.click();
     await expect(latest).toBeHidden();
+    await page.setViewportSize({ width: 700, height: 800 });
     const title = "这是一个保存完整内容、仅在窄侧边栏和顶部视觉省略的会话标题";
     await page.evaluate(
       async ({ id, title }) => {

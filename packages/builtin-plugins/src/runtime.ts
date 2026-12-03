@@ -117,7 +117,22 @@ export class BuiltinPluginRuntime {
     );
     this.web = new WebTools({ getApiKey: () => ports.credentials("webSearch"), requestFetch: ports.fetch });
     this.inbox = new CollaborationInbox(ports, (id) => !!this.collaboration.taskForChild(id));
+    const loadedTasks = new Set<string>();
+    const loadedBackground = new Set<string>();
+    const loadTasks = (id: string) => {
+      if (loadedTasks.has(id)) return;
+      // A parent view includes background tasks owned by its immediate agents.
+      for (const row of ports.storage.taskRuntime?.(id) ?? []) {
+        this.restore(row.taskId, row);
+        loadedBackground.add(row.taskId);
+      }
+      loadedBackground.add(id);
+      loadedTasks.add(id);
+    };
     this.background = new BackgroundTasks(ports.directory, {
+      loadTasks: (id) => {
+        if (!loadedBackground.has(id)) loadTasks(id);
+      },
       publish: (task) => {
         if (!sessions.get(task.sessionId)) return;
         this.taskControl?.publish(task);
@@ -151,6 +166,11 @@ export class BuiltinPluginRuntime {
     this.collaboration = new SubagentPlugin(
       new SubagentProfiles(ports.directory, ports.storage),
       {
+        loadTasks,
+        loadParentTasks: (id) => {
+          const parent = sessions.get(id)?.parentSessionId;
+          if (parent) loadTasks(parent);
+        },
         cwd: (id) => sessions.cwd(id),
         selection: (id) => {
           const selection = ports.models.selection(id);

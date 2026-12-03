@@ -56,13 +56,15 @@ test("native reading anchors survive delayed images above a partial turn while i
     await editor.fill("Create delayed images");
     await editor.press("Enter");
     const run = page.getByTestId("run").last();
+    await expect(run.locator(".user-message-text")).toHaveText("Create delayed images");
     await expect(run).toHaveAttribute("data-status", "completed");
+    await expect(run.locator("img")).toHaveCount(2);
     await run.locator("img").evaluateAll((nodes) => {
       for (const node of nodes) (node as HTMLImageElement).loading = "eager";
     });
     const anchor = run.getByText("READING_ANCHOR", { exact: true });
-    await anchor.evaluate((node) => node.scrollIntoView({ block: "center" }));
     await page.locator(".conversation").dispatchEvent("wheel", { deltaY: -1 });
+    await anchor.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
     await expect(anchor).toBeInViewport();
     const bounds = await run.boundingBox(),
       viewport = await page.locator(".conversation").boundingBox();

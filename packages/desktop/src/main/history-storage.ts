@@ -1,9 +1,14 @@
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Worker } from "node:worker_threads";
+import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import type { PromptSystemMessage, TranscriptSnapshot } from "@zpi-dev/coding-agent";
-import { type SessionEntry, type SessionHeader, sessionLocator } from "@zpi-dev/coding-agent";
+import {
+  type SessionEntry,
+  type SessionHeader,
+  SqliteTranscriptStore,
+  sessionLocator,
+} from "@zpi-dev/coding-agent";
 import {
   type DesktopForkType,
   HistoryIndex,
@@ -23,7 +28,7 @@ export class HistoryStorage {
   private workerFailure?: Error;
   private sequence = 0;
   private pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-  private readonly database: string;
+  readonly database: string;
   readonly sessionDatabase: string;
   constructor(database: string, sessionDatabase = join(dirname(database), "cli", "db", "db.sqlite")) {
     this.sessionDatabase = sessionDatabase;
@@ -97,10 +102,44 @@ export class HistoryStorage {
             taskType,
             fork,
           }
-        : { type: "load", path, parentId, taskType, expectedId, hiddenEndSeq },
+        : { type: "open", path, parentId, taskType, expectedId, hiddenEndSeq },
     );
     if (!this.reader || !this.sessions) throw new Error("storage: Missing history reader");
     return new WorkerHistoryIndex(metadata, this.reader, this.sessions, this, onReplaced);
+  }
+  nativeSnapshot(id: string): TranscriptSnapshot {
+    if (!this.sessions) throw new Error("storage: Missing history reader");
+    return new SqliteTranscriptStore(this.sessions, id, this.sessionDatabase).snapshot();
+  }
+  searchProjection(path: string): HistoryIndex {
+    if (!this.reader || !this.sessions) throw new Error("storage: Missing history reader");
+    return new HistoryIndex(path, this.reader, undefined, true, this.sessions);
+  }
+  /** Synchronous host readers can also be the first caller after restart. Keep recovery on the writer. */
+  openNativeSync(
+    path: string,
+    expectedId: string,
+    hiddenEndSeq: number | undefined,
+    onReplaced: OnHistoryReplaced,
+  ) {
+    if (this.workerFailure) throw this.workerFailure;
+    if (!this.worker || !this.reader || !this.sessions || this.closing)
+      throw new Error("storage: History worker is unavailable");
+    const { port1, port2 } = new MessageChannel();
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    try {
+      this.worker.postMessage(
+        { command: { type: "open", path, expectedId, hiddenEndSeq }, port: port2, signal },
+        [port2],
+      );
+      if (Atomics.wait(signal, 0, 0, 30_000) === "timed-out")
+        throw new Error("storage: History worker timed out");
+      const reply = receiveMessageOnPort(port1)?.message;
+      if (!reply?.result) throw new Error(reply?.error ?? "storage: Missing history worker reply");
+      return new WorkerHistoryIndex(reply.result, this.reader, this.sessions, this, onReplaced);
+    } finally {
+      port1.close();
+    }
   }
   async forget(path: string): Promise<void> {
     await this.request<void>({ type: "forget", path });

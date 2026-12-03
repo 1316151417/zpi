@@ -115,10 +115,11 @@ test("ZCode turn actions stay near the composer and share the turn hover area at
             const row = document.querySelector(".assistant-message-actions");
             const composer = document.querySelector(".composer-container > .composer-stack > .composer");
             if (!row || !composer) throw new Error("Missing message actions or composer");
-            return composer.getBoundingClientRect().top - row.getBoundingClientRect().bottom;
+            const gap = composer.getBoundingClientRect().top - row.getBoundingClientRect().bottom;
+            return Math.abs(gap - 20) * devicePixelRatio;
           }),
         )
-        .toBe(20);
+        .toBeLessThanOrEqual(1);
       const geometry = await page.evaluate(() => {
         const body = document.querySelector(".task-body");
         const conversation = document.querySelector(".conversation");

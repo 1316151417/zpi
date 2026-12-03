@@ -71,7 +71,7 @@ describe("file citation directives", () => {
         })),
       ],
     };
-    fileCitationRemarkPlugin({ cwd: "/project" })()(tree, "");
+    fileCitationRemarkPlugin({ cwd: "/project" })(tree, "");
     expect(tree.children[0].children).toEqual([
       { type: "text", value: "File " },
       { type: "link", url: "./订单.json:2:4", children: [{ type: "text", value: "订单.json" }] },
@@ -104,7 +104,7 @@ it("uses the original citation path when CommonMark removes punctuation escapes"
       },
     ],
   };
-  fileCitationRemarkPlugin({})()(tree, source);
+  fileCitationRemarkPlugin({})(tree, source);
   expect(tree.children).toEqual([
     { type: "text", value: "Reference " },
     { type: "link", url: "C:\\Users\\test\\.config\\a.json", children: [{ type: "text", value: "a.json" }] },
