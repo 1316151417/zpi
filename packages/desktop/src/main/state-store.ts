@@ -7,7 +7,6 @@ import { toThinking } from "@zpi-dev/builtin-plugins/models";
 import { type ModelPerformanceTotals, SqliteTranscriptStore } from "@zpi-dev/coding-agent";
 import type { InputQueue, SessionControls } from "@zpi-dev/ui";
 import type { CombinedSelection, ProjectRecord, SessionRecord } from "../shared/bridge.ts";
-import { emptyTaskGroups, type TaskGroupState, taskGroupColors } from "../shared/task-groups.ts";
 import type { HistoryIndex } from "./history-index.ts";
 import { initializeStateDatabase, validateStateDatabase } from "./state-schema.ts";
 import type { SettingsData } from "./storage.ts";
@@ -32,10 +31,8 @@ export interface TaskState extends SessionRecord {
   sessionFile?: string;
   currentSelection?: CombinedSelection;
   frozenConfiguration?: unknown;
-  groupId?: string | null;
-  sortKey?: number;
   queuePaused?: boolean;
-  /** Version of persisted task fields (including SQL ownership/order and deletion); excludes runtime/queue/drafts. */
+  /** Version of persisted task fields (including SQL ownership and deletion); excludes runtime/queue/drafts. */
   revision?: number;
 }
 export interface StorageIntent {
@@ -45,7 +42,7 @@ export interface StorageIntent {
   stage: "prepared" | "durable" | "blocked";
   targetFile: string;
   resultFile?: string;
-  creation?: { task: TaskState; groupId: string | null };
+  creation?: { task: TaskState };
   runId?: string;
   queueItemId?: string;
   generation?: string;
@@ -105,8 +102,6 @@ const taskAuditFields = [
   "sessionFile",
   "currentSelection",
   "frozenConfiguration",
-  "groupId",
-  "sortKey",
   "queuePaused",
   "modelPerformanceTotals",
   "sideChatInheritance",
@@ -395,8 +390,6 @@ export class StateStore {
         const next = {
           ...previous,
           ...value,
-          groupId: value.groupId === undefined ? (previous?.groupId ?? null) : value.groupId,
-          sortKey: value.sortKey === undefined ? (previous?.sortKey ?? 0) : value.sortKey,
         };
         // Live ownership and pending UI requests cannot survive process restart.
         delete next.running;
@@ -410,16 +403,14 @@ export class StateStore {
         if (previous && isDeepStrictEqual(JSON.parse(encode(before)), JSON.parse(json))) return previous;
         const revision = (previous?.revision ?? 0) + 1;
         this.db
-          .prepare(`INSERT INTO tasks(id,project_id,parent_task_id,group_id,sort_key,title,created_at,updated_at,revision,data)
-        VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,
-        parent_task_id=excluded.parent_task_id,group_id=excluded.group_id,sort_key=excluded.sort_key,title=excluded.title,
+          .prepare(`INSERT INTO tasks(id,project_id,parent_task_id,title,created_at,updated_at,revision,data)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,
+        parent_task_id=excluded.parent_task_id,title=excluded.title,
         created_at=excluded.created_at,updated_at=excluded.updated_at,revision=excluded.revision,data=excluded.data`)
           .run(
             next.id,
             next.projectId,
             next.parentSessionId ?? null,
-            next.groupId ?? null,
-            next.sortKey ?? 0,
             next.title,
             next.createdAt,
             next.updatedAt,
@@ -560,107 +551,6 @@ export class StateStore {
   deleteDraft(taskId: string): void {
     this.transaction("draft.delete", taskId, () => {
       this.db.prepare("DELETE FROM drafts WHERE task_id=?").run(taskId);
-    });
-  }
-  getTaskGroups(): TaskGroupState {
-    const state = emptyTaskGroups();
-    const roots: { type: "group" | "task"; id: string; sort: number }[] = [];
-    for (const row of this.db
-      .prepare(`SELECT g.group_id AS id,g.title,g.color,g.created_at,o.sort_order AS sort_key FROM task_index.task_groups g
-      JOIN task_index.task_group_view_node_orders o ON o.node_type='group' AND o.node_key=g.group_id ORDER BY o.sort_order,g.group_id`)
-      .all()) {
-      const id = String(row.id);
-      state.groups.push({
-        id,
-        title: String(row.title),
-        color: row.color as TaskGroupState["groups"][number]["color"],
-        createdAt: Number(row.created_at),
-      });
-      state.members[id] = [];
-      roots.push({ type: "group", id, sort: Number(row.sort_key) });
-    }
-    for (const row of this.db
-      .prepare(
-        `SELECT s.id,m.group_id,coalesce(m.sort_order,s.sort_key) AS sort_key FROM task_index.tasks i
-        JOIN main.tasks s ON s.id=i.task_id LEFT JOIN task_index.task_group_members m ON m.workspace_key=i.workspace_key AND m.task_id=i.task_id
-        WHERE i.host_id='local' AND i.deleted=0 AND s.deleted_at IS NULL AND s.parent_task_id IS NULL ORDER BY sort_key,s.id`,
-      )
-      .all()) {
-      if (row.group_id !== null) state.members[String(row.group_id)]?.push(String(row.id));
-      else roots.push({ type: "task", id: String(row.id), sort: Number(row.sort_key) });
-    }
-    state.roots = roots
-      .sort((a, b) => a.sort - b.sort || a.id.localeCompare(b.id))
-      .map(({ type, id }) => ({ type, id }));
-    return state;
-  }
-  setTaskGroups(state: TaskGroupState): void {
-    this.transaction("groups.update", "groups", () => {
-      if (state.version !== 1) throw new Error("storage: invalid group version");
-      const groupIds = new Set<string>();
-      const taskIds = new Set<string>();
-      const rootGroups = new Set<string>();
-      const includeTask = (id: string) => {
-        const task = this.getTask(id);
-        if (!task || task.parentSessionId || taskIds.has(id))
-          throw new Error("storage: invalid or duplicate grouped task");
-        taskIds.add(id);
-      };
-      for (const group of state.groups) {
-        if (!group.id || groupIds.has(group.id) || !taskGroupColors.includes(group.color))
-          throw new Error("storage: invalid or duplicate group");
-        groupIds.add(group.id);
-        for (const id of state.members[group.id] ?? []) includeTask(id);
-      }
-      for (const node of state.roots) {
-        if (node.type === "task") includeTask(node.id);
-        else {
-          if (!groupIds.has(node.id) || rootGroups.has(node.id))
-            throw new Error("storage: invalid group root");
-          rootGroups.add(node.id);
-        }
-      }
-      if (rootGroups.size !== groupIds.size) throw new Error("storage: missing group root");
-      // Apply final values once. Removing a group and moving its tasks is one task revision change.
-      const placements = new Map<string, { group: string | null; sort: number }>();
-      for (const group of state.groups) {
-        this.db
-          .prepare(`INSERT INTO task_groups(id,title,color,created_at) VALUES (?,?,?,?) ON CONFLICT(id)
-          DO UPDATE SET title=excluded.title,color=excluded.color,revision=task_groups.revision+1
-          WHERE task_groups.title IS NOT excluded.title OR task_groups.color IS NOT excluded.color`)
-          .run(group.id, group.title, group.color, group.createdAt);
-        for (const [sort, id] of (state.members[group.id] ?? []).entries())
-          placements.set(id, { group: group.id, sort });
-      }
-      for (const [sort, node] of state.roots.entries()) {
-        if (node.type === "task") placements.set(node.id, { group: null, sort });
-        else
-          this.db
-            .prepare("UPDATE task_groups SET sort_key=?,revision=revision+1 WHERE id=? AND sort_key IS NOT ?")
-            .run(sort, node.id, sort);
-      }
-      for (const row of this.db
-        .prepare("SELECT id,group_id,sort_key FROM tasks WHERE deleted_at IS NULL")
-        .all()) {
-        const placement = placements.get(String(row.id)) ?? { group: null, sort: row.sort_key };
-        this.db
-          .prepare(`UPDATE tasks SET group_id=?,sort_key=?,revision=revision+1
-          WHERE id=? AND (group_id IS NOT ? OR sort_key IS NOT ?)`)
-          .run(placement.group, placement.sort, row.id, placement.group, placement.sort);
-      }
-      for (const row of this.db.prepare("SELECT id FROM task_groups").all()) {
-        if (groupIds.has(String(row.id))) continue;
-        // Tombstones can still reference a removed group; retain their revision semantics too.
-        this.db.prepare("UPDATE tasks SET group_id=NULL,revision=revision+1 WHERE group_id=?").run(row.id);
-        this.db.prepare("DELETE FROM task_groups WHERE id=?").run(row.id);
-        this.db.prepare("DELETE FROM task_index.task_groups WHERE group_id=?").run(row.id);
-        this.db
-          .prepare(
-            "DELETE FROM task_index.task_group_view_node_orders WHERE node_type='group' AND node_key=?",
-          )
-          .run(row.id);
-      }
-      this.taskIndex.syncGroups();
     });
   }
   getQueue(taskId: string): InputQueue | undefined {

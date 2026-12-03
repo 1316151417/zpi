@@ -5,9 +5,8 @@ import { expect, it } from "vitest";
 import { DraftStore } from "../src/main/draft-store.ts";
 import { StateStore } from "../src/main/state-store.ts";
 import { type SettingsData, SettingsStore } from "../src/main/storage.ts";
-import { TaskGroupsStore } from "../src/main/task-groups.ts";
 
-it("reopens settings, groups and drafts from disk without touching legacy public files", async () => {
+it("reopens settings and drafts from disk without touching legacy public files", async () => {
   const root = await mkdtemp(join(tmpdir(), "zpi-preferences-reopen-"));
   const path = join(root, "state.sqlite");
   const encryption = {
@@ -34,10 +33,6 @@ it("reopens settings, groups and drafts from disk without touching legacy public
     expect(() => migrated.updatePreferences({ interactionBehavior: "queue" as never })).toThrow();
     migrated.updatePreferences({ interactionBehavior: "guide" });
     expect(() => restored.updatePreferences({ interactionBehavior: "unsupported" as never })).toThrow();
-    const groups = new TaskGroupsStore(state);
-    const group = groups.update({ type: "create" }, [task]).groups[0];
-    groups.update({ type: "rename", id: group.id, title: "Saved group" }, [task]);
-    const expectedGroups = groups.update({ type: "moveTask", id: task.id, groupId: group.id }, [task]);
     const draft = {
       text: "Saved draft",
       fileReferences: [],
@@ -45,7 +40,7 @@ it("reopens settings, groups and drafts from disk without touching legacy public
       revision: 7,
     };
     new DraftStore(state).save(task.id, draft);
-    for (const file of ["settings.json", "task-groups.json", "projects.json"])
+    for (const file of ["settings.json", "projects.json"])
       await writeFile(join(root, file), "legacy invalid JSON");
     state.close();
     state = new StateStore(path);
@@ -53,9 +48,8 @@ it("reopens settings, groups and drafts from disk without touching legacy public
       theme: "dark",
       interactionBehavior: "guide",
     });
-    expect(new TaskGroupsStore(state).get([task])).toEqual(expectedGroups);
     expect(new DraftStore(state).get(task.id)).toEqual(draft);
-    for (const file of ["settings.json", "task-groups.json", "projects.json"])
+    for (const file of ["settings.json", "projects.json"])
       expect(await readFile(join(root, file), "utf8")).toBe("legacy invalid JSON");
   } finally {
     state.close();

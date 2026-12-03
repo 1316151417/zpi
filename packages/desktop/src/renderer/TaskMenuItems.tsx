@@ -7,7 +7,6 @@ import { taskRowActivity } from "./sidebar-task-model.ts";
 import { archiveSession, refresh, report, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 
-/** Shared actions and ordering for the header dropdown and grouped-task context menu. */
 export function TaskMenuItems({
   record,
   onRename,

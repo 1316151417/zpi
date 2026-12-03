@@ -246,15 +246,11 @@ test("sidebar headings match ZCode hover states and dimensions; project menu onl
     await menu.getByRole("menuitem", { name: "从侧栏移除", exact: true }).click();
     await expect(projectRow).toHaveCount(0);
     await expect(page.locator(".recent-sessions .session-row")).toHaveCount(0);
-    await page.getByLabel("筛选视图", { exact: true }).click();
-    await page.getByRole("menuitemradio", { name: "最近更新", exact: true }).click();
-    await settleMenuClose(page);
-    await expect(
-      page.locator(".timeline-tasks").getByRole("button", { name: "项目任务", exact: true }),
-    ).toBeVisible();
-    await page.getByLabel("筛选视图", { exact: true }).click();
-    await page.getByRole("menuitemradio", { name: "按项目", exact: true }).click();
-    await settleMenuClose(page);
+    await page.getByTestId("sidebar-search-open").click();
+    const search = page.getByRole("dialog", { name: "搜索任务", exact: true });
+    await search.getByRole("combobox").fill("#项目任务");
+    await expect(search.getByRole("option", { name: /项目任务/ }).first()).toBeVisible();
+    await search.getByRole("combobox").press("Escape");
     expect(await readFile(join(project, "keep.txt"), "utf8")).toBe("project source");
     await page.reload();
     await expect(projectRow).toHaveCount(0);

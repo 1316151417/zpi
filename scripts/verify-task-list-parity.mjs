@@ -36,7 +36,7 @@ function App(){const [view,setView]=useState('projects');return <div className="
   zpi:
     common +
     `import {TaskListHeader} from ${JSON.stringify(resolve("packages/desktop/src/renderer/TaskListHeader.tsx"))};
-function App(){const [value,onChange]=useState({organizeBy:'project'});return <div className="fixture sidebar" style={{width}}><TaskListHeader value={value} onChange={onChange} onSearch={()=>{}}/></div>};createRoot(document.getElementById('root')).render(<LucideProvider strokeWidth={1.5}><App/></LucideProvider>);`,
+function App(){return <div className="fixture sidebar" style={{width}}><TaskListHeader onSearch={()=>{}}/></div>};createRoot(document.getElementById('root')).render(<LucideProvider strokeWidth={1.5}><App/></LucideProvider>);`,
 };
 for (const name of ["ref", "zpi"]) {
   const entry = join(output, `${name}-entry.tsx`);
@@ -171,8 +171,6 @@ try {
         for (const name of ["ref", "zpi"]) {
           await page.goto(`http://127.0.0.1:${port}/?app=${name}&theme=${theme}&width=${width}&size=${size}`);
           await page.getByTestId("sidebar-list-title").waitFor();
-          await page.getByTestId("sidebar-view-menu").click();
-          await page.getByRole("menuitemradio", { name: "最近更新", exact: true }).waitFor();
           await page.mouse.move(600, 420);
           await page.evaluate(() => document.fonts.ready);
           const path = join(output, `${theme}-${width}-${size}-${name}.png`);
@@ -184,9 +182,7 @@ try {
           captures.push(path);
           measurements.push(
             await page
-              .locator(
-                '[data-testid="sidebar-list-title"], [data-testid="sidebar-search-open"], [data-testid="sidebar-view-menu"], [role="menu"], [role="menuitemradio"]',
-              )
+              .locator('[data-testid="sidebar-list-title"], [data-testid="sidebar-search-open"]')
               .evaluateAll((elements) =>
                 elements.map((element) => {
                   const r = element.getBoundingClientRect(),

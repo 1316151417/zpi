@@ -6,7 +6,6 @@ const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const string = (value: unknown) => typeof value === "string";
 const nonempty = (value: unknown) => string(value) && (value as string).length > 0;
-const number = (value: unknown) => typeof value === "number" && Number.isFinite(value);
 const integer = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 const nullableId = (value: unknown) => value === null || nonempty(value);
 
@@ -92,8 +91,6 @@ export function validateTask(value: unknown, id: string): asserts value is TaskS
       (v.parentEndSeq === undefined || integer(v.parentEndSeq)) &&
       validPerformanceTotals(v.totals),
     parentSessionId: nonempty,
-    groupId: nullableId,
-    sortKey: number,
     revision: integer,
     cwd: nonempty,
     sessionFile: nonempty,
@@ -141,7 +138,7 @@ export function taskFromRow(row: Record<string, SQLOutputValue>): TaskState {
     throw new Error(`storage: invalid task ${JSON.stringify(id)}: data is not JSON`);
   }
   validateTask(data, id);
-  // Legacy JSON duplicates may be stale after FK/group changes. Only the SQL columns own these fields.
+  // Legacy JSON duplicates may be stale after foreign-key changes. Only the SQL columns own these fields.
   const task = {
     ...data,
     id,
@@ -149,8 +146,6 @@ export function taskFromRow(row: Record<string, SQLOutputValue>): TaskState {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     revision: row.revision,
-    groupId: row.group_id,
-    sortKey: row.sort_key,
     projectId: row.project_id,
     parentSessionId: row.parent_task_id ?? undefined,
   };

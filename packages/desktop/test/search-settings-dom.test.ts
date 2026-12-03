@@ -86,7 +86,6 @@ beforeEach(() => {
       listProjects: async () => ({ ok: true, value: [] }),
       listRecentSessions: async () => ({ ok: true, value: [] }),
       getSettings: async () => ({ ok: true, value: useStore.getState().settings }),
-      getTaskGroups: async () => ({ ok: true, value: { version: 1, groups: [], roots: [], members: {} } }),
     },
   });
   container = document.createElement("div");

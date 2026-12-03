@@ -1,7 +1,12 @@
 // Local task/project objects from ZCode a4b4445141eb7d3b3e99eada9292775383bfc44e.
-import type { SqliteMigration } from "../../../../coding-agent/src/core/session-sqlite/migrations.ts";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { withTransaction } from "@zpi-dev/coding-agent";
+import { schemaDefinitions } from "./state-schema.ts";
 
-const tasks = `
+const taskIndexSchema = `
 CREATE TABLE tasks (
         workspace_key TEXT NOT NULL,
         workspace_path TEXT NOT NULL,
@@ -34,49 +39,6 @@ CREATE INDEX idx_tasks_workspace_pinned_updated
 CREATE UNIQUE INDEX idx_tasks_host_task ON tasks(host_id,task_id);
 CREATE INDEX idx_tasks_host_worktree ON tasks(host_id, worktree_root) WHERE worktree_root IS NOT NULL;
 CREATE INDEX idx_tasks_project ON tasks(project_id,archived,cli_updated_at DESC) WHERE deleted=0;
-CREATE TABLE task_groups (
-        group_id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        color TEXT NOT NULL DEFAULT 'gray',
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-CREATE TABLE task_group_members (
-        group_id TEXT NOT NULL,
-        workspace_key TEXT NOT NULL,
-        workspace_path TEXT NOT NULL,
-        workspace_identity TEXT,
-        task_id TEXT NOT NULL,
-        sort_order INTEGER,
-        added_at INTEGER NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (workspace_key, task_id),
-        FOREIGN KEY (group_id) REFERENCES task_groups(group_id) ON DELETE CASCADE
-      );
-CREATE INDEX idx_task_group_members_group_order
-      ON task_group_members (group_id, sort_order, added_at);
-CREATE TABLE task_group_view_node_orders (
-        node_type TEXT NOT NULL,
-        node_key TEXT NOT NULL,
-        sort_order INTEGER NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (node_type, node_key)
-      );
-CREATE INDEX idx_task_group_view_node_orders_order
-      ON task_group_view_node_orders (sort_order, created_at);
-CREATE TABLE task_group_admissions (
-  workspace_key TEXT NOT NULL,
-  task_id TEXT NOT NULL,
-  system_kind TEXT,
-  user_organized INTEGER NOT NULL DEFAULT 0,
-  creation_id TEXT,
-  PRIMARY KEY (workspace_key, task_id)
-);
-`;
-
-const projects = `
 CREATE TABLE hosts (
  host_id TEXT PRIMARY KEY, kind TEXT NOT NULL, target_json TEXT, membership_id TEXT,
  position INTEGER NOT NULL DEFAULT 0, last_connection_status TEXT, last_connection_error TEXT, last_opened_at INTEGER);
@@ -93,25 +55,52 @@ CREATE UNIQUE INDEX idx_projects_host_name ON projects(host_id,name) WHERE delet
 INSERT INTO hosts(host_id,kind) VALUES ('local','local');
 `;
 
-export const taskMigrations: readonly SqliteMigration[] = [
-  {
-    id: "0001_zpi_local_tasks",
-    appVersion: "0.4.0",
-    touchedTables: [
-      "tasks",
-      "task_groups",
-      "task_group_members",
-      "task_group_view_node_orders",
-      "task_group_admissions",
-    ],
-    sql: tasks,
-  },
-];
-export const projectMigrations: readonly SqliteMigration[] = [
-  {
-    id: "0001_zpi_local_projects",
-    appVersion: "0.4.0",
-    touchedTables: ["hosts", "projects", "project_roots"],
-    sql: projects,
-  },
-];
+let expected: Map<string, string> | undefined;
+// These bookkeeping tables can remain in already initialized indexes.
+const indexJournals = new Set(["tasks_schema_migration", "schema_migration"]);
+
+function currentDefinitions(): Map<string, string> {
+  if (!expected) {
+    const reference = new DatabaseSync(":memory:");
+    try {
+      reference.exec(taskIndexSchema);
+      expected = schemaDefinitions(reference);
+    } finally {
+      reference.close();
+    }
+  }
+  return expected;
+}
+
+function initializeTaskIndex(db: DatabaseSync): void {
+  withTransaction(db, () => {
+    const actual = schemaDefinitions(db);
+    if (!actual.size) {
+      db.exec(taskIndexSchema);
+      return;
+    }
+    const schema = currentDefinitions();
+    for (const [name, sql] of schema)
+      if (actual.get(name) !== sql) throw new Error(`storage: invalid task index schema: ${name}`);
+    for (const name of actual.keys())
+      if (!schema.has(name) && !indexJournals.has(name))
+        throw new Error(`storage: unexpected task index schema object: ${name}`);
+  });
+}
+
+export function attachTaskIndex(connection: DatabaseSync, path: string): void {
+  const memory = path === ":memory:";
+  const target = memory ? `file:zpi-index-${randomUUID()}?mode=memory&cache=shared` : path;
+  if (!memory) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(target);
+  try {
+    db.exec(
+      "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+    );
+    initializeTaskIndex(db);
+    connection.prepare("ATTACH DATABASE ? AS task_index").run(target);
+    connection.exec("PRAGMA task_index.synchronous=NORMAL");
+  } finally {
+    db.close();
+  }
+}

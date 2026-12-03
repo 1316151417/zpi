@@ -961,20 +961,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-## ZCode task groups
-
-The task grouping state transitions, drag/drop semantics, group and task row layout,
-seven-color palette, view switcher, sticky headers, and virtualized lists are adapted
-from [ZCode](https://github.com/zai-org/ZCode), commit
-`aac4755666d09fdcd70272fcf063c077a639015f`. Reference sources:
-`packages/ui/src/WorkspaceSidebar.tsx`, `WorkspaceGroupedTasksSection.tsx`,
-`workspace-grouped-tasks/`, `lib/buildGroupedTaskViewFromSessions.ts`,
-`lib/groupedTaskExpansionPreference.ts`, and `packages/services/src/session/taskIndexRepo.ts`.
-
-Copyright 2026 Z.AI Co., Ltd. Licensed under Apache-2.0 (full license reproduced above).
-ZPI adapts persistence to its existing Electron IPC / local JSON architecture and
-reuses its existing Lucide icon package; no new bitmap artwork is copied.
-
 ## Lucide and Feather icons
 
 The following license text is reproduced from the installed `lucide-react` 1.51.0
@@ -1129,7 +1115,7 @@ are imported.
 
 # ZCode task list header and project sorting update
 
-`TaskListHeader.tsx`, `TaskViewMenu.tsx`, `SortableProjects.tsx`, `sidebar-task-model.ts`, and the corresponding workbench styles adapt ZCode commit `3c5b227649371507ddc4eb46ac5133afe6db1cab`, `packages/ui/src/project-sidebar/{ProjectSidebarListHeader,SortableProjects,ProjectNode,PurposeSections,view,timelineDates}.tsx/ts` and `WorkspaceSidebar/WorkspacePurposeSection.tsx` and `components/ui/dropdown-menu.tsx`. Folder, Hash, Clock, ListFilter, Search and expand/collapse icons reuse Lucide. The Apache-2.0 and Lucide licenses reproduced above apply. Project and task-group writes retain ZPI's desktop state owner and SQLite storage. The grouped drag lifecycle and final-position commands also adapt `project-sidebar/grouped/{useGroupedDrag,drag,model}.ts` at the same commit.
+`TaskListHeader.tsx`, `SortableProjects.tsx`, `sidebar-task-model.ts`, and the corresponding workbench styles adapt ZCode commit `3c5b227649371507ddc4eb46ac5133afe6db1cab`, `packages/ui/src/project-sidebar/{ProjectSidebarListHeader,SortableProjects,ProjectNode,PurposeSections}.tsx` and `WorkspaceSidebar/WorkspacePurposeSection.tsx`. The Apache-2.0 and Lucide licenses reproduced above apply.
 
 Conversation history content windowing in `ConversationHistory.tsx` and reading anchors in `Conversation.tsx` follow the measured-height, stable live-tail and scroll-anchor principles of ZCode `packages/ui/src/v4/ConversationTimeline.tsx` at commit `3c5b227649371507ddc4eb46ac5133afe6db1cab`. Adapted to ZPI's existing pagination with normal-flow placeholders and IntersectionObserver, without copying its virtualizer or adding dependencies. The ZCode Apache-2.0 notice above applies.
 

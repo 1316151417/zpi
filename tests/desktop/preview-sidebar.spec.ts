@@ -262,7 +262,7 @@ test("terminal cards use real turn changes, IPC file validation and native/brows
   }
 });
 
-test("independent project/task/timeline pages, menu keyboard navigation, preferences and real task selection", async () => {
+test("independent project and task pages retain pagination and open task history", async () => {
   test.setTimeout(60000);
   const dir = await realpath(await mkdtemp(join(tmpdir(), "zpi-sidebar-pages-")));
   const now = new Date("2026-10-08T12:00:00+08:00").getTime();
@@ -319,54 +319,17 @@ test("independent project/task/timeline pages, menu keyboard navigation, prefere
     await expect(alpha.getByTestId("session-row")).toHaveCount(5);
     const tasks = page.locator(".recent-sessions");
     await expect(tasks.getByTestId("session-row")).toHaveCount(5);
-    await expect(tasks.locator(".timeline-group-label")).toHaveCount(0);
     for (const count of [10, 15, 20, 25, 30, 35, 40, 41]) {
       await tasks.getByText("显示更多", { exact: true }).click();
       await expect(tasks.getByTestId("session-row")).toHaveCount(count);
     }
     await expect(tasks.getByText("显示更多", { exact: true })).toHaveCount(0);
-    const filter = page.getByLabel("筛选视图", { exact: true });
-    await filter.click();
-    await expect(page.getByRole("menuitemradio", { name: "按项目" })).toBeChecked();
-    await expect(page.getByRole("menuitemradio")).toHaveCount(3);
-    await page.getByRole("menuitemradio", { name: "最近更新" }).click();
-    const timeline = page.locator(".timeline-tasks");
-    await expect(timeline.getByTestId("session-row")).toHaveCount(20);
-    await expect(timeline.locator(".timeline-group-label").first()).toHaveText("今天");
-    await timeline.getByText("显示更多", { exact: true }).click();
-    await expect(timeline.getByTestId("session-row")).toHaveCount(40);
-    await timeline.getByText("显示更多", { exact: true }).click();
-    await expect(timeline.getByTestId("session-row")).toHaveCount(58);
-    await expect(timeline.getByText("显示更多", { exact: true })).toHaveCount(0);
-    await page.reload();
-    await expect(timeline.getByTestId("session-row")).toHaveCount(20);
-    await filter.click();
-    await expect(page.getByRole("menuitemradio", { name: "最近更新" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    await expect(page.getByRole("menuitemradio")).toHaveCount(3);
-    await page.screenshot({ path: "test-results/sidebar-sort-menu.png" });
-    await page.keyboard.press("Escape");
-    await expect(filter).toBeFocused();
-    await timeline.locator(".session-name").first().click();
+    await tasks.locator(".session-name").first().click();
     await expect(page.getByTestId("run")).toHaveCount(1);
-    await page.getByLabel("消息", { exact: true }).focus();
-    await page.mouse.move(1100, 700);
-    await expect(timeline.locator(".task-row-time").first()).toBeVisible();
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.screenshot({ path: "test-results/sidebar-timeline-light.png" });
-    await page.emulateMedia({ colorScheme: "dark" });
-    await page.screenshot({ path: "test-results/sidebar-timeline-dark.png" });
     await app.close();
     app = await launchDesktop({ dir, url: "", packaged: Boolean(process.env.ZPI_TEST_PACKAGED_APP) });
     page = await app.firstWindow();
-    await page.getByLabel("筛选视图", { exact: true }).click();
-    await expect(page.getByRole("menuitemradio", { name: "最近更新" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    await expect(page.getByRole("menuitemradio")).toHaveCount(3);
+    await expect(page.locator(".recent-sessions").getByTestId("session-row")).toHaveCount(5);
   } finally {
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }

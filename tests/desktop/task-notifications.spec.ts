@@ -86,12 +86,12 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     });
     await sendSide("第二条辅助问题");
     await expect(side.locator(".answer")).toHaveText("回复 2");
-    await page.getByRole("button", { name: "筛选视图", exact: true }).click();
-    await page.getByRole("menuitemradio", { name: "按分组", exact: true }).click();
     firstReply.resolve();
     await expect(first.locator(dot)).toBeVisible();
     await expect(parent.locator(".task-running-icon")).toBeVisible();
-    await expect(parent.getByLabel("归档任务", { exact: true })).toBeDisabled();
+    await expect(
+      parent.getByRole("button", { name: "归档任务 父任务", exact: true, includeHidden: true }),
+    ).toBeDisabled();
     expect(await app.evaluate(() => globalThis.notificationTest.shown.length)).toBe(0);
     if (process.platform === "darwin")
       expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
@@ -110,7 +110,9 @@ test("auxiliary replies mark the parent task and tab unread, and system notifica
     secondReply.resolve();
     await expect(second.locator(dot)).toBeVisible();
     await expect(parent.locator(".task-running-icon")).toHaveCount(0);
-    await expect(parent.getByLabel("归档任务", { exact: true })).toBeEnabled();
+    await expect(
+      parent.getByRole("button", { name: "归档任务 父任务", exact: true, includeHidden: true }),
+    ).toBeEnabled();
     if (process.platform === "darwin")
       expect(await app.evaluate(({ app }) => app.dock?.getBadge())).toBe("1");
     await expect.poll(() => app?.evaluate(() => globalThis.notificationTest.shown.length)).toBe(1);

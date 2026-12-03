@@ -16,7 +16,6 @@ export interface MigrationBackupTable {
 export interface MigrationBackup {
   version: 2;
   database: string;
-  journalTable?: "schema_migration" | "tasks_schema_migration";
   migrations: string[];
   tables: MigrationBackupTable[];
   skipped?: "insufficient-space";
@@ -24,7 +23,6 @@ export interface MigrationBackup {
 
 interface MigrationOptions {
   database: string;
-  journalTable?: "tasks_schema_migration" | "schema_migration";
   backupDirectories: string[];
   now?: () => number;
   onBackupSkipped?: (backup: MigrationBackup) => void;
@@ -49,7 +47,6 @@ export function createMigrationBackup(
   const metadata: MigrationBackup = {
     version: 2,
     database: options.database,
-    ...(options.journalTable ? { journalTable: options.journalTable } : {}),
     migrations: migrations.map((migration) => migration.id),
     tables: [],
   };

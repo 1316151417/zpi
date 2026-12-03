@@ -10,8 +10,6 @@ export function SidebarTaskRow({
   record: r,
   sideChatUnread = false,
   active,
-  workspace,
-  variant = "default",
   pinLimitReached,
   shortcut,
   onSelect,
@@ -21,8 +19,6 @@ export function SidebarTaskRow({
   record: SessionRecord;
   sideChatUnread?: boolean;
   active: boolean;
-  workspace: string;
-  variant?: "default" | "timeline";
   pinLimitReached: boolean;
   shortcut?: string;
   onSelect(): void;
@@ -69,7 +65,7 @@ export function SidebarTaskRow({
   return (
     // biome-ignore lint/a11y/useSemanticElements: Composite task row contains independent pin and archive buttons.
     <div
-      className={`session-row ${active ? "active" : ""} ${variant === "timeline" ? "timeline-row" : ""}`}
+      className={`session-row ${active ? "active" : ""}`}
       role="button"
       tabIndex={0}
       aria-description={sideChatHint ?? (sideChatUnread ? "有未读辅助对话" : undefined)}
@@ -99,8 +95,6 @@ export function SidebarTaskRow({
             <span data-unread-indicator="true" className="task-unread-dot" />
           ) : indicator === "running" ? (
             <LoaderIcon className="task-running-icon" size={16} data-loading-indicator="true" />
-          ) : variant === "timeline" ? (
-            <span className="task-idle-dot" />
           ) : null}
         </span>
         <ActionHint
@@ -126,42 +120,18 @@ export function SidebarTaskRow({
           </button>
         </ActionHint>
       </span>
-      {variant === "timeline" ? (
-        <div className="timeline-row-body">
-          <button
-            className="session-name"
-            tabIndex={-1}
-            onClick={(event) => {
-              event.stopPropagation();
-              onSelect();
-            }}
-          >
-            <TaskTitleOverflowText as="span">{r.title}</TaskTitleOverflowText>
-          </button>
-          <div className="timeline-row-metadata">
-            <span className="task-workspace-label">{workspace}</span>
-            <div>
-              {time}
-              {actions}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-          <button
-            className="session-name"
-            tabIndex={-1}
-            onClick={(event) => {
-              event.stopPropagation();
-              onSelect();
-            }}
-          >
-            <TaskTitleOverflowText as="span">{r.title}</TaskTitleOverflowText>
-          </button>
-          {time}
-          {actions}
-        </>
-      )}
+      <button
+        className="session-name"
+        tabIndex={-1}
+        onClick={(event) => {
+          event.stopPropagation();
+          onSelect();
+        }}
+      >
+        <TaskTitleOverflowText as="span">{r.title}</TaskTitleOverflowText>
+      </button>
+      {time}
+      {actions}
     </div>
   );
 }

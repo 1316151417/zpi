@@ -44,8 +44,24 @@ it("creates only the current schema without a migration ledger", () => {
   expect(
     value.db.prepare("SELECT name FROM sqlite_master WHERE name='schema_migrations'").get(),
   ).toBeUndefined();
+  expect(
+    value.db
+      .prepare("SELECT name FROM task_index.sqlite_schema WHERE type='table' ORDER BY name")
+      .all()
+      .map((row) => row.name),
+  ).toEqual(["hosts", "project_roots", "projects", "tasks"]);
 });
-it.each([1, 2, 3])("rejects historical SQLite schema %s without modifying its bytes", (version) => {
+it("reopens an index with its current data and existing migration journals", () => {
+  const { value, file } = store();
+  value.upsertTask(task());
+  value.db.exec(`CREATE TABLE task_index.schema_migration(id TEXT PRIMARY KEY);
+    CREATE TABLE task_index.tasks_schema_migration(id TEXT PRIMARY KEY);`);
+  value.close();
+  const reopened = store(file).value;
+  expect(reopened.getTask("task")?.id).toBe("task");
+  expect(reopened.db.prepare("SELECT task_id FROM task_index.tasks").get()?.task_id).toBe("task");
+});
+it.each([1, 2, 3, 4])("rejects historical SQLite schema %s without modifying its bytes", (version) => {
   const { value, file } = store();
   value.db.exec(`PRAGMA user_version=${version}`);
   value.close();
@@ -78,13 +94,11 @@ describe("authoritative SQLite state", () => {
     const { value: s } = store();
     s.upsertProject({ id: "project", name: "Project", path: "/work", updatedAt: 1 });
     s.upsertTask({ ...task("older"), updatedAt: 1 });
-    s.upsertTask({ ...task("b"), projectId: "project", parentSessionId: "older", sortKey: 3 });
+    s.upsertTask({ ...task("b"), projectId: "project", parentSessionId: "older" });
     s.upsertTask({ ...task("a"), projectId: "project", parentSessionId: "older" });
     s.upsertTask({ ...task("deleted"), updatedAt: 10 });
     s.deleteTask("deleted");
-    s.db.exec(`INSERT INTO task_groups(id,title,color,created_at) VALUES ('group','Group','blue',1);
-      UPDATE tasks SET group_id='group' WHERE id='b';
-      UPDATE tasks SET project_id=NULL,parent_task_id=NULL,sort_key=42,revision=9 WHERE id='a';`);
+    s.db.exec("UPDATE tasks SET project_id=NULL,parent_task_id=NULL,revision=9 WHERE id='a'");
     const expected = [s.getTask("a"), s.getTask("b"), s.getTask("older")];
     const prepare = vi.spyOn(s.db, "prepare");
     try {
@@ -95,15 +109,11 @@ describe("authoritative SQLite state", () => {
       expect(listed[0]).toMatchObject({
         projectId: null,
         parentSessionId: undefined,
-        groupId: null,
-        sortKey: 42,
         revision: 9,
       });
       expect(listed[1]).toMatchObject({
         projectId: "project",
         parentSessionId: "older",
-        groupId: "group",
-        sortKey: 3,
         revision: 1,
       });
     } finally {
@@ -244,36 +254,6 @@ describe("authoritative SQLite state", () => {
     expect(s.getSetting("bad")).toBeUndefined();
     expect(s.getSetting("good")).toBe(true);
   });
-  it("stores group membership with stable mixed root ordering", () => {
-    const { value: s } = store();
-    s.upsertTask(task());
-    s.upsertTask(task("two"));
-    s.setTaskGroups({
-      version: 1,
-      groups: [{ id: "group", title: "G", color: "blue", createdAt: 1 }],
-      roots: [
-        { type: "task", id: "two" },
-        { type: "group", id: "group" },
-      ],
-      members: { group: ["task"] },
-    });
-    expect(s.getTask("task")).toMatchObject({ groupId: "group", sortKey: 0 });
-    expect(s.getTaskGroups().roots).toEqual([
-      { type: "task", id: "two" },
-      { type: "group", id: "group" },
-    ]);
-    s.setTaskGroups({
-      version: 1,
-      groups: [],
-      roots: [
-        { type: "task", id: "two" },
-        { type: "task", id: "task" },
-      ],
-      members: {},
-    });
-    expect(s.getTask("task")?.groupId).toBeNull();
-    expect(s.getTaskGroups().roots.map((node) => node.id)).toEqual(["two", "task"]);
-  });
   it("retains paused queue input and interrupts old runtime ownership without executing", () => {
     const { value: s, file } = store();
     s.upsertTask(task());
@@ -399,23 +379,6 @@ describe("authoritative SQLite state", () => {
     expect(s.db.prepare("SELECT COUNT(*) AS count FROM operation_log").get()?.count).toBe(1);
     expect(s.getTask("task")?.title).toBe(task().title);
     expect(s.listIntents()).toHaveLength(1);
-  });
-  it("rolls malformed group moves back without corrupting membership", () => {
-    const { value: s } = store();
-    s.upsertTask(task());
-    expect(() =>
-      s.setTaskGroups({
-        version: 1,
-        groups: [{ id: "g", title: "G", color: "gray", createdAt: 1 }],
-        members: { g: ["task"] },
-        roots: [
-          { type: "group", id: "g" },
-          { type: "task", id: "task" },
-        ],
-      }),
-    ).toThrow("duplicate");
-    expect(s.getTask("task")?.groupId).toBeNull();
-    expect(s.getTaskGroups().groups).toEqual([]);
   });
   it("refuses unknown versions and unversioned databases instead of guessing state", () => {
     const { value: s, file } = store();
@@ -614,24 +577,21 @@ it.each([
   expect(s.db.prepare("SELECT data FROM tasks WHERE id='task'").get()?.data).toBe(json);
   expect(s.getTask("valid")?.id).toBe("valid");
 });
-it("reads authoritative SQL identity, title, dates and membership over typed legacy JSON mirrors", () => {
+it("reads authoritative SQL identity, title, dates and project links over typed legacy JSON mirrors", () => {
   const { value: s } = store();
   s.upsertTask(task());
-  s.db.exec(
-    "UPDATE tasks SET title='SQL title',created_at=100,updated_at=200,revision=8,sort_key=9 WHERE id='task'",
-  );
+  s.db.exec("UPDATE tasks SET title='SQL title',created_at=100,updated_at=200,revision=8 WHERE id='task'");
   expect(s.getTask("task")).toMatchObject({
     id: "task",
     title: "SQL title",
     createdAt: 100,
     updatedAt: 200,
     revision: 8,
-    sortKey: 9,
   });
   s.db.exec("UPDATE tasks SET updated_at='invalid' WHERE id='task'");
   expect(() => s.listTasks()).toThrow("updatedAt");
 });
-it("increments task revisions only for changed persisted task fields, including group/root moves", () => {
+it("increments task revisions only for changed persisted task fields", () => {
   const { value: s } = store();
   s.upsertTask(task());
   s.upsertTask(task("two"));
@@ -639,45 +599,15 @@ it("increments task revisions only for changed persisted task fields, including 
   expect(s.upsertTask(task()).revision).toBe(1);
   expect(s.upsertTask({ ...task(), running: true }).revision).toBe(1);
   expect(s.upsertTask({ ...task(), pinnedAt: undefined, parentSessionId: undefined }).revision).toBe(1);
-  const grouped = {
-    version: 1 as const,
-    groups: [{ id: "g", title: "G", color: "blue" as const, createdAt: 1 }],
-    roots: [
-      { type: "group" as const, id: "g" },
-      { type: "task" as const, id: "two" },
-    ],
-    members: { g: ["task"] },
-  };
-  s.setTaskGroups(grouped);
-  expect(version()).toBe(2);
-  s.setTaskGroups(grouped);
-  expect(version()).toBe(2);
-  s.setTaskGroups({ ...grouped, groups: [{ ...grouped.groups[0], title: "Renamed" }] });
-  expect(version()).toBe(2); // The group title is not a task field.
-  const ungrouped = {
-    version: 1 as const,
-    groups: [],
-    members: {},
-    roots: [
-      { type: "task" as const, id: "task" },
-      { type: "task" as const, id: "two" },
-    ],
-  };
-  s.setTaskGroups(ungrouped);
-  expect(version()).toBe(3); // Move out even with the same sort key.
-  s.setTaskGroups({ ...ungrouped, roots: [...ungrouped.roots].reverse() });
-  expect(version()).toBe(4);
-  s.setTaskGroups({ ...ungrouped, roots: [...ungrouped.roots].reverse() });
-  expect(version()).toBe(4);
   const current = s.getTask("task");
   if (!current) throw new Error("missing task fixture");
   s.upsertTask({ ...current, archivedAt: 100 });
-  expect(version()).toBe(5);
+  expect(version()).toBe(2);
   s.deleteTask("task");
   const deletedRevision = s.db.prepare("SELECT revision FROM tasks WHERE id='task'").get()?.revision;
-  expect(deletedRevision).toBe(6);
+  expect(deletedRevision).toBe(3);
   s.deleteTask("task");
-  expect(s.db.prepare("SELECT revision FROM tasks WHERE id='task'").get()?.revision).toBe(6);
+  expect(s.db.prepare("SELECT revision FROM tasks WHERE id='task'").get()?.revision).toBe(3);
   expect(() => s.upsertTask(task())).toThrow("cannot resurrect");
 });
 it("bumps task revisions when a project is deleted, including archived tasks, without touching unrelated tasks", () => {

@@ -50,33 +50,26 @@ const refEntry =
   `
 import {AssistantPreviewCards} from ${JSON.stringify(join(refUI, "AssistantPreviewCards.tsx"))};
 import {MemoTaskItem} from ${JSON.stringify(join(refUI, "TaskListItem.tsx"))};
-import {groupTaskTimelineItems,getTaskTimelineGroupMessage} from ${JSON.stringify(join(refUI, "lib/taskTimelineGroups.ts"))};
 import {Button} from ${JSON.stringify(join(refUI, "components/ui/button.tsx"))};
-import {ProjectSidebarListHeader} from ${JSON.stringify(join(refUI, "project-sidebar/ProjectSidebarListHeader.tsx"))};
 import {ControlHintTooltip} from '@/ControlHintTooltip.js';
 import {DropdownMenu,DropdownMenuTrigger,DropdownMenuContent,DropdownMenuLabel,DropdownMenuRadioGroup,DropdownMenuRadioItem,DropdownMenuSeparator} from '@/components/ui/dropdown-menu.js';
 import {Folder,Clock3,ListFilter,MessageCircleCheck,MessageCirclePlus} from 'lucide-react';
-function Filter(){const [view,onViewChange]=useState('projects');return <ProjectSidebarListHeader view={view} onViewChange={onViewChange} onOpenCommandCenter={noop}/>;}
-function Rows({timeline=false,items=tasks}){return <ul className="space-y-0.5">{items.map((task,i)=><MemoTaskItem key={task.id} workspacePath="/workspace/zpi" task={task} variant={timeline?'timeline':'default'} isPinned={false} isActive={task.id==='0'} intl={intl} onSelectTask={noop} onArchiveTaskInline={noop} onCancelArchiveConfirm={noop} isArchiveConfirming={false} onTogglePinTask={noop} onStartRenameTask={noop} onArchiveTask={noop} onMarkTaskAsUnread={noop}/>)}</ul>}
+function Rows({items=tasks}){return <ul className="space-y-0.5">{items.map((task,i)=><MemoTaskItem key={task.id} workspacePath="/workspace/zpi" task={task} isPinned={false} isActive={task.id==='0'} intl={intl} onSelectTask={noop} onArchiveTaskInline={noop} onCancelArchiveConfirm={noop} isArchiveConfirming={false} onTogglePinTask={noop} onStartRenameTask={noop} onArchiveTask={noop} onMarkTaskAsUnread={noop}/>)}</ul>}
 function App(){return <div className="fixture">
 {mode==='cards'||mode==='open-menu'?<div className="card-frame"><p>已完成以下文件，可以直接打开预览。</p><div style={{marginTop:12}}><AssistantPreviewCards cards={cards} workspacePath="/workspace" onOpenBrowserUrl={noop} onOpenCodeViewer={noop}/></div></div>:
-mode==='sort-menu'?<div className="menu-frame"><Filter/></div>:
-<div className="sidebar-frame">{mode==='timeline'?<ul className="space-y-1">{groupTaskTimelineItems(tasks,{sortBy:'updated',now:Date.now(),locale:'zh-CN'}).map(group=><li key={group.key} className="space-y-0.5"><div className="px-3 pt-2 pb-1 text-ui-base font-medium text-foreground-subtle">{intl.formatMessage(getTaskTimelineGroupMessage(group.label),getTaskTimelineGroupMessage(group.label).values)}</div><Rows timeline items={group.items}/></li>)}</ul>:<>{mode==='projects'?<div className="flex h-8 items-center gap-2 rounded-lg pl-2.5 pr-1 text-ui-base"><Folder size={14}/><span>zpi</span></div>:null}<div style={{marginTop:mode==='projects'?4:0}}><Rows items={tasks.slice(0,20)}/></div></>}{(mode==='projects'||mode==='tasks-page')&&<div className="cursor-pointer pl-8.5" style={{paddingBottom:mode==='projects'?0:16}}><button className="text-ui-base text-foreground-subtlest hover:text-foreground-subtle">显示更多</button></div>}</div>}
+<div className="sidebar-frame">{mode==='projects'?<div className="flex h-8 items-center gap-2 rounded-lg pl-2.5 pr-1 text-ui-base"><Folder size={14}/><span>zpi</span></div>:null}<div style={{marginTop:mode==='projects'?4:0}}><Rows items={tasks.slice(0,20)}/></div>{(mode==='projects'||mode==='tasks-page')&&<div className="cursor-pointer pl-8.5" style={{paddingBottom:mode==='projects'?0:16}}><button className="text-ui-base text-foreground-subtlest hover:text-foreground-subtle">显示更多</button></div>}</div>}
 </div>};createRoot(document.getElementById('root')).render(<LucideProvider strokeWidth={1.5}><App/></LucideProvider>);`;
 const zpiEntry =
   common +
   `
 import {AssistantPreviewCardRow} from ${JSON.stringify(resolve("packages/ui/src/components/AssistantPreviewCards.tsx"))};
 import {SidebarTaskRow} from ${JSON.stringify(resolve("packages/desktop/src/renderer/SidebarTaskRow.tsx"))};
-import {TaskListHeader} from ${JSON.stringify(resolve("packages/desktop/src/renderer/TaskListHeader.tsx"))};
 import {SidebarTaskList} from ${JSON.stringify(resolve("packages/desktop/src/renderer/SidebarTaskList.tsx"))};
 import {Folder} from 'lucide-react';
-function Filter(){const [value,onChange]=useState({organizeBy:'project'});return <TaskListHeader value={value} onChange={onChange} onSearch={noop}/>}
-function Rows({timeline=false}){return <div className="task-list-rows">{tasks.map((record,i)=><SidebarTaskRow key={record.id} record={record} active={i===0} workspace="zpi" variant={timeline?'timeline':'default'} pinLimitReached={false} onSelect={noop} onPin={noop} onArchive={noop}/>)}</div>}
+function Rows(){return <div className="task-list-rows">{tasks.map((record,i)=><SidebarTaskRow key={record.id} record={record} active={i===0} pinLimitReached={false} onSelect={noop} onPin={noop} onArchive={noop}/>)}</div>}
 function App(){return <div className="fixture">
 {mode==='cards'||mode==='open-menu'?<div className="card-frame"><p>已完成以下文件，可以直接打开预览。</p><div className="assistant-preview-cards">{cards.map((card,index)=><AssistantPreviewCardRow key={card.id} card={card} index={index} sessionId="fixture" services={services}/>)}</div></div>:
-mode==='sort-menu'?<div className="menu-frame sidebar"><Filter/></div>:
-<div className="sidebar-frame sidebar">{mode==='timeline'||mode==='tasks-page'?<SidebarTaskList tasks={tasks} timeline={mode==='timeline'} renderRow={(record,variant)=><SidebarTaskRow key={record.id} record={record} active={record.id==='0'} workspace='zpi' variant={variant} pinLimitReached={false} onSelect={noop} onPin={noop} onArchive={noop}/>}/>:<>{mode==='projects'?<div className="project-title"><Folder size={14}/><span>zpi</span></div>:null}<div style={{marginTop:mode==='projects'?4:0}}><Rows/></div></>}{mode==='projects'&&<div className='task-show-more'><button>显示更多</button></div>}</div>}
+<div className="sidebar-frame sidebar">{mode==='tasks-page'?<SidebarTaskList tasks={tasks} renderRow={(record)=><SidebarTaskRow key={record.id} record={record} active={record.id==='0'} pinLimitReached={false} onSelect={noop} onPin={noop} onArchive={noop}/>}/>:<>{mode==='projects'?<div className="project-title"><Folder size={14}/><span>zpi</span></div>:null}<div style={{marginTop:mode==='projects'?4:0}}><Rows/></div></>}{mode==='projects'&&<div className='task-show-more'><button>显示更多</button></div>}</div>}
 </div>};createRoot(document.getElementById('root')).render(<LucideProvider strokeWidth={1.5}><App/></LucideProvider>);`;
 await writeFile(join(output, "ref-entry.tsx"), refEntry);
 await writeFile(join(output, "zpi-entry.tsx"), zpiEntry);
@@ -306,10 +299,8 @@ app.whenReady().then(()=>{
     for (const mode of [
       "cards",
       "open-menu",
-      "sort-menu",
       "projects",
       "tasks",
-      "timeline",
       "tasks-hover",
       "tasks-focus",
       "tasks-touch",
@@ -333,10 +324,6 @@ app.whenReady().then(()=>{
             .click();
           await page.getByRole("menuitem").filter({ hasText: "Finder" }).waitFor();
         }
-        if (mode === "sort-menu") {
-          await page.getByLabel("筛选视图", { exact: true }).click();
-          await page.getByRole("menuitemradio", { name: "最近更新" }).waitFor();
-        }
         await page.evaluate(async () => {
           await document.fonts.ready;
           await Promise.all([...document.images].map((img) => img.decode().catch(() => {})));
@@ -357,7 +344,7 @@ app.whenReady().then(()=>{
               ? name === "ref"
                 ? "[data-zcode-stream-animate]"
                 : ".assistant-preview-card"
-              : mode === "sort-menu" || mode === "open-menu"
+              : mode === "open-menu"
                 ? '[role="menu"], [aria-expanded="true"]'
                 : ".sidebar-frame",
           )

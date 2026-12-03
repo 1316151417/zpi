@@ -280,10 +280,6 @@ export type PaneEvent =
   | { type: "browser"; state: BrowserState };
 export interface DesktopBridge {
   setSessionUnread(id: string): Promise<Result<void>>;
-  getTaskGroups(): Promise<Result<import("./task-groups.ts").TaskGroupState>>;
-  updateTaskGroups(
-    command: Exclude<import("./task-groups.ts").TaskGroupCommand, { type: "create" }> | { type: "create" },
-  ): Promise<Result<import("./task-groups.ts").TaskGroupState>>;
   listSubagents(sessionId: string | null): Promise<Result<SubagentCatalog>>;
   saveSubagent(input: SaveSubagentInput): Promise<Result<SubagentCatalog>>;
   deleteSubagent(id: string, sessionId: string | null): Promise<Result<SubagentCatalog>>;
@@ -458,7 +454,7 @@ export interface DesktopBridge {
   cancelWorkspaceFileSearch(requestId: string): Promise<Result<void>>;
   listRecentSessions(): Promise<Result<SessionRecord[]>>;
   listSessionMentions(sessionId: string): Promise<Result<SessionMentionSuggestion[]>>;
-  createSession(projectId: string | null, groupId?: string | null): Promise<Result<SessionRecord>>;
+  createSession(projectId: string | null): Promise<Result<SessionRecord>>;
   activateSession(sessionId: string): Promise<Result<SessionRecord>>;
   setOpenSideChats(ids: string[]): Promise<Result<void>>;
   setVisibleSideChat(sessionId: string | null): Promise<Result<void>>;
@@ -537,8 +533,6 @@ export const methods = [
   "clearLongMemory",
   "openMemoryFile",
   "setSessionUnread",
-  "getTaskGroups",
-  "updateTaskGroups",
   "listSubagents",
   "saveSubagent",
   "deleteSubagent",

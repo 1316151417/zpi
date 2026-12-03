@@ -85,8 +85,7 @@ export function TaskTitleOverflowText({
 
     const reducedMotionQuery =
       typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
-    const hoverTarget =
-      textElement.closest<HTMLElement>("[data-task-item-key], [data-grouped-task-key]") ?? textElement;
+    const hoverTarget = textElement.closest<HTMLElement>("[data-task-item-key]") ?? textElement;
     let animations: Animation[] = [];
     let startTimer: number | null = null;
 

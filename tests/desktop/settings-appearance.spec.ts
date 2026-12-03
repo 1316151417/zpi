@@ -63,53 +63,45 @@ test("settings replace the workspace on the first frame without changing its lay
   }
 });
 
-for (const timeline of [false, true]) {
-  test(`settings preserve ${timeline ? "timeline" : "project"} task pagination and scroll while closing hints`, async () => {
-    const dir = await mkdtemp(join(tmpdir(), "zpi-settings-sidebar-state-"));
-    for (let index = 0; index < 25; index++) seedHistory(dir, dir, 1);
-    let app: Awaited<ReturnType<typeof launchDesktop>>;
-    try {
-      app = await launchDesktop({ dir, url: "" });
-      const page = await app.firstWindow();
-      if (timeline) {
-        await page.getByLabel("筛选视图", { exact: true }).click();
-        await page.getByRole("menuitemradio", { name: "最近更新", exact: true }).click();
-        await expect(page.getByRole("menu")).toHaveCount(0);
-        await expect(page.getByLabel("筛选视图", { exact: true })).toBeFocused();
-      }
-      const list = page.locator(timeline ? ".timeline-tasks" : ".recent-sessions");
-      const pageSize = timeline ? 20 : 5;
-      await expect(list.getByTestId("session-row")).toHaveCount(pageSize);
-      for (let limit = pageSize; limit < 25; limit += pageSize) {
-        await list.getByRole("button", { name: "显示更多", exact: true }).click();
-        await expect(list.getByTestId("session-row")).toHaveCount(Math.min(limit + pageSize, 25));
-      }
-      const settingsButton = page.getByRole("button", { name: "设置", exact: true });
-      await settingsButton.focus();
-      const scroll = await page.locator(".sidebar-sections").evaluate((element) => {
-        element.scrollTop = 200;
-        return element.scrollTop;
-      });
-      expect(scroll).toBeGreaterThan(0);
-      const hint = page.getByRole("tooltip").filter({ hasText: /^设置$/ });
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await settingsButton.hover();
-        await expect(hint).toBeVisible();
-        await settingsButton.click();
-        const settings = page.getByRole("region", { name: "设置", exact: true });
-        await expect(settings).toBeVisible();
-        await expect(hint).toHaveCount(0);
-        await settings.getByLabel("关闭设置").click();
-        await expect(list.getByTestId("session-row")).toHaveCount(25);
-        await expect
-          .poll(() => page.locator(".sidebar-sections").evaluate((element) => element.scrollTop))
-          .toBe(scroll);
-      }
-    } finally {
-      await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
+test("settings preserve sidebar task pagination and scroll while closing hints", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-settings-sidebar-state-"));
+  for (let index = 0; index < 25; index++) seedHistory(dir, dir, 1);
+  let app: Awaited<ReturnType<typeof launchDesktop>>;
+  try {
+    app = await launchDesktop({ dir, url: "" });
+    const page = await app.firstWindow();
+    const list = page.locator(".recent-sessions");
+    const pageSize = 5;
+    await expect(list.getByTestId("session-row")).toHaveCount(pageSize);
+    for (let limit = pageSize; limit < 25; limit += pageSize) {
+      await list.getByRole("button", { name: "显示更多", exact: true }).click();
+      await expect(list.getByTestId("session-row")).toHaveCount(Math.min(limit + pageSize, 25));
     }
-  });
-}
+    const settingsButton = page.getByRole("button", { name: "设置", exact: true });
+    await settingsButton.focus();
+    const scroll = await page.locator(".sidebar-sections").evaluate((element) => {
+      element.scrollTop = 200;
+      return element.scrollTop;
+    });
+    expect(scroll).toBeGreaterThan(0);
+    const hint = page.getByRole("tooltip").filter({ hasText: /^设置$/ });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await settingsButton.hover();
+      await expect(hint).toBeVisible();
+      await settingsButton.click();
+      const settings = page.getByRole("region", { name: "设置", exact: true });
+      await expect(settings).toBeVisible();
+      await expect(hint).toHaveCount(0);
+      await settings.getByLabel("关闭设置").click();
+      await expect(list.getByTestId("session-row")).toHaveCount(25);
+      await expect
+        .poll(() => page.locator(".sidebar-sections").evaluate((element) => element.scrollTop))
+        .toBe(scroll);
+    }
+  } finally {
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
+  }
+});
 
 test("settings hide pinned task controls and restore the task sidebar on return", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-settings-pinned-"));

@@ -32,13 +32,11 @@ import {
   eventBatchMaxEvents,
   streamEventChars,
 } from "../shared/event-batches.ts";
-import { emptyTaskGroups, type TaskGroupState, taskGroupFor } from "../shared/task-groups.ts";
 import { workspaceShortcutBlocked } from "./app-shortcuts.ts";
 import { logRendererError } from "./error-log.ts";
 import { recordEventBatch } from "./performance-diagnostics.ts";
 import { previewLoader } from "./preview-loader.ts";
 import { hasRestorableFocus, isVisibleShortcutTarget } from "./shortcut-context.ts";
-import { readTaskPreferences, taskPreferencesKey } from "./sidebar-task-model.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
 
@@ -50,8 +48,6 @@ declare global {
   }
 }
 interface Store {
-  taskGroups: TaskGroupState;
-  taskGroupsHydrated: boolean;
   projects: ProjectRecord[];
   sessions: Map<string, SessionRecord>;
   views: Map<string, SessionView>;
@@ -67,8 +63,6 @@ interface Store {
   resourceDiagnostics: Map<string, { path: string; message: string }[]>;
 }
 export const useStore = create<Store>(() => ({
-  taskGroups: emptyTaskGroups(),
-  taskGroupsHydrated: false,
   projects: [],
   sessions: new Map(),
   views: new Map(),
@@ -444,14 +438,11 @@ export async function refreshSuggestions(id: string, current = () => true): Prom
     if (suggestionRequests.get(id) === request) suggestionRequests.delete(id);
   }
 }
-let appliedTaskGroupRequest = 0;
 export async function refresh(): Promise<void> {
-  const groupRequest = appliedTaskGroupRequest;
-  const [projects, records, settings, taskGroups] = await Promise.all([
+  const [projects, records, settings] = await Promise.all([
     window.zpi.listProjects().then(unwrap),
     window.zpi.listRecentSessions().then(unwrap),
     window.zpi.getSettings().then(unwrap),
-    window.zpi.getTaskGroups().then(unwrap),
   ]);
   const parentIds = new Set(records.map((record) => record.id));
   records.push(
@@ -460,8 +451,6 @@ export async function refresh(): Promise<void> {
     ),
   );
   useStore.setState({
-    taskGroups: groupRequest === appliedTaskGroupRequest ? taskGroups : useStore.getState().taskGroups,
-    taskGroupsHydrated: true,
     projects,
     sessions: new Map(
       records.map((record) => {
@@ -695,7 +684,7 @@ export async function loadAllEarlier(id: string): Promise<"loaded" | "stale" | "
     finishHistoryRequest(id, request);
   }
 }
-const openingDrafts = new Map<string, Promise<SessionRecord>>();
+const openingDrafts = new Map<string | null, Promise<SessionRecord>>();
 export function focusComposer(sessionId: string, options: { onlyIfFocusLost?: boolean } = {}): void {
   requestAnimationFrame(() => {
     const state = useStore.getState();
@@ -720,24 +709,10 @@ export function focusComposer(sessionId: string, options: { onlyIfFocusLost?: bo
 export async function newSession(
   projectId: string | null = useStore.getState().sessions.get(useStore.getState().selected ?? "")
     ?.projectId ?? null,
-  groupId?: string | null,
 ): Promise<string | undefined> {
   // 创建去重与导航意图分开；A → B → A 的最后一次点击不能被 A 的在途资源读取吞掉。
   const generation = ++selectionGeneration;
-  if (groupId === undefined) {
-    let grouped = false;
-    try {
-      grouped = readTaskPreferences(localStorage.getItem(taskPreferencesKey)).organizeBy === "grouped";
-    } catch {}
-    const active = useStore.getState().sessions.get(useStore.getState().selected ?? "");
-    groupId =
-      grouped && active && active.pinnedAt == null && active.archivedAt == null && !active.parentSessionId
-        ? taskGroupFor(useStore.getState().taskGroups, active.id)
-        : null;
-  }
-  const targetGroup = groupId;
-  const key = `${projectId ?? "_unassigned"}:${targetGroup ?? "root"}`;
-  let opening = openingDrafts.get(key);
+  let opening = openingDrafts.get(projectId);
   if (!opening) {
     opening = (async () => {
       const draft = [...useStore.getState().sessions.values()]
@@ -746,19 +721,18 @@ export async function newSession(
             record.draft &&
             !record.parentSessionId &&
             record.projectId === projectId &&
-            record.archivedAt == null &&
-            taskGroupFor(useStore.getState().taskGroups, record.id) === targetGroup,
+            record.archivedAt == null,
         )
         .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-      const record = draft ?? unwrap(await window.zpi.createSession(projectId, targetGroup));
+      const record = draft ?? unwrap(await window.zpi.createSession(projectId));
       if (!draft) {
         await refresh();
       }
       return record;
     })();
-    openingDrafts.set(key, opening);
+    openingDrafts.set(projectId, opening);
     const cleanup = () => {
-      if (openingDrafts.get(key) === opening) openingDrafts.delete(key);
+      if (openingDrafts.get(projectId) === opening) openingDrafts.delete(projectId);
     };
     void opening.then(cleanup, cleanup);
   }
@@ -785,6 +759,12 @@ export async function archiveSession(id: string, confirmation?: string): Promise
   }
 }
 export async function initialize(): Promise<void> {
+  try {
+    localStorage.removeItem("zpi.sidebarTaskPreferences");
+    localStorage.removeItem("zpi.collapsedTaskGroups");
+  } catch {
+    /* Optional preferences from older versions. */
+  }
   try {
     await refresh();
     const records = [...useStore.getState().sessions.values()].filter((r) => !r.diagnostic);
@@ -837,20 +817,6 @@ export function resetSession(snapshot: import("../shared/bridge.ts").SessionSnap
   }
   cursors.set(snapshot.session.id, snapshot.historyCursor ?? null);
   useStore.setState({ views, sessions, historyCursors: cursors });
-}
-
-let taskGroupRequest = 0;
-export async function changeTaskGroups(
-  command: Parameters<DesktopBridge["updateTaskGroups"]>[0],
-): Promise<TaskGroupState> {
-  const request = ++taskGroupRequest;
-  const taskGroups = unwrap(await window.zpi.updateTaskGroups(command));
-  if (request > appliedTaskGroupRequest) {
-    // 失败写入不能废弃首屏读取；只有成功落地的新状态才阻止旧刷新或旧命令回包覆盖。
-    appliedTaskGroupRequest = request;
-    useStore.setState({ taskGroups });
-  }
-  return taskGroups;
 }
 
 export async function prepareDiscardDraft(id: string): Promise<void> {

@@ -117,7 +117,6 @@ import {
 import type { StorageIntent, TaskState } from "./state-store.ts";
 import type { SettingsStore } from "./storage.ts";
 import { retryStorageCleanup } from "./storage-cleanup.ts";
-import { TaskGroupsStore } from "./task-groups.ts";
 import { loadTaskHistories } from "./task-state.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
@@ -159,13 +158,6 @@ function validateRunInputText(input: RunInput): void {
 }
 
 export class SessionHost {
-  readonly taskGroups: TaskGroupsStore;
-  getTaskGroups() {
-    return this.taskGroups.get([...this.records.values()]);
-  }
-  updateTaskGroups(command: unknown) {
-    return this.taskGroups.update(command, [...this.records.values()]);
-  }
   readonly plugins: BuiltinPluginRuntime;
   readonly localPlugins: LocalPlugins;
   readonly configuredHooks: ConfiguredHooks;
@@ -253,7 +245,6 @@ export class SessionHost {
       stateFilePath: join(homeDir, ".zpi", "command-state.json"),
       importedLinkTargets: () => this.commandImports.registeredLinkTargets(),
     });
-    this.taskGroups = new TaskGroupsStore(settings.state);
     this.worktreeRoot = privateWorktreeRoot;
     this.dir = dir;
     this.historyStorage = new HistoryStorage(
@@ -472,7 +463,7 @@ export class SessionHost {
     this.settings.state.bindSessionDatabase(this.historyStorage.sessionDatabase);
     for (const intent of this.settings.state.listIntents()) {
       if (intent.kind !== "create" || !intent.creation) continue;
-      const { task, groupId } = intent.creation;
+      const { task } = intent.creation;
       if (
         intent.targetFile !== sessionLocator(this.historyStorage.sessionDatabase, task.id) ||
         task.id !== intent.taskId
@@ -506,18 +497,6 @@ export class SessionHost {
           delete task.parentSessionId;
         }
         this.settings.state.upsertTask(task);
-        if (!task.parentSessionId)
-          this.taskGroups.update(
-            {
-              type: "moveTask",
-              id: task.id,
-              groupId: this.settings.state.getTaskGroups().groups.some((group) => group.id === groupId)
-                ? groupId
-                : null,
-              start: true,
-            },
-            this.settings.state.listTasks().map((row) => this.taskRecord(row)),
-          );
       });
     }
     // Validate all task payloads before recovery writes or runtime restoration.
@@ -1051,7 +1030,6 @@ export class SessionHost {
       parentSessionId?: string;
       forkParentId?: string;
       taskType?: string;
-      groupId?: string | null;
     } = {},
   ): Promise<SessionRecord> {
     if (options.parentSessionId)
@@ -1063,7 +1041,6 @@ export class SessionHost {
     options: {
       cwd?: string;
       parentSessionId?: string;
-      groupId?: string | null;
       taskType?: string;
       forkParentId?: string;
     },
@@ -1077,11 +1054,6 @@ export class SessionHost {
     },
   ): Promise<SessionRecord> {
     if (this.closing) throw new Error("busy: 应用正在关闭");
-    if (
-      options.groupId &&
-      !this.taskGroups.get([...this.records.values()]).groups.some((g) => g.id === options.groupId)
-    )
-      throw new Error("not_found: 任务分组不存在");
     const id = fork?.id ?? randomUUID();
     const cwd =
       options.cwd ??
@@ -1116,7 +1088,7 @@ export class SessionHost {
       kind: "create",
       stage: "prepared",
       targetFile: file,
-      creation: { task, groupId: options.groupId ?? null },
+      creation: { task },
     });
     try {
       if (fork && options.taskType !== "selection_side_chat") {
@@ -1160,11 +1132,6 @@ export class SessionHost {
       this.settings.state.completeIntent(operationId, () => {
         const saved = this.settings.state.upsertTask(task);
         Object.assign(record, this.taskRecord(saved));
-        if (!record.parentSessionId)
-          this.taskGroups.update({ type: "moveTask", id, groupId: options.groupId ?? null, start: true }, [
-            ...this.records.values(),
-            record,
-          ]);
       });
       this.records.set(id, record);
       this.indexes.set(id, index);
@@ -2425,11 +2392,6 @@ export class SessionHost {
       this.sessions.delete(id);
       this.managers.delete(id);
       this.runtimes.delete(id);
-      try {
-        this.taskGroups.prune([...this.records.values()]);
-      } catch (error) {
-        this.errors.write("task-groups.delete", error, { sessionId: id });
-      }
       this.plugins.forget(id);
       if (this.visibleSessionId === id) this.visibleSessionId = undefined;
       this.configurations.delete(id);
@@ -3270,8 +3232,6 @@ export class SessionHost {
       titleState: _titleState,
       lastThinkingLevel: _thinking,
       fork: _fork,
-      groupId: _group,
-      sortKey: _sort,
       queuePaused: _paused,
       revision: _revision,
       modelPerformanceTotals: _performance,

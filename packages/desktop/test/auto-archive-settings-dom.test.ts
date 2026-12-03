@@ -7,7 +7,6 @@ import { useStore } from "../src/renderer/store.ts";
 import type { DesktopBridge, PublicSettings } from "../src/shared/bridge.ts";
 import { defaultPreferences } from "../src/shared/config.ts";
 import { defaultShortcuts } from "../src/shared/shortcuts.ts";
-import { emptyTaskGroups } from "../src/shared/task-groups.ts";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -86,7 +85,6 @@ beforeEach(async () => {
         return unsubscribe;
       },
       listProjects: async () => ({ ok: true, value: [] }),
-      getTaskGroups: async () => ({ ok: true, value: emptyTaskGroups() }),
     },
   });
   container = document.createElement("div");

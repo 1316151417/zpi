@@ -4,7 +4,7 @@ import { withTransaction } from "@zpi-dev/coding-agent";
 import type { ProjectRecord } from "../shared/bridge.ts";
 import type { HistoryIndex } from "./history-index.ts";
 import type { TaskState } from "./state-store.ts";
-import { attachTaskIndex } from "./task-index-migrations/runner.ts";
+import { attachTaskIndex } from "./task-index-schema.ts";
 
 export const taskIndexDatabasePath = (productRoot: string) => join(productRoot, "v2", "tasks-index.sqlite");
 
@@ -106,55 +106,6 @@ export class TaskIndexStore {
           "UPDATE task_index.tasks SET unread_at=?,last_unread_at=max(last_unread_at,coalesce(unread_at,0),?) WHERE workspace_key=? AND task_id=?",
         )
         .run(t.unreadAt ?? null, t.unreadAt ?? 0, workspace, t.id);
-    const created = this.db
-      .prepare("INSERT OR IGNORE INTO task_index.task_group_admissions(workspace_key,task_id) VALUES(?,?)")
-      .run(workspace, t.id).changes;
-    const key = JSON.stringify([workspace, t.id]);
-    if (deleted) {
-      this.db
-        .prepare("DELETE FROM task_index.task_group_members WHERE workspace_key=? AND task_id=?")
-        .run(workspace, t.id);
-      this.db
-        .prepare("DELETE FROM task_index.task_group_view_node_orders WHERE node_type='task' AND node_key=?")
-        .run(key);
-      this.db
-        .prepare(
-          "UPDATE task_index.task_group_admissions SET user_organized=1 WHERE workspace_key=? AND task_id=?",
-        )
-        .run(workspace, t.id);
-    } else if (created) {
-      const now = Date.now();
-      this.db
-        .prepare(`INSERT INTO task_index.task_group_view_node_orders(node_type,node_key,sort_order,created_at,updated_at)
-        VALUES('task',?,(SELECT coalesce(min(sort_order),0)-1 FROM task_index.task_group_view_node_orders),?,?)`)
-        .run(key, now, now);
-    }
-  }
-  syncGroups() {
-    const now = Date.now();
-    this.db
-      .prepare(`INSERT INTO task_index.task_groups(group_id,title,color,created_at,updated_at)
-      SELECT id,title,color,created_at,? FROM main.task_groups WHERE 1
-      ON CONFLICT(group_id) DO UPDATE SET title=excluded.title,color=excluded.color,updated_at=excluded.updated_at
-      WHERE title IS NOT excluded.title OR color IS NOT excluded.color`)
-      .run(now);
-    this.db.exec(`DELETE FROM task_index.task_group_members AS m WHERE EXISTS (
-      SELECT 1 FROM main.tasks s WHERE s.id=m.task_id AND (s.deleted_at IS NOT NULL OR s.group_id IS NOT m.group_id))`);
-    this.db
-      .prepare(`INSERT INTO task_index.task_group_members(group_id,workspace_key,workspace_path,task_id,sort_order,added_at,created_at,updated_at)
-      SELECT s.group_id,i.workspace_key,i.workspace_path,s.id,s.sort_key,?,?,? FROM main.tasks s JOIN task_index.tasks i ON s.id=i.task_id AND i.host_id='local'
-      WHERE s.group_id IS NOT NULL AND s.parent_task_id IS NULL AND s.deleted_at IS NULL
-      ON CONFLICT(workspace_key,task_id) DO UPDATE SET group_id=excluded.group_id,sort_order=excluded.sort_order,updated_at=excluded.updated_at
-      WHERE group_id<>excluded.group_id OR sort_order IS NOT excluded.sort_order`)
-      .run(now, now, now);
-    this.db
-      .prepare(`INSERT INTO task_index.task_group_view_node_orders(node_type,node_key,sort_order,created_at,updated_at)
-      SELECT 'group',g.id,g.sort_key,?,? FROM main.task_groups g
-      UNION ALL SELECT 'task',json_array(i.workspace_key,i.task_id),s.sort_key,?,? FROM main.tasks s JOIN task_index.tasks i
-      ON s.id=i.task_id AND i.host_id='local' WHERE s.parent_task_id IS NULL AND s.deleted_at IS NULL AND s.group_id IS NULL
-      ON CONFLICT(node_type,node_key) DO UPDATE SET sort_order=excluded.sort_order,updated_at=excluded.updated_at
-      WHERE sort_order IS NOT excluded.sort_order`)
-      .run(now, now, now, now);
   }
   search(query: string, workspace: string | null): string[] {
     return this.db
@@ -198,7 +149,6 @@ export class TaskIndexStore {
           },
           row.deleted_at != null,
         );
-      this.syncGroups();
     });
   }
 }

@@ -6,7 +6,6 @@ import { sessionActivityAt } from "../src/main/session-activity.ts";
 import { selectAppState, selectTaskRecords } from "../src/renderer/app-state.ts";
 import type { SessionRecord } from "../src/shared/bridge.ts";
 import { eventBatchMaxEvents } from "../src/shared/event-batches.ts";
-import { emptyTaskGroups } from "../src/shared/task-groups.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -74,8 +73,6 @@ async function setup() {
   const bridge = {
     listProjects: vi.fn(async () => ({ ok: true, value: [] })),
     listRecentSessions: vi.fn(async () => ({ ok: true, value: [session] })),
-    getTaskGroups: vi.fn(async () => ({ ok: true, value: emptyTaskGroups() })),
-    updateTaskGroups: vi.fn(async () => ({ ok: true, value: emptyTaskGroups() })),
     getSettings: vi.fn(async () => ({ ok: true, value: {} })),
     activateSession: vi.fn(async () => ({ ok: true, value: { unreadAt: undefined } })),
     getDraft: vi.fn(async () => ({
@@ -84,7 +81,7 @@ async function setup() {
     })),
     saveDraft: vi.fn(async () => ({ ok: true, value: undefined })),
     closeSideChat: vi.fn(async () => ({ ok: true, value: undefined })),
-    createSession: vi.fn(async (_projectId: string | null, _groupId?: string | null) => ({
+    createSession: vi.fn(async (_projectId: string | null) => ({
       ok: true,
       value: { ...session, id: "created", draft: true },
     })),
@@ -1061,33 +1058,10 @@ it.each(["eviction", "replacement"])(
   },
 );
 
-it("a late group refresh cannot overwrite a completed grouping mutation", async () => {
+it("new tasks reuse the latest main draft in the selected project", async () => {
   const f = await setup();
-  const gate = deferred();
-  f.bridge.getTaskGroups.mockImplementationOnce(async () => {
-    await gate.promise;
-    return { ok: true, value: emptyTaskGroups() };
-  });
-  const refreshing = f.store.refresh();
-  const next = {
-    ...emptyTaskGroups(),
-    groups: [{ id: "g", title: "New Group", color: "gray" as const, createdAt: 1 }],
-    roots: [{ type: "group" as const, id: "g" }],
-    members: { g: [] },
-  };
-  f.bridge.updateTaskGroups.mockResolvedValueOnce({ ok: true, value: next });
-  await f.store.changeTaskGroups({ type: "create" });
-  gate.resolve();
-  await refreshing;
-  expect(f.store.useStore.getState().taskGroups).toEqual(next);
-  expect(f.store.useStore.getState().taskGroupsHydrated).toBe(true);
-  f.unsubscribe();
-});
-
-it("new-task shortcut uses the shared draft path, inheriting the active visible group without reusing another group's or child draft", async () => {
-  const f = await setup();
-  const groupedDraft = { ...f.session, id: "group-draft", draft: true };
-  const rootDraft = { ...f.session, id: "root-draft", draft: true, updatedAt: 99 };
+  const otherDraft = { ...f.session, id: "other-draft", draft: true, projectId: "other", updatedAt: 99 };
+  const rootDraft = { ...f.session, id: "root-draft", draft: true };
   const childDraft = {
     ...f.session,
     id: "child-draft",
@@ -1096,25 +1070,12 @@ it("new-task shortcut uses the shared draft path, inheriting the active visible 
     updatedAt: 100,
   };
   const sessions = new Map(
-    [f.session, groupedDraft, rootDraft, childDraft].map((record) => [record.id, record]),
+    [f.session, otherDraft, rootDraft, childDraft].map((record) => [record.id, record]),
   );
   f.store.useStore.setState({
     sessions,
     selected: f.session.id,
-    taskGroups: {
-      version: 1,
-      groups: [{ id: "g", title: "G", color: "gray", createdAt: 1 }],
-      roots: [
-        { type: "group", id: "g" },
-        { type: "task", id: rootDraft.id },
-      ],
-      members: { g: [f.session.id, groupedDraft.id] },
-    },
   });
-  localStorage.setItem(
-    "zpi.sidebarTaskPreferences",
-    JSON.stringify({ organizeBy: "grouped", sortBy: "updated" }),
-  );
   f.bridge.getSessionSnapshot.mockImplementation(async (id) => ({
     ok: true,
     value: {
@@ -1124,33 +1085,21 @@ it("new-task shortcut uses the shared draft path, inheriting the active visible 
     },
   }));
   await f.store.newSession();
-  expect(f.store.useStore.getState().selected).toBe(groupedDraft.id);
-  await f.store.newSession();
-  expect(f.store.useStore.getState().selected).toBe(groupedDraft.id);
-  await f.store.newSession(null, null);
+  expect(f.store.useStore.getState().selected).toBe(rootDraft.id);
+  await f.store.newSession("other");
+  expect(f.store.useStore.getState().selected).toBe(otherDraft.id);
+  await f.store.newSession(null);
   expect(f.store.useStore.getState().selected).toBe(rootDraft.id);
   expect(f.bridge.createSession).not.toHaveBeenCalled();
-  f.store.useStore.setState({
-    selected: f.session.id,
-    sessions: new Map(sessions).set(f.session.id, { ...f.session, pinnedAt: 1 }),
-  });
-  await f.store.newSession();
-  expect(f.store.useStore.getState().selected).toBe(rootDraft.id);
   f.unsubscribe();
 });
 
-async function groupedDraftNavigation() {
+async function projectDraftNavigation() {
   const f = await setup();
-  const first = { ...f.session, id: "draft-a", draft: true };
-  const second = { ...f.session, id: "draft-b", draft: true };
+  const first = { ...f.session, id: "draft-a", projectId: "a", draft: true };
+  const second = { ...f.session, id: "draft-b", projectId: "b", draft: true };
   const sessions = new Map([first, second].map((record) => [record.id, record]));
-  const taskGroups = {
-    ...emptyTaskGroups(),
-    groups: ["a", "b"].map((id) => ({ id, title: id, color: "gray" as const, createdAt: 1 })),
-    roots: ["a", "b"].map((id) => ({ type: "group" as const, id })),
-    members: { a: [first.id], b: [second.id] },
-  };
-  f.store.useStore.setState({ sessions, taskGroups });
+  f.store.useStore.setState({ sessions });
   f.bridge.getSessionSnapshot.mockImplementation(async (id) => ({
     ok: true,
     value: {
@@ -1159,11 +1108,11 @@ async function groupedDraftNavigation() {
       view: { ...f.snapshot.view, sessionId: id ?? f.session.id },
     },
   }));
-  return { ...f, first, second, sessions, taskGroups };
+  return { ...f, first, second, sessions };
 }
 
 it("A-B-A new-task navigation honors the last click while the first draft's resources are still loading", async () => {
-  const f = await groupedDraftNavigation();
+  const f = await projectDraftNavigation();
   const started = deferred(),
     gate = deferred();
   f.bridge.listSessionSkills.mockImplementationOnce(async () => {
@@ -1171,11 +1120,11 @@ it("A-B-A new-task navigation honors the last click while the first draft's reso
     await gate.promise;
     return { ok: true, value: { skills: [], diagnostics: [] } };
   });
-  const first = f.store.newSession(null, "a");
+  const first = f.store.newSession("a");
   await started.promise;
   expect(f.store.useStore.getState().selected).toBe(f.first.id);
-  await f.store.newSession(null, "b");
-  const last = f.store.newSession(null, "a");
+  await f.store.newSession("b");
+  const last = f.store.newSession("a");
   await vi.waitFor(() => expect(f.store.useStore.getState().selected).toBe(f.first.id));
   gate.resolve();
   expect(await first).toBeUndefined();
@@ -1186,9 +1135,9 @@ it("A-B-A new-task navigation honors the last click while the first draft's reso
 });
 
 it.each(["creation", "resources"] as const)(
-  "a late new-task %s cannot steal a newer manual selection or return its ID for expansion",
+  "a late new-task %s cannot steal a newer manual selection or return its draft ID",
   async (phase) => {
-    const f = await groupedDraftNavigation();
+    const f = await projectDraftNavigation();
     const started = deferred(),
       gate = deferred();
     if (phase === "creation") {
@@ -1199,7 +1148,6 @@ it.each(["creation", "resources"] as const)(
         return { ok: true, value: f.first };
       });
       f.bridge.listRecentSessions.mockResolvedValue({ ok: true, value: [...f.sessions.values()] });
-      f.bridge.getTaskGroups.mockResolvedValue({ ok: true, value: f.taskGroups });
     } else {
       f.bridge.listSessionSkills.mockImplementationOnce(async () => {
         started.resolve();
@@ -1207,7 +1155,7 @@ it.each(["creation", "resources"] as const)(
         return { ok: true, value: { skills: [], diagnostics: [] } };
       });
     }
-    const opening = f.store.newSession(null, "a");
+    const opening = f.store.newSession("a");
     await started.promise;
     await f.store.selectSession(f.second.id);
     gate.resolve();
@@ -1217,8 +1165,8 @@ it.each(["creation", "resources"] as const)(
   },
 );
 
-it("deduplicates pending draft creation while allowing the latest same-group request to navigate", async () => {
-  const f = await groupedDraftNavigation();
+it("deduplicates pending draft creation while allowing the latest same-project request to navigate", async () => {
+  const f = await projectDraftNavigation();
   f.store.useStore.setState({ sessions: new Map([[f.second.id, f.second]]) });
   const gate = deferred();
   f.bridge.createSession.mockImplementationOnce(async () => {
@@ -1226,10 +1174,9 @@ it("deduplicates pending draft creation while allowing the latest same-group req
     return { ok: true, value: f.first };
   });
   f.bridge.listRecentSessions.mockResolvedValue({ ok: true, value: [...f.sessions.values()] });
-  f.bridge.getTaskGroups.mockResolvedValue({ ok: true, value: f.taskGroups });
-  const first = f.store.newSession(null, "a");
-  await f.store.newSession(null, "b");
-  const last = f.store.newSession(null, "a");
+  const first = f.store.newSession("a");
+  await f.store.newSession("b");
+  const last = f.store.newSession("a");
   gate.resolve();
   expect(await first).toBeUndefined();
   expect(await last).toBe(f.first.id);
@@ -1238,8 +1185,8 @@ it("deduplicates pending draft creation while allowing the latest same-group req
   f.unsubscribe();
 });
 
-it("a slower earlier group creation preserves the newer group's selection and keeps its draft reusable", async () => {
-  const f = await groupedDraftNavigation();
+it("a slower earlier project draft creation preserves the newer project's selection and keeps its draft reusable", async () => {
+  const f = await projectDraftNavigation();
   f.store.useStore.setState({ sessions: new Map([[f.second.id, f.second]]) });
   const gate = deferred();
   f.bridge.createSession.mockImplementationOnce(async () => {
@@ -1247,26 +1194,24 @@ it("a slower earlier group creation preserves the newer group's selection and ke
     return { ok: true, value: f.first };
   });
   f.bridge.listRecentSessions.mockResolvedValue({ ok: true, value: [...f.sessions.values()] });
-  f.bridge.getTaskGroups.mockResolvedValue({ ok: true, value: f.taskGroups });
-  const first = f.store.newSession(null, "a");
-  expect(await f.store.newSession(null, "b")).toBe(f.second.id);
+  const first = f.store.newSession("a");
+  expect(await f.store.newSession("b")).toBe(f.second.id);
   gate.resolve();
   expect(await first).toBeUndefined();
   expect(f.store.useStore.getState().selected).toBe(f.second.id);
-  expect(await f.store.newSession(null, "a")).toBe(f.first.id);
+  expect(await f.store.newSession("a")).toBe(f.first.id);
   expect(f.bridge.createSession).toHaveBeenCalledOnce();
   f.unsubscribe();
 });
 
 it("a failed draft creation releases its deduplication entry so the next request can retry", async () => {
-  const f = await groupedDraftNavigation();
+  const f = await projectDraftNavigation();
   f.store.useStore.setState({ sessions: new Map([[f.second.id, f.second]]) });
   f.bridge.createSession.mockRejectedValueOnce(new Error("disk full"));
-  await expect(f.store.newSession(null, "a")).rejects.toThrow("disk full");
+  await expect(f.store.newSession("a")).rejects.toThrow("disk full");
   f.bridge.createSession.mockResolvedValueOnce({ ok: true, value: f.first });
   f.bridge.listRecentSessions.mockResolvedValue({ ok: true, value: [...f.sessions.values()] });
-  f.bridge.getTaskGroups.mockResolvedValue({ ok: true, value: f.taskGroups });
-  expect(await f.store.newSession(null, "a")).toBe(f.first.id);
+  expect(await f.store.newSession("a")).toBe(f.first.id);
   expect(f.bridge.createSession).toHaveBeenCalledTimes(2);
   f.unsubscribe();
 });
@@ -1274,7 +1219,7 @@ it("a failed draft creation releases its deduplication entry so the next request
 it.each([true, false])(
   "new-task focus ignores hidden retained dialogs but respects visible ones (hidden=%s)",
   async (hidden) => {
-    const f = await groupedDraftNavigation();
+    const f = await projectDraftNavigation();
     const blocker = {
       closest: () => (hidden ? {} : null),
       getClientRects: () => [{}],
@@ -1285,74 +1230,12 @@ it.each([true, false])(
       querySelector: (selector: string) => (selector.includes('[role="dialog"]') ? blocker : editor),
     });
     vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
-    expect(await f.store.newSession(null, "a")).toBe(f.first.id);
+    expect(await f.store.newSession("a")).toBe(f.first.id);
     f.frame();
     expect(editor.focus).toHaveBeenCalledTimes(hidden ? 1 : 0);
     f.unsubscribe();
   },
 );
-
-it("a failed group command does not invalidate initial hydration or prune saved collapsed groups", async () => {
-  const f = await groupedDraftNavigation();
-  const { pruneCollapsedTaskGroups } = await import("../src/renderer/task-group-expansion.ts");
-  f.store.useStore.setState({ taskGroups: emptyTaskGroups(), taskGroupsHydrated: false });
-  const gate = deferred();
-  f.bridge.getTaskGroups.mockImplementationOnce(async () => {
-    await gate.promise;
-    return { ok: true, value: f.taskGroups };
-  });
-  const refreshing = f.store.refresh();
-  f.bridge.updateTaskGroups.mockRejectedValueOnce(new Error("disk full"));
-  await expect(f.store.changeTaskGroups({ type: "create" })).rejects.toThrow("disk full");
-  gate.resolve();
-  await refreshing;
-  const state = f.store.useStore.getState();
-  expect(state.taskGroups).toEqual(f.taskGroups);
-  expect(
-    pruneCollapsedTaskGroups(
-      ["a"],
-      state.taskGroups.groups.map((g) => g.id),
-      state.taskGroupsHydrated,
-    ),
-  ).toEqual(["a"]);
-  f.unsubscribe();
-});
-
-it("an older successful group response cannot overwrite a newer completed command", async () => {
-  const f = await groupedDraftNavigation();
-  const gate = deferred();
-  const later = structuredClone(f.taskGroups);
-  later.groups[0].title = "latest";
-  f.bridge.updateTaskGroups.mockImplementationOnce(async () => {
-    await gate.promise;
-    return { ok: true, value: f.taskGroups };
-  });
-  f.bridge.updateTaskGroups.mockResolvedValueOnce({ ok: true, value: later });
-  const first = f.store.changeTaskGroups({ type: "rename", id: "a", title: "a" });
-  await f.store.changeTaskGroups({ type: "rename", id: "a", title: "latest" });
-  gate.resolve();
-  await first;
-  expect(f.store.useStore.getState().taskGroups).toEqual(later);
-  f.unsubscribe();
-});
-
-it("a later failed group command does not suppress an earlier successful response", async () => {
-  const f = await groupedDraftNavigation();
-  const gate = deferred();
-  const saved = structuredClone(f.taskGroups);
-  saved.groups[0].title = "saved";
-  f.bridge.updateTaskGroups.mockImplementationOnce(async () => {
-    await gate.promise;
-    return { ok: true, value: saved };
-  });
-  const first = f.store.changeTaskGroups({ type: "rename", id: "a", title: "saved" });
-  f.bridge.updateTaskGroups.mockRejectedValueOnce(new Error("disk full"));
-  await expect(f.store.changeTaskGroups({ type: "create" })).rejects.toThrow("disk full");
-  gate.resolve();
-  await first;
-  expect(f.store.useStore.getState().taskGroups).toEqual(saved);
-  f.unsubscribe();
-});
 
 it("flushes pending and incoming events while hidden without animation frames", async () => {
   const f = await setup();

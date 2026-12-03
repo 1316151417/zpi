@@ -72,26 +72,13 @@ try {
       .all();
   const theirs = schema(expected);
   const ours = schema(actual);
-  const retainedTables = [
-    "hosts",
-    "project_roots",
-    "projects",
-    "schema_migration",
-    "task_group_admissions",
-    "task_group_members",
-    "task_group_view_node_orders",
-    "task_groups",
-    "tasks",
-    "tasks_schema_migration",
-  ];
+  const retainedTables = ["hosts", "project_roots", "projects", "tasks"];
   assert.deepEqual(
     ours.filter((obj) => obj.type === "table").map((obj) => obj.name),
     retainedTables,
   );
   const retainedIndexes = [
     "idx_projects_host_name",
-    "idx_task_group_members_group_order",
-    "idx_task_group_view_node_orders_order",
     "idx_tasks_host_task",
     "idx_tasks_host_worktree",
     "idx_tasks_project",
@@ -108,11 +95,7 @@ try {
       theirs.find((entry) => entry.name === object.name),
       object.name,
     );
-  for (const query of [
-    "SELECT * FROM task_group_admissions",
-    "SELECT * FROM hosts",
-    "PRAGMA foreign_key_check",
-  ]) {
+  for (const query of ["SELECT * FROM hosts", "PRAGMA foreign_key_check"]) {
     assert.deepEqual(actual.prepare(query).all(), expected.prepare(query).all(), query);
   }
   const task = (db) => db.prepare("SELECT * FROM tasks WHERE task_id=?").get("parity-session");

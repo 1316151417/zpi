@@ -140,9 +140,6 @@ test("empty project and independent task lists match ZCode spacing, fonts and th
     await independent.hover();
     await independent.getByLabel("归档任务 独立任务", { exact: true }).click();
     await expect(taskEmpty).toHaveText("暂无任务");
-    await page.getByLabel("筛选视图", { exact: true }).click();
-    await page.getByRole("menuitemradio", { name: "最近更新" }).click();
-    await expect(page.locator(".task-list-empty")).toHaveText("暂无任务");
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),

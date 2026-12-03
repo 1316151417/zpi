@@ -32,7 +32,6 @@ import { useShallow } from "zustand/react/shallow";
 import type { EditUserInput, InterfacePreferences, SessionRecord } from "../shared/bridge.ts";
 import { sidebarLimits, taskPinLimit } from "../shared/config.ts";
 import { defaultShortcuts, formatShortcut, type ShortcutCommand } from "../shared/shortcuts.ts";
-import { taskGroupFor } from "../shared/task-groups.ts";
 import type { TaskSearchSnippet } from "../shared/task-search.ts";
 import { ArchiveWorktreeDialog } from "./ArchiveWorktreeDialog.tsx";
 import {
@@ -75,17 +74,10 @@ import { SidebarSections } from "./SidebarSections.tsx";
 import { SidebarTaskEmpty, SidebarTaskList } from "./SidebarTaskList.tsx";
 import { SidebarTaskRow } from "./SidebarTaskRow.tsx";
 import { SortableProjects } from "./SortableProjects.tsx";
-import {
-  compareTasks,
-  readTaskPreferences,
-  retainProjectLimits,
-  taskPage,
-  taskPreferencesKey,
-} from "./sidebar-task-model.ts";
+import { compareTasks, retainProjectLimits, taskPage } from "./sidebar-task-model.ts";
 import {
   addConversationSelection,
   archiveSession,
-  changeTaskGroups,
   drafts,
   focusComposer,
   historyRevision,
@@ -104,11 +96,9 @@ import {
   useStore,
 } from "./store.ts";
 import { TaskActivity } from "./TaskActivity.tsx";
-import { TaskGroups, TaskGroupToolbar, useTaskGroupExpansion } from "./TaskGroups.tsx";
 import { TaskListHeader } from "./TaskListHeader.tsx";
 import { TaskMenu } from "./TaskMenu.tsx";
 import { type SearchCommand, TaskSearchDialog } from "./TaskSearchDialog.tsx";
-import { expandTaskGroup } from "./task-group-expansion.ts";
 import { playTaskNotificationSound } from "./task-notification-sound.ts";
 import { PanelLeftClose, PanelLeftOpen, SquareTerminal } from "./task-search-icons.ts";
 import { UserQuestionCard } from "./UserQuestionCard.tsx";
@@ -257,44 +247,15 @@ export function App() {
       ? formatShortcut(shortcuts.bindings[command], window.zpi.platform)
       : "";
   const collapsed = prefs?.sidebarCollapsed ?? false;
-  const [taskPreferences, setTaskPreferences] = useState(() => {
-    try {
-      return readTaskPreferences(localStorage.getItem(taskPreferencesKey));
-    } catch {
-      return readTaskPreferences(null);
-    }
-  });
-  const { collapsed: collapsedGroups, setCollapsed: setCollapsedGroups } = useTaskGroupExpansion(
-    state.taskGroups.groups.map((group) => group.id),
-    state.taskGroupsHydrated,
-  );
-  const [newGroupId, setNewGroupId] = useState<string>();
-  const newTask = useCallback(async () => {
-    const id = await newSession();
-    if (!id || taskPreferences.organizeBy !== "grouped") return;
-    const current = useStore.getState();
-    const draft = current.sessions.get(id);
-    if (current.selected !== id || !draft?.draft || draft.parentSessionId) return;
-    // 普通新建也要显露组内草稿；仅响应新建操作，不覆盖用户在运行期间的手动折叠。
-    const groupId = taskGroupFor(current.taskGroups, draft.id);
-    setCollapsedGroups((collapsed) => expandTaskGroup(collapsed, groupId));
-  }, [taskPreferences.organizeBy, setCollapsedGroups]);
   const [projectLimits, setProjectLimits] = useState<Record<string, number>>({});
   useEffect(() => {
-    try {
-      localStorage.setItem(taskPreferencesKey, JSON.stringify(taskPreferences));
-    } catch {
-      /* Optional local preferences. */
-    }
-  }, [taskPreferences]);
-  useEffect(() => {
     const visible = new Set(
-      taskPreferences.organizeBy === "project" && !prefs?.projectsCollapsed
-        ? state.projects.filter((p) => !prefs?.collapsedProjectIds.includes(p.id)).map((p) => p.id)
-        : [],
+      prefs?.projectsCollapsed
+        ? []
+        : state.projects.filter((p) => !prefs?.collapsedProjectIds.includes(p.id)).map((p) => p.id),
     );
     setProjectLimits((current) => retainProjectLimits(current, visible));
-  }, [state.projects, prefs?.projectsCollapsed, prefs?.collapsedProjectIds, taskPreferences.organizeBy]);
+  }, [state.projects, prefs?.projectsCollapsed, prefs?.collapsedProjectIds]);
   const boundedWidth = (width: number) =>
     Math.max(
       sidebarLimits.min,
@@ -513,7 +474,7 @@ export function App() {
       else if (command === "toggle-pane") setPaneOpen(!usePane.getState().open);
       else if (command === "pane-full-view") togglePaneFullView();
       else if (command === "search") setSearchOpen(true);
-      else if (command === "new-task") void newTask().catch(report);
+      else if (command === "new-task") void newSession().catch(report);
       else if (command === "find") {
         if (find.open) find.close();
         else find.show();
@@ -552,14 +513,11 @@ export function App() {
     find.close,
     record?.id,
     record?.draft,
-    newTask,
   ]);
-  const unpinned = records
-    .filter((r) => r.pinnedAt == null && r.archivedAt == null)
-    .sort((a, b) => compareTasks(a, b, taskPreferences.organizeBy === "chronological"));
+  const unpinned = records.filter((r) => r.pinnedAt == null && r.archivedAt == null).sort(compareTasks);
   const projectIds = new Set(state.projects.map((p) => p.id));
   const hasExpandedProjects = state.projects.some((p) => !prefs?.collapsedProjectIds.includes(p.id));
-  const toggleProjectGroupsLabel = hasExpandedProjects ? "收起全部项目" : "展开全部项目";
+  const toggleProjectsLabel = hasExpandedProjects ? "收起全部项目" : "展开全部项目";
   const tasks = unpinned.filter((r) => r.projectId === null);
   const pinnedCount = pinned.length;
   const renameTask = (record: SessionRecord) =>
@@ -571,14 +529,12 @@ export function App() {
         await refresh();
       },
     });
-  const renderRow = (r: SessionRecord, variant: "default" | "timeline" = "default") => (
+  const renderRow = (r: SessionRecord) => (
     <SidebarTaskRow
       key={r.id}
       record={r}
       sideChatUnread={unreadSideChatParents.has(r.id)}
       active={selected === r.id}
-      variant={variant}
-      workspace={r.cwd?.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? "ZPI"}
       pinLimitReached={pinnedCount >= taskPinLimit}
       shortcut={
         shortcutModifierHeld
@@ -615,7 +571,7 @@ export function App() {
       section: "建议",
       keywords: "new task 任务 新任务",
       icon: MessageCirclePlus,
-      run: newTask,
+      run: newSession,
     },
     {
       id: "open-workspace",
@@ -717,7 +673,7 @@ export function App() {
           leftCollapsed={collapsed}
           rightOpen={paneOpen}
           hidden={settingsOpen}
-          onNewTask={() => task(newTask)}
+          onNewTask={() => task(newSession)}
           onToggleLeft={() => updatePrefs({ sidebarCollapsed: !collapsed })}
           onToggleRight={() => setPaneOpen(!paneOpen)}
           shortcutHint={shortcutHint}
@@ -726,266 +682,219 @@ export function App() {
           () => (
             <aside className="sidebar" hidden={collapsed} inert={collapsed}>
               <div className="sidebar-global">
-                <button aria-label="新建任务" onClick={() => task(newTask)}>
+                <button aria-label="新建任务" onClick={() => task(newSession)}>
                   <MessageCirclePlus size={16} />
                   <span className="sidebar-action-label">新建任务</span>
                   <span className="sidebar-action-shortcut">{shortcutHint("new-task")}</span>
                 </button>
               </div>
               <div className="sidebar-task-list-region" data-testid="sidebar-task-list-region">
-                <TaskListHeader
-                  value={taskPreferences}
-                  onChange={setTaskPreferences}
-                  onSearch={openSearch}
-                  searchShortcut={shortcutHint("search")}
-                >
-                  {taskPreferences.organizeBy === "grouped" && (
-                    <TaskGroupToolbar
-                      state={state.taskGroups}
-                      collapsed={collapsedGroups}
-                      onToggleAll={() =>
-                        setCollapsedGroups(
-                          state.taskGroups.groups.every((group) => !collapsedGroups.includes(group.id))
-                            ? state.taskGroups.groups.map((group) => group.id)
-                            : [],
-                        )
-                      }
-                      onCreate={() =>
-                        task(async () => {
-                          const next = await changeTaskGroups({ type: "create" });
-                          setNewGroupId(next.groups.at(-1)?.id);
-                        })
-                      }
-                    />
-                  )}
-                </TaskListHeader>
+                <TaskListHeader onSearch={openSearch} searchShortcut={shortcutHint("search")} />
                 <div className="sidebar-sections">
-                  {taskPreferences.organizeBy !== "chronological" && pinned.length > 0 && (
+                  {pinned.length > 0 && (
                     <section className="pinned-tasks" aria-label="置顶任务">
                       <h3 className="sidebar-heading">已置顶</h3>
                       {pinned.map((record) => renderRow(record))}
                     </section>
                   )}
-                  {taskPreferences.organizeBy === "grouped" ? (
-                    <TaskGroups
-                      state={state.taskGroups}
-                      records={records}
-                      unreadSideChatParents={unreadSideChatParents}
-                      selected={selected}
-                      collapsed={collapsedGroups}
-                      setCollapsed={setCollapsedGroups}
-                      newGroupId={newGroupId}
-                      onSetup={() => setNewGroupId(undefined)}
-                    />
-                  ) : taskPreferences.organizeBy === "chronological" ? (
-                    <SidebarTaskList
-                      key={`timeline:${scopeKey}`}
-                      tasks={records
-                        .filter((record) => record.archivedAt == null)
-                        .sort((a, b) => compareTasks(a, b, true))}
-                      timeline
-                      renderRow={renderRow}
-                    />
-                  ) : (
-                    <SidebarSections
-                      projects={{
-                        title: "项目",
-                        open: !prefs?.projectsCollapsed,
-                        onToggle: () => updatePrefs({ projectsCollapsed: !prefs?.projectsCollapsed }),
-                        action: (
-                          <>
-                            <ActionHint label={toggleProjectGroupsLabel} appearance="control">
-                              <button
-                                className="task-group-toggle"
-                                aria-label={toggleProjectGroupsLabel}
-                                disabled={!state.projects.length}
-                                onClick={() =>
-                                  updatePrefs({
-                                    projectsCollapsed: false,
-                                    collapsedProjectIds: hasExpandedProjects ? [...projectIds] : [],
-                                  })
-                                }
-                              >
-                                {hasExpandedProjects ? (
-                                  <ListChevronsDownUp size={14} />
-                                ) : (
-                                  <ListChevronsUpDown size={14} />
-                                )}
-                              </button>
-                            </ActionHint>
-                            <ActionHint label="添加项目" appearance="control">
-                              <button
-                                aria-label="添加项目"
-                                className="muted-icon"
-                                onClick={() => void addProject()}
-                              >
-                                <Plus size={14} aria-hidden="true" />
-                              </button>
-                            </ActionHint>
-                          </>
-                        ),
-                        children: (
-                          <div className="projects" hidden={prefs?.projectsCollapsed}>
-                            <SortableProjects
-                              projects={state.projects}
-                              onReorder={(projects) => {
-                                task(async () => {
-                                  unwrap(
-                                    await window.zpi.reorderProjects(projects.map((project) => project.id)),
-                                  );
-                                  await refresh();
-                                });
-                              }}
-                              renderProject={(p, { setActivatorNodeRef, attributes, listeners }) => (
-                                <>
-                                  <div className="project-title">
-                                    <button
-                                      ref={setActivatorNodeRef}
-                                      {...attributes}
-                                      {...listeners}
-                                      className="project-name project-toggle-title"
-                                      aria-label={`${prefs?.collapsedProjectIds.includes(p.id) ? "展开" : "收起"}项目 ${p.name}`}
-                                      aria-expanded={!prefs?.collapsedProjectIds.includes(p.id)}
-                                      onClick={() =>
-                                        updatePrefs({
-                                          collapsedProjectIds: prefs?.collapsedProjectIds.includes(p.id)
-                                            ? prefs.collapsedProjectIds.filter((id) => id !== p.id)
-                                            : [...(prefs?.collapsedProjectIds ?? []), p.id],
-                                        })
-                                      }
-                                    >
-                                      {prefs?.collapsedProjectIds.includes(p.id) ? (
-                                        <Folder size={16} />
-                                      ) : (
-                                        <FolderOpen size={16} />
-                                      )}
-                                      <span>{p.name}</span>
-                                      {prefs?.collapsedProjectIds.includes(p.id) &&
-                                        records.some(
-                                          (record) =>
-                                            record.projectId === p.id &&
-                                            record.archivedAt == null &&
-                                            (record.unreadAt !== undefined ||
-                                              unreadSideChatParents.has(record.id)),
-                                        ) && (
-                                          <span
-                                            role="img"
-                                            className="project-unread-dot"
-                                            aria-label="项目有未读任务"
-                                          />
-                                        )}
-                                    </button>
-                                    <Menu.Root>
-                                      <ActionHint label="更多" appearance="control">
-                                        <Menu.Trigger
-                                          className="project-row-action"
-                                          aria-label={`项目操作 ${p.name}`}
-                                        >
-                                          <Ellipsis size={14} />
-                                        </Menu.Trigger>
-                                      </ActionHint>
-                                      <Menu.Portal>
-                                        <Menu.Content
-                                          className="project-action-menu"
-                                          align="end"
-                                          sideOffset={4}
-                                          aria-label={`项目操作 ${p.name}`}
-                                        >
-                                          <Menu.Item
-                                            className="project-action-menu-item"
-                                            onSelect={() =>
-                                              task(async () => {
-                                                unwrap(await window.zpi.removeProject(p.id));
-                                                await refresh();
-                                              })
-                                            }
-                                          >
-                                            <X size={14} />
-                                            从侧栏移除
-                                          </Menu.Item>
-                                          <Menu.Separator className="menu-separator" />
-                                          <DirectoryMenuItems
-                                            className="project-action-menu-item"
-                                            getPath={async () => p.path}
-                                          />
-                                        </Menu.Content>
-                                      </Menu.Portal>
-                                    </Menu.Root>
-                                    <ActionHint label="新建任务" appearance="control">
-                                      <button
-                                        aria-label={`新建任务 ${p.name}`}
-                                        className="project-row-action"
-                                        onClick={() => task(() => newSession(p.id))}
-                                      >
-                                        <MessageCirclePlus size={14} />
-                                      </button>
-                                    </ActionHint>
-                                  </div>
-                                  {!prefs?.projectsCollapsed &&
-                                    !prefs?.collapsedProjectIds.includes(p.id) &&
-                                    (() => {
-                                      const limit = projectLimits[p.id] ?? 5;
-                                      const page = taskPage(
-                                        unpinned.filter((r) => r.projectId === p.id),
-                                        limit,
-                                      );
-                                      return (
-                                        <div
-                                          className="project-task-list"
-                                          data-project-id={p.id}
-                                          data-task-limit={limit}
-                                        >
-                                          {page.items.length ? (
-                                            <div className="task-list-rows">
-                                              {page.items.map((record) => renderRow(record))}
-                                            </div>
-                                          ) : (
-                                            <SidebarTaskEmpty />
-                                          )}
-                                          {page.hasMore && (
-                                            <div className="task-show-more">
-                                              <button
-                                                onClick={() =>
-                                                  setProjectLimits((current) => ({
-                                                    ...current,
-                                                    [p.id]: (current[p.id] ?? 5) + 5,
-                                                  }))
-                                                }
-                                              >
-                                                显示更多
-                                              </button>
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })()}
-                                </>
-                              )}
-                            />
-                          </div>
-                        ),
-                      }}
-                      tasks={{
-                        title: "任务",
-                        open: !prefs?.tasksCollapsed,
-                        onToggle: () => updatePrefs({ tasksCollapsed: !prefs?.tasksCollapsed }),
-                        action: (
-                          <ActionHint label="新建任务" appearance="control">
+                  <SidebarSections
+                    projects={{
+                      title: "项目",
+                      open: !prefs?.projectsCollapsed,
+                      onToggle: () => updatePrefs({ projectsCollapsed: !prefs?.projectsCollapsed }),
+                      action: (
+                        <>
+                          <ActionHint label={toggleProjectsLabel} appearance="control">
                             <button
-                              aria-label="新建任务"
-                              className="muted-icon"
-                              onClick={() => task(() => newSession(null))}
+                              className="project-list-toggle"
+                              aria-label={toggleProjectsLabel}
+                              disabled={!state.projects.length}
+                              onClick={() =>
+                                updatePrefs({
+                                  projectsCollapsed: false,
+                                  collapsedProjectIds: hasExpandedProjects ? [...projectIds] : [],
+                                })
+                              }
                             >
-                              <MessageCirclePlus size={14} aria-hidden="true" />
+                              {hasExpandedProjects ? (
+                                <ListChevronsDownUp size={14} />
+                              ) : (
+                                <ListChevronsUpDown size={14} />
+                              )}
                             </button>
                           </ActionHint>
-                        ),
-                        children: !prefs?.tasksCollapsed && (
-                          <SidebarTaskList key={`tasks:${scopeKey}`} tasks={tasks} renderRow={renderRow} />
-                        ),
-                      }}
-                    />
-                  )}
+                          <ActionHint label="添加项目" appearance="control">
+                            <button
+                              aria-label="添加项目"
+                              className="muted-icon"
+                              onClick={() => void addProject()}
+                            >
+                              <Plus size={14} aria-hidden="true" />
+                            </button>
+                          </ActionHint>
+                        </>
+                      ),
+                      children: (
+                        <div className="projects" hidden={prefs?.projectsCollapsed}>
+                          <SortableProjects
+                            projects={state.projects}
+                            onReorder={(projects) => {
+                              task(async () => {
+                                unwrap(
+                                  await window.zpi.reorderProjects(projects.map((project) => project.id)),
+                                );
+                                await refresh();
+                              });
+                            }}
+                            renderProject={(p, { setActivatorNodeRef, attributes, listeners }) => (
+                              <>
+                                <div className="project-title">
+                                  <button
+                                    ref={setActivatorNodeRef}
+                                    {...attributes}
+                                    {...listeners}
+                                    className="project-name project-toggle-title"
+                                    aria-label={`${prefs?.collapsedProjectIds.includes(p.id) ? "展开" : "收起"}项目 ${p.name}`}
+                                    aria-expanded={!prefs?.collapsedProjectIds.includes(p.id)}
+                                    onClick={() =>
+                                      updatePrefs({
+                                        collapsedProjectIds: prefs?.collapsedProjectIds.includes(p.id)
+                                          ? prefs.collapsedProjectIds.filter((id) => id !== p.id)
+                                          : [...(prefs?.collapsedProjectIds ?? []), p.id],
+                                      })
+                                    }
+                                  >
+                                    {prefs?.collapsedProjectIds.includes(p.id) ? (
+                                      <Folder size={16} />
+                                    ) : (
+                                      <FolderOpen size={16} />
+                                    )}
+                                    <span>{p.name}</span>
+                                    {prefs?.collapsedProjectIds.includes(p.id) &&
+                                      records.some(
+                                        (record) =>
+                                          record.projectId === p.id &&
+                                          record.archivedAt == null &&
+                                          (record.unreadAt !== undefined ||
+                                            unreadSideChatParents.has(record.id)),
+                                      ) && (
+                                        <span
+                                          role="img"
+                                          className="project-unread-dot"
+                                          aria-label="项目有未读任务"
+                                        />
+                                      )}
+                                  </button>
+                                  <Menu.Root>
+                                    <ActionHint label="更多" appearance="control">
+                                      <Menu.Trigger
+                                        className="project-row-action"
+                                        aria-label={`项目操作 ${p.name}`}
+                                      >
+                                        <Ellipsis size={14} />
+                                      </Menu.Trigger>
+                                    </ActionHint>
+                                    <Menu.Portal>
+                                      <Menu.Content
+                                        className="project-action-menu"
+                                        align="end"
+                                        sideOffset={4}
+                                        aria-label={`项目操作 ${p.name}`}
+                                      >
+                                        <Menu.Item
+                                          className="project-action-menu-item"
+                                          onSelect={() =>
+                                            task(async () => {
+                                              unwrap(await window.zpi.removeProject(p.id));
+                                              await refresh();
+                                            })
+                                          }
+                                        >
+                                          <X size={14} />
+                                          从侧栏移除
+                                        </Menu.Item>
+                                        <Menu.Separator className="menu-separator" />
+                                        <DirectoryMenuItems
+                                          className="project-action-menu-item"
+                                          getPath={async () => p.path}
+                                        />
+                                      </Menu.Content>
+                                    </Menu.Portal>
+                                  </Menu.Root>
+                                  <ActionHint label="新建任务" appearance="control">
+                                    <button
+                                      aria-label={`新建任务 ${p.name}`}
+                                      className="project-row-action"
+                                      onClick={() => task(() => newSession(p.id))}
+                                    >
+                                      <MessageCirclePlus size={14} />
+                                    </button>
+                                  </ActionHint>
+                                </div>
+                                {!prefs?.projectsCollapsed &&
+                                  !prefs?.collapsedProjectIds.includes(p.id) &&
+                                  (() => {
+                                    const limit = projectLimits[p.id] ?? 5;
+                                    const page = taskPage(
+                                      unpinned.filter((r) => r.projectId === p.id),
+                                      limit,
+                                    );
+                                    return (
+                                      <div
+                                        className="project-task-list"
+                                        data-project-id={p.id}
+                                        data-task-limit={limit}
+                                      >
+                                        {page.items.length ? (
+                                          <div className="task-list-rows">
+                                            {page.items.map((record) => renderRow(record))}
+                                          </div>
+                                        ) : (
+                                          <SidebarTaskEmpty />
+                                        )}
+                                        {page.hasMore && (
+                                          <div className="task-show-more">
+                                            <button
+                                              onClick={() =>
+                                                setProjectLimits((current) => ({
+                                                  ...current,
+                                                  [p.id]: (current[p.id] ?? 5) + 5,
+                                                }))
+                                              }
+                                            >
+                                              显示更多
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+                              </>
+                            )}
+                          />
+                        </div>
+                      ),
+                    }}
+                    tasks={{
+                      title: "任务",
+                      open: !prefs?.tasksCollapsed,
+                      onToggle: () => updatePrefs({ tasksCollapsed: !prefs?.tasksCollapsed }),
+                      action: (
+                        <ActionHint label="新建任务" appearance="control">
+                          <button
+                            aria-label="新建任务"
+                            className="muted-icon"
+                            onClick={() => task(() => newSession(null))}
+                          >
+                            <MessageCirclePlus size={14} aria-hidden="true" />
+                          </button>
+                        </ActionHint>
+                      ),
+                      children: !prefs?.tasksCollapsed && (
+                        <SidebarTaskList key={`tasks:${scopeKey}`} tasks={tasks} renderRow={renderRow} />
+                      ),
+                    }}
+                  />
                 </div>
               </div>
               <div className="sidebar-footer">
@@ -1011,12 +920,7 @@ export function App() {
             state.projects,
             selected,
             prefs,
-            taskPreferences,
             projectLimits,
-            state.taskGroups,
-            collapsedGroups,
-            newGroupId,
-            newTask,
           ],
         )}
         {!collapsed && (

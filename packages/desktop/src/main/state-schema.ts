@@ -1,19 +1,15 @@
 import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-export const STATE_SCHEMA_VERSION = 4;
+export const STATE_SCHEMA_VERSION = 5;
 const stateSchema = `
 CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
  hidden INTEGER NOT NULL DEFAULT 0, sort_key REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
  revision INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL CHECK(json_valid(data)));
-CREATE TABLE task_groups(id TEXT PRIMARY KEY, title TEXT NOT NULL, color TEXT NOT NULL,
- created_at INTEGER NOT NULL, sort_key REAL NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE tasks(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
- parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL, group_id TEXT REFERENCES task_groups(id) ON DELETE SET NULL,
- sort_key REAL NOT NULL DEFAULT 0, title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ parent_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL, title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
  revision INTEGER NOT NULL DEFAULT 1, deleted_at INTEGER, data TEXT NOT NULL CHECK(json_valid(data)));
 CREATE INDEX tasks_project ON tasks(project_id, updated_at);
-CREATE INDEX tasks_group ON tasks(group_id,sort_key);
 CREATE TABLE app_settings(key TEXT PRIMARY KEY, data TEXT NOT NULL CHECK(json_valid(data)), revision INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE drafts(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)));
@@ -38,7 +34,7 @@ CREATE TABLE storage_cleanup(kind TEXT NOT NULL CHECK(kind IN ('task','transcrip
 task_id TEXT NOT NULL, path TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
 PRIMARY KEY(kind,task_id,path));
 `;
-function definitions(db: DatabaseSync): Map<string, string> {
+export function schemaDefinitions(db: DatabaseSync): Map<string, string> {
   return new Map(
     db
       .prepare("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
@@ -52,18 +48,20 @@ function currentDefinitions(): Map<string, string> {
     const reference = new DatabaseSync(":memory:");
     try {
       reference.exec(stateSchema);
-      expected = definitions(reference);
+      expected = schemaDefinitions(reference);
     } finally {
       reference.close();
     }
   }
   return expected;
 }
-function validate(db: DatabaseSync): void {
-  const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+function schemaVersion(db: DatabaseSync): number {
+  return Number(db.prepare("PRAGMA user_version").get()?.user_version);
+}
+function validate(db: DatabaseSync, version: number): void {
   if (version !== STATE_SCHEMA_VERSION)
     throw new Error(`storage: unsupported schema version ${version}; expected ${STATE_SCHEMA_VERSION}`);
-  const actual = definitions(db),
+  const actual = schemaDefinitions(db),
     schema = currentDefinitions();
   for (const [name, sql] of schema) {
     if (actual.get(name) !== sql) throw new Error(`storage: invalid authoritative schema: ${name}`);
@@ -75,7 +73,7 @@ export function validateStateDatabase(path: string, mode: "schema" | "full" = "s
   if (!lstatSync(path).isFile()) throw new Error("storage: state database must be a regular file");
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    validate(db);
+    validate(db, schemaVersion(db));
     if (
       mode === "full" &&
       (db
@@ -89,15 +87,16 @@ export function validateStateDatabase(path: string, mode: "schema" | "full" = "s
     db.close();
   }
 }
-/** Create the current schema once; an existing database must already match it. */
+/** Initialize an empty database and validate the current authoritative schema. */
 export function initializeStateDatabase(db: DatabaseSync): void {
   db.exec("BEGIN IMMEDIATE");
   try {
-    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) === 0 && definitions(db).size === 0) {
+    const version = schemaVersion(db);
+    if (version === 0 && schemaDefinitions(db).size === 0) {
       db.exec(stateSchema);
       db.exec(`PRAGMA user_version=${STATE_SCHEMA_VERSION}`);
     }
-    validate(db);
+    validate(db, schemaVersion(db));
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

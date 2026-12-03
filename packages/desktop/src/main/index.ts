@@ -524,8 +524,6 @@ async function launch(): Promise<void> {
       };
       const count: Record<(typeof methods)[number], number> = {
         setSessionUnread: 1,
-        getTaskGroups: 0,
-        updateTaskGroups: 1,
         listSubagents: 1,
         saveSubagent: 1,
         deleteSubagent: 2,
@@ -626,7 +624,7 @@ async function launch(): Promise<void> {
         updatePreferences: 1,
         setSessionSelection: 2,
         listSessionSkills: 1,
-        createSession: 2,
+        createSession: 1,
         getSessionSnapshot: 1,
         renameSession: 2,
         deleteSession: 1,
@@ -1132,12 +1130,6 @@ async function launch(): Promise<void> {
         case "setSessionUnread":
           host.setSessionUnread(string(0));
           break;
-        case "getTaskGroups":
-          value = host.getTaskGroups();
-          break;
-        case "updateTaskGroups":
-          value = host.updateTaskGroups(args[0]);
-          break;
         case "listSessions":
           value = host.listSessions(string(0));
           break;
@@ -1239,11 +1231,7 @@ async function launch(): Promise<void> {
           value = await host.listSessionSkills(string(0));
           break;
         case "createSession":
-          if (args[1] !== undefined && args[1] !== null && typeof args[1] !== "string")
-            throw new Error("invalid_input: 无效分组 ID");
-          value = await host.createSession(args[0] === null ? null : string(0), {
-            groupId: args[1] as string | null | undefined,
-          });
+          value = await host.createSession(args[0] === null ? null : string(0));
           break;
         case "getSessionSnapshot":
           value = host.getSessionSnapshot(string(0));
