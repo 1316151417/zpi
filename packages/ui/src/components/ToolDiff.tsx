@@ -97,7 +97,10 @@ export function ToolDiff({
 }) {
   const lines = useMemo(() => patchPreviewLines(patch), [patch]);
   const code = useMemo(
-    () => lines.map((line) => (/^[ +-]/.test(line) ? line.slice(1) : line)).join("\n"),
+    () =>
+      lines
+        .map((line) => (line.kind === "separator" || line.kind === "truncated" ? "" : line.text))
+        .join("\n"),
     [lines],
   );
   const language = toolPatchLanguage(path);
@@ -111,19 +114,19 @@ export function ToolDiff({
         data-selection-path={path}
       >
         {lines.map((line, index) => {
-          const omitted = /^\\ __ZCODE_DIFF_TRUNCATED__:(\d+)$/.exec(line)?.[1];
-          if (omitted)
+          if (line.kind === "separator" || line.kind === "truncated")
             return (
-              <div key={index} className="tool-diff-omitted">
-                Diff 预览已截断：为保持界面流畅，省略了 {omitted} 行。
+              <div
+                key={index}
+                className={line.kind === "separator" ? "tool-diff-separator" : "tool-diff-omitted"}
+              >
+                {line.text}
               </div>
             );
-          const kind = line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : "context";
-          const text = /^[ +-]/.test(line) ? line.slice(1) : line;
           return (
-            <div key={index} className={`tool-diff-line ${kind}`}>
+            <div key={index} className={`tool-diff-line ${line.kind}`}>
               <span className="tool-diff-number" aria-hidden="true">
-                {index + 1}
+                {line.lineNumber}
               </span>
               <code>
                 {tokens?.[index]?.map((token, i) => (
@@ -131,7 +134,7 @@ export function ToolDiff({
                     {token.content}
                   </span>
                 )) ??
-                  (text || " ")}
+                  (line.text || " ")}
               </code>
             </div>
           );

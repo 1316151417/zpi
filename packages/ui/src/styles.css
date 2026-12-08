@@ -843,9 +843,15 @@ small {
   flex: 1;
   white-space: pre;
 }
-.tool-diff-omitted {
+.tool-diff-omitted,
+.tool-diff-separator {
   padding: 4px 12px;
   color: var(--color-process-subtle);
+}
+.tool-diff-separator {
+  border-block: 1px solid var(--color-border);
+  background: var(--color-bg);
+  user-select: none;
 }
 .tool-file-details {
   display: flex;

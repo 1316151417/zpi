@@ -225,7 +225,8 @@ test("ZCode tool summaries group by phase, preserve expansion and open per-opera
   const dir = await mkdtemp(join(tmpdir(), "zpi-tool-presentation-"));
   const project = join(dir, "project");
   await mkdir(join(project, "src"), { recursive: true });
-  await writeFile(join(project, "src/a.ts"), "const value = 'original';\n");
+  const source = ["const value = 'original';", ...Array(14).fill("// unchanged"), "use(value);"].join("\n");
+  await writeFile(join(project, "src/a.ts"), `${source}\n`);
   await writeFile(join(project, "src/b.ts"), "export const b = 2;\n");
   const second = deferred(),
     third = deferred(),
@@ -266,7 +267,13 @@ test("ZCode tool summaries group by phase, preserve expansion and open per-opera
             call(
               "edit-second",
               "edit",
-              { path: "src/a.ts", edits: [{ oldText: "intermediate", newText: "final" }] },
+              {
+                path: "src/a.ts",
+                edits: [
+                  { oldText: "intermediate", newText: "final" },
+                  { oldText: "use(value);", newText: "report(value);" },
+                ],
+              },
               1,
             ),
           ],
@@ -365,6 +372,9 @@ test("ZCode tool summaries group by phase, preserve expansion and open per-opera
       await page.getByLabel("收起右侧栏", { exact: true }).click();
     }
     await edits.last().locator(".tool-kind-label").click();
+    const preview = edits.last().locator(".tool-inline-diff");
+    await expect(preview.locator(".tool-diff-separator")).toHaveText("省略了 8 行未改动代码");
+    await expect(preview.locator(".tool-diff-line.added .tool-diff-number")).toHaveText(["1", "16"]);
     await edits.last().scrollIntoViewIfNeeded();
     await page.screenshot({ path: "test-results/tool-presentation-expanded.png" });
     await page.emulateMedia({ colorScheme: "dark" });

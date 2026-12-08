@@ -29,31 +29,61 @@ export function executionCommand(command: string): string {
     .trim();
 }
 
-export function patchPreviewLines(patch: string): string[] {
-  const lines = patch.split(/\r?\n/);
-  let inHunk = false;
-  const body: string[] = [];
-  for (const line of lines) {
-    if (line === "@@" || line.startsWith("@@ ")) {
-      inHunk = true;
+type PatchPreviewLine = {
+  kind: "added" | "removed" | "context" | "separator" | "truncated";
+  text: string;
+  lineNumber?: number;
+};
+
+export function patchPreviewLines(patch: string): PatchPreviewLine[] {
+  const isHeader = (line: string) => line === "@@" || line.startsWith("@@ ");
+  const raw = patch.split(/\r?\n/);
+  const firstHunk = raw.findIndex(isHeader);
+  const lines =
+    firstHunk < 0
+      ? raw.filter((line) => line.trim() && !/^(diff --git |index |--- |\+\+\+ )/.test(line))
+      : raw;
+  while (lines.at(-1) === "") lines.pop();
+  const start = Math.max(firstHunk, 0);
+  const bodyStart = firstHunk + 1;
+  const truncated = lines.length - bodyStart > 800;
+  const rows: PatchPreviewLine[] = [];
+  let oldLine: number | undefined;
+  let newLine: number | undefined;
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i];
+    // Continue tracking both file positions through the omitted middle of a large patch.
+    const visible = !truncated || i < bodyStart + 400 || i >= lines.length - 399;
+    if (truncated && i === bodyStart + 400)
+      rows.push({
+        kind: "truncated",
+        text: `Diff 预览已截断：省略了 ${lines.length - bodyStart - 799} 行。`,
+      });
+    if (isHeader(line)) {
+      const range = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      // A zero-length range points to the line *before* an insertion or deletion.
+      const next = range ? Number(range[3]) + Number(range[4] === "0") : undefined;
+      if (i !== firstHunk && visible) {
+        const gap = next !== undefined && newLine !== undefined ? next - newLine : 0;
+        rows.push({ kind: "separator", text: gap > 0 ? `省略了 ${gap} 行未改动代码` : "下一处变更" });
+      }
+      oldLine = range ? Number(range[1]) + Number(range[2] === "0") : undefined;
+      newLine = next;
       continue;
     }
-    if (inHunk) body.push(line);
+    const marker = line[0];
+    const lineNumber = marker === "-" ? oldLine : marker === "+" || marker === " " ? newLine : undefined;
+    if (visible) {
+      rows.push({
+        kind: marker === "+" ? "added" : marker === "-" ? "removed" : "context",
+        text: /^[ +-]/.test(line) ? line.slice(1) : line,
+        lineNumber,
+      });
+    }
+    if ((marker === "-" || marker === " ") && oldLine !== undefined) oldLine++;
+    if ((marker === "+" || marker === " ") && newLine !== undefined) newLine++;
   }
-  const content = inHunk
-    ? body
-    : lines.filter((line) => line.trim() && !/^(diff --git |index |--- |\+\+\+ )/.test(line));
-  // ZCode 保留首尾共 799 行，中间用计数标记替代，避免展开大补丁阻塞主线程。
-  const preview =
-    content.length > 800
-      ? [
-          ...content.slice(0, 400),
-          `\\ __ZCODE_DIFF_TRUNCATED__:${content.length - 799}`,
-          ...content.slice(-399),
-        ]
-      : [...content];
-  while (preview.at(-1) === "") preview.pop();
-  return preview.length ? preview : [""];
+  return rows;
 }
 
 export function unwrapCommand(command: string): string {

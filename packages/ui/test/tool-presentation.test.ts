@@ -102,21 +102,63 @@ it("renders a leaf chip and workspace-relative directory, preserving the open de
 
 it("keeps actual patch content that looks like headers and displays metadata-only changes", () => {
   expect(patchPreviewLines("--- a/a.sql\n+++ b/a.sql\n@@ -1 +1 @@\n--- comment\n+++ comment\n\n")).toEqual([
-    "--- comment",
-    "+++ comment",
+    { kind: "removed", text: "-- comment", lineNumber: 1 },
+    { kind: "added", text: "++ comment", lineNumber: 1 },
   ]);
   expect(patchPreviewLines("diff --git a/a b/a\nold mode 100644\nnew mode 100755\n")).toEqual([
-    "old mode 100644",
-    "new mode 100755",
+    { kind: "context", text: "old mode 100644" },
+    { kind: "context", text: "new mode 100755" },
   ]);
-  expect(patchPreviewLines("@@\n")).toEqual([""]);
+  expect(patchPreviewLines("@@\n")).toEqual([]);
+});
+
+it("keeps distant Java imports and test bodies in separate hunks at their source coordinates", () => {
+  const patch = [
+    "--- Test.java",
+    "+++ Test.java",
+    "@@ -18 +18,2 @@",
+    "+import ContractSubPeriodDto;",
+    " import CostItemsEnum;",
+    "@@ -91,2 +92,2 @@ public class Test {",
+    " \t\trule.check(HOUSE_CODE);",
+    "-\t\toldCheck();",
+    "+\t\tnewCheck();",
+    "\\ No newline at end of file",
+  ].join("\r\n");
+  expect(patchPreviewLines(patch)).toEqual([
+    { kind: "added", text: "import ContractSubPeriodDto;", lineNumber: 18 },
+    { kind: "context", text: "import CostItemsEnum;", lineNumber: 19 },
+    { kind: "separator", text: "省略了 72 行未改动代码" },
+    { kind: "context", text: "\t\trule.check(HOUSE_CODE);", lineNumber: 92 },
+    { kind: "removed", text: "\t\toldCheck();", lineNumber: 92 },
+    { kind: "added", text: "\t\tnewCheck();", lineNumber: 93 },
+    { kind: "context", text: "\\ No newline at end of file" },
+  ]);
+});
+
+it("separates streamed edit fragments while their file positions are unknown", () => {
+  expect(patchPreviewLines("@@\n-old\n+new\n@@\n-before\n+after")).toEqual([
+    { kind: "removed", text: "old" },
+    { kind: "added", text: "new" },
+    { kind: "separator", text: "下一处变更" },
+    { kind: "removed", text: "before" },
+    { kind: "added", text: "after" },
+  ]);
+});
+
+it("accounts for zero-length ranges between a pure deletion and a pure insertion", () => {
+  expect(patchPreviewLines("@@ -5 +4,0 @@\n-old\n@@ -12,0 +12 @@\n+new")).toEqual([
+    { kind: "removed", text: "old", lineNumber: 5 },
+    { kind: "separator", text: "省略了 7 行未改动代码" },
+    { kind: "added", text: "new", lineNumber: 12 },
+  ]);
 });
 
 it("limits huge inline patches to ZCode's head, omitted count, and tail", () => {
-  const patch = `@@\n${Array.from({ length: 1000 }, (_, i) => `+line${i}`).join("\n")}`;
+  const patch = `@@ -7,0 +8,1000 @@\n${Array.from({ length: 1000 }, (_, i) => `+line${i}`).join("\n")}\n`;
   const lines = patchPreviewLines(patch);
   expect(lines).toHaveLength(800);
-  expect(lines[0]).toBe("+line0");
-  expect(lines[400]).toBe("\\ __ZCODE_DIFF_TRUNCATED__:201");
-  expect(lines.at(-1)).toBe("+line999");
+  expect(lines[0]).toEqual({ kind: "added", text: "line0", lineNumber: 8 });
+  expect(lines[400]).toEqual({ kind: "truncated", text: "Diff 预览已截断：省略了 201 行。" });
+  expect(lines.at(-1)).toEqual({ kind: "added", text: "line999", lineNumber: 1007 });
 });
