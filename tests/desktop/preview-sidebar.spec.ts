@@ -127,9 +127,9 @@ test("terminal cards use real turn changes, IPC file validation and native/brows
         }),
       ),
     ).toEqual([
-      ["0.9s", "0s"],
-      ["0.9s", "0.036s"],
-      ["0.9s", "0.072s"],
+      ["0.26s", "0s"],
+      ["0.26s", "0.036s"],
+      ["0.26s", "0.072s"],
     ]);
     await expect.poll(calls).toEqual([]);
     await expect

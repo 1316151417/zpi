@@ -30,7 +30,7 @@
   background: var(--preview-card);
   padding: 12px 16px 12px 12px;
   color: var(--color-foreground);
-  animation: preview-card-appear 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: preview-card-appear 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
   animation-delay: var(--preview-delay, 0ms);
 }
 @keyframes preview-card-appear {
