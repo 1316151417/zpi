@@ -58,19 +58,8 @@ export function slashSuggestions(suggestions: readonly InputSuggestion[], query:
     { label: "指令", options: commands, offset: 0 },
     { label: "技能", options: skills, offset: commands.length },
     { label: "子智能体", options: subagents, offset: commands.length + skills.length },
-  ];
-  const options = [...commands, ...skills, ...subagents];
-  let selectedIndex = 0;
-  let best = Number.POSITIVE_INFINITY;
-  if (normalized)
-    options.forEach((suggestion, index) => {
-      const score = suggestionScore(suggestion, normalized);
-      if (score < best) {
-        best = score;
-        selectedIndex = index;
-      }
-    });
-  return { commands, skills, subagents, sections, options, selectedIndex };
+  ].filter((section) => section.options.length > 0);
+  return { sections, options: sections.flatMap((section) => section.options) };
 }
 
 export function slashTokenEnd(text: string, end: number, query: string, name: string): number {

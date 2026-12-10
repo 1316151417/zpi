@@ -43,14 +43,13 @@ it("preserves built-in/custom catalog order, groups skills after commands and ex
   expect(customCommandNames(catalog)).toEqual(["init", "compact", "review"]);
 });
 
-it("uses stable fuzzy name/description/hint matching and selects the strongest result across groups", () => {
+it("ranks fuzzy matches within each group and keeps matching commands first", () => {
   const catalog = [command("audit", "Review sources"), command("code-review"), skill("review")];
   const result = slashSuggestions(catalog, " ReV ");
   expect(result.options.map((item) => item.name)).toEqual(["code-review", "audit", "review"]);
-  expect(result.selectedIndex).toBe(2);
   expect(slashSuggestions(catalog, "crvw").options.map((item) => item.name)).toEqual(["code-review"]);
   expect(
-    slashSuggestions([{ ...command("audit"), argumentHint: "[target scope]" }], "scope").commands,
+    slashSuggestions([{ ...command("audit"), argumentHint: "[target scope]" }], "scope").options,
   ).toHaveLength(1);
   expect(slashSuggestions(catalog, "missing").options).toEqual([]);
 });
@@ -70,7 +69,7 @@ it("renders only catalogued custom command chips with canonical slash text and a
   expect(displayReferences("/unknown")).toEqual([]);
   expect(displayReferences("/tools/review scope", ["tools/review"])[0]?.markdown).toBe("/tools/review");
   expect(displayReferences("/tools:review scope", ["tools/review"])[0]?.label).toBe("tools/review");
-  expect(slashSuggestions([command("tools/review")], "tools:rev").commands).toHaveLength(1);
+  expect(slashSuggestions([command("tools/review")], "tools:rev").options).toHaveLength(1);
   for (const name of ["_review", "-review"])
     expect(displayReferences(`/${name}`, [name])[0]?.markdown).toBe(`/${name}`);
   expect(displayReferences("[file](/review)", ["review"])).toHaveLength(1);
@@ -108,7 +107,7 @@ it("at mentions search only agents, rank names before descriptions and keep all 
   expect(filterSubagentSuggestions(chinese, "浏器")).toEqual([]);
 });
 
-it("keeps Commands, Skills and Subagents sections in order, including empty sections", () => {
+it("omits empty sections and keeps option offsets in display order", () => {
   const catalog = [agent("Explore"), skill("review"), command("review"), agent("reviewer")];
   const result = slashSuggestions(catalog, "");
   expect(result.options.map((item) => item.group)).toEqual(["命令", "Skill", "子智能体", "子智能体"]);
@@ -125,21 +124,22 @@ it("keeps Commands, Skills and Subagents sections in order, including empty sect
     emptySkills.sections.map((section) => [section.label, section.offset, section.options.length]),
   ).toEqual([
     ["指令", 0, 1],
-    ["技能", 1, 0],
     ["子智能体", 1, 1],
   ]);
-  expect(slashSuggestions([], "").sections.map((section) => section.options)).toEqual([[], [], []]);
+  expect(slashSuggestions(catalog, "explore").sections).toEqual([
+    { label: "子智能体", offset: 0, options: [catalog[0]] },
+  ]);
+  expect(slashSuggestions([], "").sections).toEqual([]);
 });
 
-it("selects the strongest subagent match without changing group order or canonical insertion", () => {
+it("keeps subagent matches after skills with canonical insertion", () => {
   const result = slashSuggestions(
     [command("audit", "Review code"), skill("code-review"), agent("Review")],
     "rev",
   );
   expect(result.options.map((item) => item.name)).toEqual(["audit", "code-review", "Review"]);
-  expect(result.selectedIndex).toBe(2);
-  expect(result.options[result.selectedIndex].insert).toBe("@Review ");
-  expect(slashSuggestions([agent("Explore")], "agent").subagents).toHaveLength(1);
+  expect(result.options[2].insert).toBe("@Review ");
+  expect(slashSuggestions([agent("Explore")], "agent").options).toHaveLength(1);
   expect(slashTokenEnd("/Review rest", 4, "Rev", "Review")).toBe(7);
 });
 

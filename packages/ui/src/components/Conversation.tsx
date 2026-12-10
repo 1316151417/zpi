@@ -2115,8 +2115,8 @@ export function ChatComposer({
     [inputQuery, suggestions, sessionCatalog, sessionId, slash],
   );
   useLayoutEffect(() => {
-    if (inputQuery?.trigger === "/") setHighlighted(slash.selectedIndex);
-  }, [inputQuery?.trigger, slash]);
+    if (inputQuery?.trigger === "/") setHighlighted((index) => (index < slash.options.length ? index : 0));
+  }, [inputQuery?.trigger, slash.options.length]);
   const menuOpen = Boolean(inputQuery);
   const insertAt = (suggestion: InputSuggestion, start: number, end: number) => {
     const inserted = suggestion.insert;
@@ -2662,15 +2662,18 @@ export function ChatComposer({
             <SuggestionOptions
               selectedIndex={highlighted}
               options={matches}
+              slashQuery={inputQuery?.trigger === "/" ? inputQuery.query : undefined}
               label={sessionsEnabled ? "会话" : inputQuery?.trigger === "$" ? "技能" : "指令"}
             >
               {sessionError && <p role="alert">{sessionError}</p>}
               {sessionLoading && <p role="status">正在加载…</p>}
-              {!matches.length && inputQuery?.trigger !== "/" && !sessionError && !sessionLoading && (
+              {!matches.length && !sessionError && !sessionLoading && (
                 <p>
                   {sessionsEnabled
                     ? "没有匹配的近期会话"
-                    : `暂无匹配${inputQuery?.trigger === "$" ? "技能" : "指令"}`}
+                    : inputQuery?.trigger === "$"
+                      ? "暂无匹配技能"
+                      : "暂无匹配结果"}
                 </p>
               )}
               {(inputQuery?.trigger === "/"
@@ -2679,7 +2682,6 @@ export function ChatComposer({
               ).map((section) => (
                 <Fragment key={section.label}>
                   {section.label && <div className="command-section-title">{section.label}</div>}
-                  {section.label && !section.options.length && <p>暂无匹配{section.label}</p>}
                   {section.options.map((suggestion, index) => (
                     <button
                       key={`${suggestion.group}:${suggestion.insert}`}

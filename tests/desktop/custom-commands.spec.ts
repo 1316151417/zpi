@@ -81,6 +81,49 @@ test("commands settings create, search, persist switches, edit conflicts, and co
   }
 });
 
+test("slash searches start at the first visible option and omit empty groups", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-slash-groups-"));
+  let app: ElectronApplication | undefined;
+  try {
+    const project = join(dir, "project");
+    const commands = join(project, ".zpi", "commands");
+    await mkdir(commands, { recursive: true });
+    await writeFile(join(commands, "simple-express.md"), "写清楚。");
+    for (const name of ["simplify", "ke-db"]) {
+      const path = join(dir, ".agents", "skills", name);
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "SKILL.md"), `---\nname: ${name}\ndescription: 示例技能\n---\n示例`);
+    }
+    app = await launchDesktop({ dir, project, url: "" });
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    const editor = page.getByLabel("消息", { exact: true });
+    const panel = page.getByRole("listbox", { name: "指令", exact: true });
+    const selected = panel.getByRole("option", { selected: true }).locator("strong");
+    await expect(editor).toBeFocused();
+    await editor.fill("/");
+    await expect(selected).toHaveText("/init");
+    await editor.pressSequentially("sim");
+    await expect(selected).toHaveText("/simple-express");
+    await editor.press("ArrowDown");
+    await expect(selected).toHaveText("$simplify");
+    await editor.pressSequentially("p");
+    await expect(selected).toHaveText("/simple-express");
+    await editor.press("Tab");
+    await expect(editor.locator(".inline-mention.command")).toHaveText("simple-express");
+    await editor.fill("/ke");
+    await expect(panel.locator(".command-section-title").filter({ hasText: "指令" })).toHaveCount(0);
+    await expect(selected).toHaveText("$ke-db");
+    await editor.press("Enter");
+    await expect(editor.locator(".inline-mention.skill")).toHaveText("ke-db");
+    await editor.fill("/zzzzzzzz");
+    await expect(panel).toHaveText("暂无匹配结果");
+    await expect(panel.getByRole("option")).toHaveCount(0);
+  } finally {
+    await runCleanup([() => app?.close(), () => rm(dir, { recursive: true, force: true })]);
+  }
+});
+
 test("project commands appear in slash picker, insert without sending, and execute in their session", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-commands-composer-"));
   const project = join(dir, "project");
@@ -212,7 +255,7 @@ test("subagent slash selection inserts a canonical chip without sending or spawn
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("/Fixture");
     const slash = page.getByRole("listbox", { name: "指令", exact: true });
-    await expect(slash.locator(".command-section-title")).toHaveText(["指令", "技能", "子智能体"]);
+    await expect(slash.locator(".command-section-title")).toHaveText(["子智能体"]);
     const option = slash.getByRole("option", { name: /^Fixture-reviewer/ });
     await expect(option).toBeVisible();
     await expect(option).toHaveAttribute("aria-selected", "true");

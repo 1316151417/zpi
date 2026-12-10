@@ -7,11 +7,13 @@ export function SuggestionOptions({
   options,
   children,
   label,
+  slashQuery,
 }: {
   selectedIndex: number;
   options: readonly unknown[];
   children: ReactNode;
   label?: string;
+  slashQuery?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [mask, setMask] = useState<string>();
@@ -30,14 +32,16 @@ export function SuggestionOptions({
     const element = root.current;
     if (!element) return;
     const option = element.querySelectorAll<HTMLElement>('[role="option"]')[selectedIndex];
-    if (option) {
+    if (slashQuery !== undefined && selectedIndex === 0) {
+      element.scrollTop = 0;
+    } else if (option) {
       const viewport = element.getBoundingClientRect();
       const row = option.getBoundingClientRect();
       if (row.top < viewport.top) element.scrollTop += row.top - viewport.top;
       else if (row.bottom > viewport.bottom) element.scrollTop += row.bottom - viewport.bottom;
     }
     updateMask();
-  }, [selectedIndex, options]);
+  }, [selectedIndex, options, slashQuery]);
   useLayoutEffect(() => {
     const observer = new ResizeObserver(updateMask);
     if (root.current) observer.observe(root.current);
