@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
+import type { SubagentSummary } from "@zpi-dev/builtin-plugins/collaboration/types";
 import { prepareTaskOutputArguments } from "@zpi-dev/builtin-plugins/tasks/controls";
-import { SessionManager } from "@zpi-dev/coding-agent";
+import { type PluginSnapshot, SessionManager } from "@zpi-dev/coding-agent";
 import { expect, test } from "vitest";
 import { chunk, done, fakeModel, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
@@ -27,9 +28,9 @@ const adapt = (text: string) =>
     .replaceAll("Use Bash ONLY", "Use bash ONLY")
     .replaceAll("Write report/", "write report/");
 
-test.each(["general-purpose", "Explore"].flatMap((name) => [false, true].map((codex) => ({ name, codex }))))(
-  "sends the $name child prompt with Codex guidance=$codex to the model",
-  async ({ name, codex }) => {
+test.each(["general-purpose", "Explore"])(
+  "uses Codex delegation guidance when launching %s",
+  async (name) => {
     const f = await fixture((body, response) => {
       const tools = body.tools as { function: { name: string } }[];
       const rows = body.messages as { role: string; content: string }[];
@@ -60,14 +61,12 @@ test.each(["general-purpose", "Explore"].flatMap((name) => [false, true].map((co
         done(response);
       }
     });
-    f.settings.setPluginOptions("zpi.collaboration", { promptPreset: codex ? "codex" : "default" });
     await run(f, "Use a subagent to research");
     const parent = f.server.requests[0];
     const parentInstructions = (parent.messages as { role: string; content: string }[])
       .filter((row) => ["system", "developer"].includes(row.role))
       .map((row) => row.content)
       .join("\n");
-    expect(parentInstructions).not.toContain(adapt(reference.agent));
     expect(parentInstructions).not.toContain("- Agent:");
     const task = f.host.plugins.collaboration.list(f.session.id)[0];
     const child = f.server.requests.find(
@@ -87,35 +86,30 @@ test.each(["general-purpose", "Explore"].flatMap((name) => [false, true].map((co
       }[]
     ).map((entry) => entry.function);
     const description = parentTools.find((entry) => entry.name === "Agent")?.description ?? "";
-    if (codex) {
-      expect(description).toContain(
-        "Do not launch subagents unless the user or applicable AGENTS.md/skill instructions explicitly ask",
-      );
-      expect(description).toContain(
-        "Requests for depth, thoroughness, research, investigation, or detailed codebase analysis do not count as permission",
-      );
-      expect(description).toContain("Do not delegate urgent blocking work");
-      expect(description).toContain("Do not duplicate work");
-      expect(description).toContain("do meaningful non-overlapping work immediately");
-      for (const capability of [
-        "<system-reminder>",
-        "run_in_background: true",
-        "subagent_type",
-        ".zpi/agents/*.md",
-        "SendMessage",
-        "TaskOutput",
-        "agents share the workspace",
-      ])
-        expect(description).toContain(capability);
-      expect(description).not.toContain("forked workspace");
-      expect(parentInstructions).toContain("Handles self-contained implementation, debugging, and research");
-      expect(parentInstructions).toContain("Read-only codebase exploration for a bounded question");
-      expect(parentInstructions).not.toContain("not confident that you will find the right match");
-    } else {
-      expect(description).toBe(adapt(reference.agent));
-      expect(parentInstructions).toContain("not confident that you will find the right match");
-      expect(parentInstructions).toContain("when answering means sweeping many files");
-    }
+    expect(parentInstructions).not.toContain(description);
+    expect(description).toContain(
+      "Do not launch subagents unless the user or applicable AGENTS.md/skill instructions explicitly ask",
+    );
+    expect(description).toContain(
+      "Requests for depth, thoroughness, research, investigation, or detailed codebase analysis do not count as permission",
+    );
+    expect(description).toContain("Do not delegate urgent blocking work");
+    expect(description).toContain("Do not duplicate work");
+    expect(description).toContain("do meaningful non-overlapping work immediately");
+    for (const capability of [
+      "<system-reminder>",
+      "run_in_background: true",
+      "subagent_type",
+      ".zpi/agents/*.md",
+      "SendMessage",
+      "TaskOutput",
+      "agents share the workspace",
+    ])
+      expect(description).toContain(capability);
+    expect(description).not.toContain("forked workspace");
+    expect(parentInstructions).toContain("Handles self-contained implementation, debugging, and research");
+    expect(parentInstructions).toContain("Read-only codebase exploration for a bounded question");
+    expect(parentInstructions).not.toContain("not confident that you will find the right match");
     for (const [tool, key] of [
       ["SendMessage", "sendMessage"],
       ["TaskStop", "taskStop"],
@@ -202,44 +196,59 @@ test("new installations use Codex guidance without a saved preset", async () => 
   );
 });
 
-test("persists Codex guidance and snapshots its mode on first send, including restored sessions", async () => {
-  const f = await fixture();
-  const description = () => {
-    const tools = f.server.requests.at(-1)?.tools as { function: { name: string; description: string } }[];
-    return tools.find((tool) => tool.function.name === "Agent")?.function.description ?? "";
-  };
-  const codexRule = "Do not launch subagents unless";
-  f.settings.setPluginOptions("zpi.collaboration", { promptPreset: "default" });
-  await run(f, "original chat");
-  expect(description()).toBe(adapt(reference.agent));
-  const draft = await f.host.createSession(null);
-  f.settings.setPluginOptions("zpi.collaboration", { promptPreset: "codex" });
-  expect(f.host.listTools().find((tool) => tool.name === "Agent")?.description).toContain(codexRule);
-  expect((await f.host.previewPrompt()).prompt).toContain(
-    "Read-only codebase exploration for a bounded question",
-  );
-  await f.host.startRun({ sessionId: draft.id, text: "first send after enabling" });
-  await f.host.activeRuns.get(draft.id)?.done;
-  expect(description()).toContain(codexRule);
-  f.settings.setPluginOptions("zpi.collaboration", { promptPreset: "default" });
-  await f.host.startRun({ sessionId: draft.id, text: "keep Codex guidance" });
-  await f.host.activeRuns.get(draft.id)?.done;
-  expect(description()).toContain(codexRule);
-  await f.host.close();
-  const settings = new SettingsStore(f.dir, codec);
-  expect(settings.get().plugins.options["zpi.collaboration"]?.promptPreset === "codex").toBe(false);
-  settings.setPluginOptions("zpi.collaboration", { promptPreset: "codex" });
-  const host = new SessionHost(f.dir, settings, f.resources, f.workspace, undefined);
-  await host.init();
-  cleanup.push(() => host.close());
-  for (const [sessionId, codex] of [
-    [f.session.id, false],
-    [draft.id, true],
-  ] as const) {
-    await host.startRun({ sessionId, text: "continue after restart" });
-    await host.activeRuns.get(sessionId)?.done;
-    expect(description().includes(codexRule)).toBe(codex);
-    const messages = JSON.stringify(f.server.requests.at(-1)?.messages);
-    expect(messages.includes("not confident that you will find the right match")).toBe(!codex);
-  }
-});
+test.each(["default", "codex"])(
+  "upgrades the saved %s preset and resumes with Codex guidance",
+  async (preset) => {
+    const f = await fixture();
+    const id = "zpi.collaboration";
+    await run(f, "original conversation");
+    const task = f.settings.state.getTask(f.session.id);
+    if (!task) throw new Error("Missing task");
+    const config = structuredClone(task.frozenConfiguration) as {
+      plugins: PluginSnapshot[];
+      resources: { builtin: { agents: SubagentSummary[] } };
+    };
+    const plugin = config.plugins.find((plugin) => plugin.id === id);
+    if (!plugin) throw new Error("Missing collaboration plugin");
+    plugin.version = "1";
+    plugin.options = { promptPreset: preset };
+    const agents = config.resources.builtin.agents;
+    const explore = agents.find((agent) => agent.id === "built-in:Explore");
+    if (!explore) throw new Error("Missing built-in Explore");
+    explore.description = "Legacy built-in role guidance";
+    agents.push({
+      id: "user:reviewer",
+      name: "reviewer",
+      scope: "user",
+      enabled: true,
+      description: "Saved custom role",
+    });
+    f.settings.state.upsertTask({ ...task, frozenConfiguration: config });
+    const plugins = f.settings.setPluginEnabled(id, false).plugins;
+    f.settings.state.setSetting("app", {
+      ...f.settings.state.getSetting<object>("app"),
+      plugins: { ...plugins, options: { ...plugins.options, [id]: { promptPreset: preset } } },
+    });
+    await f.host.close();
+    const settings = new SettingsStore(f.dir, codec, f.settings.state);
+    expect(settings.get().plugins.options[id]).toBeUndefined();
+    expect(settings.get().plugins.enabled[id]).toBe(false);
+    const host = new SessionHost(f.dir, settings, f.resources, f.workspace);
+    cleanup.push(() => host.close());
+    await host.init();
+    expect(host.listTools().some((tool) => tool.name === "Agent")).toBe(false);
+    await host.startRun({ sessionId: f.session.id, text: "continue after upgrade" });
+    await host.activeRuns.get(f.session.id)?.done;
+    expect(host.getSessionSnapshot(f.session.id).view.runs.at(-1)?.status).toBe("completed");
+    const request = f.server.requests.at(-1);
+    const tools = request?.tools as { function: { name: string; description: string } }[];
+    expect(tools.find((tool) => tool.function.name === "Agent")?.function.description).toContain(
+      "Do not launch subagents unless",
+    );
+    const instructions = host.plugins.collaboration.listing(f.session.id);
+    expect(instructions).toContain("Read-only codebase exploration for a bounded question");
+    expect(instructions).not.toContain("Legacy built-in role guidance");
+    expect(instructions).toContain("Saved custom role");
+    expect(JSON.stringify(request?.messages)).toContain("Saved custom role");
+  },
+);

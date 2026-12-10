@@ -39,11 +39,9 @@ test("plugin settings manage init while existing sessions retain frozen commands
       "联网搜索",
       "子智能体协作",
       "后台命令",
-      "记忆策略",
+      "短记忆",
       "会话标题",
       "任务通知",
-      "记忆模式",
-      "协作提示预设",
     ]);
     await page.getByRole("checkbox", { name: "项目初始化", exact: true }).uncheck();
     await expect(page.getByRole("checkbox", { name: "项目初始化", exact: true })).toBeEnabled();
@@ -55,16 +53,6 @@ test("plugin settings manage init while existing sessions retain frozen commands
     }, oldId);
     expect(commands.old).toContain("init");
     expect(commands.current).not.toContain("init");
-    await page.getByRole("combobox", { name: "记忆模式", exact: true }).click();
-    await page.getByRole("option", { name: "长期记忆", exact: true }).click();
-    await expect
-      .poll(() =>
-        page.evaluate(async () => {
-          const result = await window.zpi.getMemorySettings();
-          return result.ok && result.value.long;
-        }),
-      )
-      .toBe(true);
     await expect(page.getByRole("checkbox", { name: "向用户提问", exact: true })).toBeChecked();
     await expect(page.getByRole("checkbox", { name: "后台命令", exact: true })).toBeChecked();
     await expect(page.getByRole("button", { name: "扩展能力", exact: true })).toHaveCount(0);
@@ -89,35 +77,31 @@ test("plugin settings and feature tabs share memory, notification and collaborat
     const page = await app.firstWindow();
     const tab = (name: string) => page.getByRole("button", { name, exact: true }).click();
     const plugin = (name: string) => page.getByRole("checkbox", { name, exact: true });
-    const mode = page.getByRole("combobox", { name: "记忆模式", exact: true });
     const short = page.getByRole("switch", { name: "短记忆", exact: true });
     await tab("设置");
     await tab("插件");
-    await expect(plugin("记忆策略")).toBeChecked();
-    await expect(mode).toHaveText("短记忆");
-    await expect(mode).toBeEnabled();
+    await expect(plugin("短记忆")).toBeChecked();
     await tab("记忆");
     await expect(short).toBeChecked();
     await short.click();
     await expect(short).not.toBeChecked();
     await expect(short).toBeEnabled();
     await tab("插件");
-    await expect(mode).toHaveText("关闭");
+    await expect(plugin("短记忆")).not.toBeChecked();
     await tab("记忆");
     await short.click();
     await expect(short).toBeChecked();
     await expect(short).toBeEnabled();
     await tab("插件");
-    await expect(mode).toHaveText("短记忆");
-    await plugin("记忆策略").uncheck();
-    await expect(mode).toHaveText("关闭");
-    await expect(mode).toBeDisabled();
+    await expect(plugin("短记忆")).toBeChecked();
+    await plugin("短记忆").uncheck();
+    await expect(plugin("短记忆")).not.toBeChecked();
     await tab("记忆");
     await expect(short).not.toBeChecked();
-    await expect(page.getByRole("switch", { name: "长期记忆", exact: true })).not.toBeChecked();
+    await expect(page.getByRole("switch", { name: "长期记忆", exact: true })).toHaveCount(0);
     await tab("插件");
-    await plugin("记忆策略").check();
-    await expect(mode).toHaveText("短记忆");
+    await plugin("短记忆").check();
+    await expect(plugin("短记忆")).toBeChecked();
 
     await plugin("任务通知").uncheck();
     await expect(plugin("任务通知")).toBeEnabled();
@@ -135,25 +119,17 @@ test("plugin settings and feature tabs share memory, notification and collaborat
     const collaboration = page.getByRole("switch", { name: "启用子智能体", exact: true });
     await expect(collaboration).not.toBeChecked();
     await collaboration.check();
-    const codex = page.getByRole("switch", { name: "Codex 子智能体提示", exact: true });
-    await codex.check();
+    await expect(page.getByRole("switch", { name: "Codex 子智能体提示", exact: true })).toHaveCount(0);
     await tab("插件");
-    const preset = page.getByRole("combobox", { name: "协作提示预设", exact: true });
     await expect(plugin("子智能体协作")).toBeChecked();
-    await expect(preset).toHaveText("Codex");
-    await preset.click();
-    await page.getByRole("option", { name: "默认", exact: true }).click();
-    await expect(preset).toBeEnabled();
-    await tab("子智能体");
-    await expect(codex).not.toBeChecked();
+    await expect(page.getByRole("combobox", { name: "协作提示预设", exact: true })).toHaveCount(0);
 
     await page.reload();
     await tab("设置");
     await tab("插件");
-    await expect(mode).toHaveText("短记忆");
+    await expect(plugin("短记忆")).toBeChecked();
     await expect(plugin("任务通知")).toBeChecked();
     await expect(plugin("子智能体协作")).toBeChecked();
-    await expect(preset).toHaveText("默认");
   } finally {
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }

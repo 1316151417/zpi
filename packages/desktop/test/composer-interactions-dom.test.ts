@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatComposer, Conversation } from "../../ui/src/components/Conversation.tsx";
+import { ConversationQueuePanel } from "../../ui/src/components/ConversationQueuePanel.tsx";
 import { SelectionReferenceChip } from "../../ui/src/components/ConversationSelections.tsx";
 import { useComposerCommand } from "../../ui/src/components/composer-commands.ts";
 import { ComposerDraftStore } from "../../ui/src/components/InputContext.tsx";
@@ -483,6 +484,46 @@ it.each(["immediate", "guide"] as const)(
     );
   },
 );
+
+it("a queued command can be sent once the run ends in guide mode", async () => {
+  const sendNow = vi.fn(async () => {});
+  const action = async () => {};
+  const render = (busy: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(ConversationQueuePanel, {
+          busy,
+          interactionBehavior: "guide",
+          queue: {
+            autoDrain: false,
+            items: [
+              {
+                id: "command",
+                text: "/compact",
+                state: "queued",
+                attachments: [],
+                fileReferences: [],
+                selection: { provider: "fake", modelId: "fake", reasoning: "none" },
+              },
+            ],
+          },
+          actions: { sendNow, remove: action, edit: action, move: action, resume: action },
+          onError: (error) => {
+            throw error;
+          },
+        }),
+      ),
+    );
+  await render(true);
+  const button = element("button.queue-now") as HTMLButtonElement;
+  expect(button.textContent).toBe("引导");
+  expect(button.disabled).toBe(true);
+  await render(false);
+  expect(button.textContent).toBe("发送");
+  expect(button.disabled).toBe(false);
+  await act(async () => button.click());
+  expect(sendNow).toHaveBeenCalledExactlyOnceWith("command", "guide");
+});
 
 it("repeated normal-chat send failures reopen the details for a fresh interval", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -538,7 +538,6 @@ async function launch(): Promise<void> {
         setHookEnabled: 2,
         deleteHook: 1,
         importLocalPlugin: 0,
-        setPluginOptions: 2,
         respondToQuestion: 3,
         snoozeQuestion: 2,
         createSideChat: 1,
@@ -614,7 +613,6 @@ async function launch(): Promise<void> {
         listSessions: 1,
         listRecentSessions: 0,
         searchTasks: 2,
-        getTaskSearchChanges: 1,
         searchWorkspaceFiles: 2,
         cancelWorkspaceFileSearch: 1,
         listSessionMentions: 1,
@@ -640,11 +638,7 @@ async function launch(): Promise<void> {
         abortRun: 1,
         retryModelRequest: 1,
         getSettings: 0,
-        getMemorySettings: 0,
-        saveMemorySettings: 1,
         getMemoryStatus: 1,
-        checkMemoryNow: 1,
-        clearLongMemory: 0,
         openMemoryFile: 3,
         updateShortcuts: 1,
         setShortcutCapture: 1,
@@ -702,9 +696,7 @@ async function launch(): Promise<void> {
           value = await host.plugins.background.read(string(0), string(1));
           break;
         case "setPluginEnabled":
-          settings.setPluginEnabled(string(0), args[1] as boolean);
-          await host.refreshPluginSettings();
-          value = settings.get();
+          value = settings.setPluginEnabled(string(0), args[1] as boolean);
           break;
         case "getLocalPlugins":
           value = host.localPlugins
@@ -760,11 +752,6 @@ async function launch(): Promise<void> {
           } else value = settings.get();
           break;
         }
-        case "setPluginOptions":
-          settings.setPluginOptions(string(0), args[1] as import("@zpi-dev/ai").JsonObject);
-          await host.refreshPluginSettings();
-          value = settings.get();
-          break;
         case "respondToQuestion":
           host.plugins.questions.respond(
             string(0),
@@ -1134,9 +1121,6 @@ async function launch(): Promise<void> {
         case "listSessions":
           value = host.listSessions(string(0));
           break;
-        case "getTaskSearchChanges":
-          value = await host.getTaskSearchChanges(string(0));
-          break;
         case "searchTasks":
           value = host.searchTasks(string(0), args[1] === null ? null : string(1));
           break;
@@ -1147,8 +1131,6 @@ async function launch(): Promise<void> {
               "query",
               "requestId",
               "rootPath",
-              "filesOnly",
-              "limit",
               "continuation",
             ]) as unknown as import("../shared/workspace-files.ts").WorkspaceFileSearchInput,
             window.webContents.id,
@@ -1332,26 +1314,12 @@ async function launch(): Promise<void> {
         case "getSettings":
           value = settings.get();
           break;
-        case "getMemorySettings":
-          value = settings.getMemorySettings();
-          break;
-        case "saveMemorySettings":
-          value = await host.saveMemorySettings(
-            args[0] as import("@zpi-dev/builtin-plugins/memory/types").MemorySettings,
-          );
-          break;
         case "getMemoryStatus":
           value = await host.plugins.getMemoryStatus(sessionContext());
           break;
-        case "checkMemoryNow":
-          value = await host.plugins.checkMemoryNow(sessionContext());
-          break;
-        case "clearLongMemory":
-          value = await host.plugins.clearLongMemory();
-          break;
         case "openMemoryFile": {
           const result = await host.plugins.openMemoryFile(sessionContext(), string(1), string(2));
-          if (result.exists && (args[2] === "edit" || args[1] === "long")) await openFile(result.path);
+          if (result.exists && args[2] === "edit") await openFile(result.path);
           value = result;
           break;
         }
@@ -1450,8 +1418,6 @@ async function launch(): Promise<void> {
           "completeChatGPTLogin",
           "disconnectChatGPT",
           "setPluginEnabled",
-          "setPluginOptions",
-          "saveMemorySettings",
           "importLocalPlugin",
         ].includes(method)
       ) {

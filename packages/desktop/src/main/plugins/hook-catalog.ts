@@ -11,9 +11,8 @@ export function pluginHookGroups(
 ): PluginHookGroup[] {
   return [...builtinPluginCatalog, ...local].flatMap((plugin) => {
     const builtin = builtinPluginCatalog.some((entry) => entry.id === plugin.id);
-    const snapshot = { ...plugin, options: settings.options[plugin.id] ?? plugin.options };
     const hooks = builtin
-      ? builtinPluginHooks(snapshot).map(({ event, matcher, description }) => ({
+      ? builtinPluginHooks(plugin).map(({ event, matcher, description }) => ({
           event,
           matcher,
           type: "native" as const,

@@ -6,7 +6,7 @@
 .plugin-section {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 4px;
   min-width: 0;
 }
 .plugin-section-heading,
@@ -18,8 +18,6 @@
 }
 .plugin-settings .plugin-section-heading h2 {
   margin: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
 }
 .plugin-section-heading h2 span {
   margin-left: 4px;
@@ -33,9 +31,9 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 32px;
+  height: var(--settings-control-height);
   border: 1px solid var(--color-border);
-  border-radius: 8px;
+  border-radius: var(--settings-control-radius);
   padding: 0 12px;
   white-space: nowrap;
 }

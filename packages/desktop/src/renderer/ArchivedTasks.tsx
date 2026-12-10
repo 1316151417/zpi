@@ -6,6 +6,7 @@ import type { AutoArchiveResult, AutoArchiveSettings, SessionRecord } from "../s
 import { deleteSessionWithPanes } from "./pane-store.ts";
 import { SettingsHelp } from "./SettingsHelp.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { refresh, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
@@ -115,67 +116,56 @@ export function ArchivedTasks() {
         </div>
       </div>
       <section className="auto-archive-settings" aria-label="自动归档设置">
-        <div className="auto-archive-card">
-          <div className="auto-archive-row">
-            <span className="auto-archive-copy settings-label">
+        <div className="settings-group">
+          <div className="settings-row">
+            <span className="settings-label">
               <strong>自动归档旧会话</strong>
               <SettingsHelp
                 label="自动归档旧会话"
                 text="开启后，软件启动并恢复当前任务后会在后台检查一次，运行期间每 5 分钟再次检查。只归档最后活动时间超过保留期的会话；运行中、未读、置顶、当前打开、有草稿或排队输入的任务会跳过。"
               />
             </span>
-            <div className="auto-archive-control">
-              <label className="settings-switch auto-archive-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="自动归档旧会话"
-                  aria-checked={autoArchive.enabled}
-                  checked={autoArchive.enabled}
-                  disabled={busy || !settings}
-                  onChange={(e) => void saveAutoArchive({ ...autoArchive, enabled: e.currentTarget.checked })}
-                />
-                <span />
-              </label>
-            </div>
+            <SettingsSwitch
+              role="switch"
+              aria-label="自动归档旧会话"
+              checked={autoArchive.enabled}
+              disabled={busy || !settings}
+              onCheckedChange={(checked) => void saveAutoArchive({ ...autoArchive, enabled: checked })}
+            />
           </div>
-          <div className="auto-archive-row">
-            <span className="auto-archive-copy settings-label">
+          <div className="settings-row">
+            <span className="settings-label">
               <strong>归档保留时长</strong>
               <SettingsHelp
                 label="归档保留时长"
                 text="会话最后更新时间早于该时长后，才会进入自动归档候选。"
               />
             </span>
-            <div className="auto-archive-control">
-              <SettingsSelect
-                label="归档保留时长"
-                value={String(autoArchive.olderThanDays)}
-                options={archiveDayOptions}
-                disabled={busy || !settings}
-                onChange={(value) =>
-                  void saveAutoArchive({
-                    ...autoArchive,
-                    olderThanDays: Number(value) as AutoArchiveSettings["olderThanDays"],
-                  })
-                }
-              />
-            </div>
+            <SettingsSelect
+              label="归档保留时长"
+              value={String(autoArchive.olderThanDays)}
+              options={archiveDayOptions}
+              disabled={busy || !settings}
+              onChange={(value) =>
+                void saveAutoArchive({
+                  ...autoArchive,
+                  olderThanDays: Number(value) as AutoArchiveSettings["olderThanDays"],
+                })
+              }
+            />
           </div>
-          <div className="auto-archive-row">
-            <span className="auto-archive-copy settings-label">
+          <div className="settings-row">
+            <span className="settings-label">
               <strong>手动归档</strong>
               <SettingsHelp label="手动归档" text="按当前保留时长立即检查历史任务，无需开启自动归档。" />
             </span>
-            <div className="auto-archive-control">
-              <button
-                className="auto-archive-run"
-                disabled={busy || !settings}
-                onClick={() => void archiveNow()}
-              >
-                {archiving ? "正在归档…" : "立即归档"}
-              </button>
-            </div>
+            <button
+              className="auto-archive-run"
+              disabled={busy || !settings}
+              onClick={() => void archiveNow()}
+            >
+              {archiving ? "正在归档…" : "立即归档"}
+            </button>
           </div>
         </div>
         {archiving && (
@@ -247,9 +237,9 @@ export function ArchivedTasks() {
               <strong>{group.name}</strong>
               <span>{group.records.length} 个任务</span>
             </header>
-            <div className="archived-list">
+            <div className="settings-group archived-list">
               {group.records.map((r) => (
-                <div className="archived-row" key={r.id} data-session-id={r.id}>
+                <div className="settings-list-row archived-row" key={r.id} data-session-id={r.id}>
                   <div className="archived-copy">
                     <strong title={r.title}>{r.title}</strong>
                     <small>

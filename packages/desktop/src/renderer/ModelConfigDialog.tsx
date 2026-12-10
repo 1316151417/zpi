@@ -8,6 +8,7 @@ import { modelDefaults, modelDisplayName, reasoningModel, toPreset } from "../sh
 import { ModelConfigAdvanced } from "./ModelConfigAdvanced.tsx";
 import { ReasoningLevelEditor } from "./ReasoningLevelEditor.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { useDialogDismiss } from "./use-dialog-dismiss.ts";
 import { userErrorMessage } from "./user-error.ts";
 
@@ -154,27 +155,23 @@ export function ModelConfigDialog({
             <label className="model-smart-switch">
               <strong>智能配置</strong>
               <Help text="采用接口或 Pi 目录的推荐配置；修改参数后转为自定义配置。" />
-              <span className="settings-switch">
-                <input
-                  type="checkbox"
-                  aria-label="智能配置"
-                  checked={model.useRecommendedConfig ?? false}
-                  disabled={!currentRecommendation || saving}
-                  onChange={(event) =>
-                    setModel(
-                      event.target.checked && currentRecommendation
-                        ? draftModel({
-                            ...currentRecommendation,
-                            displayName: model.displayName,
-                            enabled: model.enabled,
-                            useRecommendedConfig: true,
-                          })
-                        : { ...model, useRecommendedConfig: false },
-                    )
-                  }
-                />
-                <span aria-hidden="true" />
-              </span>
+              <SettingsSwitch
+                aria-label="智能配置"
+                checked={model.useRecommendedConfig ?? false}
+                disabled={!currentRecommendation || saving}
+                onCheckedChange={(checked) =>
+                  setModel(
+                    checked && currentRecommendation
+                      ? draftModel({
+                          ...currentRecommendation,
+                          displayName: model.displayName,
+                          enabled: model.enabled,
+                          useRecommendedConfig: true,
+                        })
+                      : { ...model, useRecommendedConfig: false },
+                  )
+                }
+              />
             </label>
           </header>
           <div className="model-config-body">

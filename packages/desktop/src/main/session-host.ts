@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { assertSupportedOptions, contentText, isJsonObject, type Model } from "@zpi-dev/ai";
-import type { MemorySettings } from "@zpi-dev/builtin-plugins/memory/types";
+import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
 import {
   BuiltinPluginRuntime,
   InputPreemption,
@@ -37,7 +37,6 @@ import {
   parseInput,
   parseMentions,
   parseSessionLocator,
-  patchLineCounts,
   runSessionInput,
   type SessionContributions,
   SessionManager,
@@ -46,7 +45,6 @@ import {
   snapshotPlugins,
   supportedThinkingLevels,
   type TranscriptCopySource,
-  validatePluginSnapshot,
   validateTemplate,
   withPluginResources,
 } from "@zpi-dev/coding-agent";
@@ -75,7 +73,6 @@ import type {
   SessionControls,
   SessionRecord,
   SessionSnapshot,
-  TaskSearchChange,
   TaskSearchResult,
 } from "../shared/bridge.ts";
 import { availablePresets, taskPinLimit, toPreset, toThinking } from "../shared/config.ts";
@@ -107,6 +104,7 @@ import { modelRuntimeConfig } from "./model-runtime-config.ts";
 import { ConfiguredHooks } from "./plugins/configured-hooks.ts";
 import { pluginHookGroups } from "./plugins/hook-catalog.ts";
 import { LocalPlugins } from "./plugins/local-plugins.ts";
+import { upgradeSessionPlugins } from "./plugins/settings.ts";
 import { projectEvent, restoreView } from "./projection.ts";
 import { sessionActivityAt } from "./session-activity.ts";
 import {
@@ -347,7 +345,6 @@ export class SessionHost {
       directory: dir,
       homeDirectory: homeDir,
       storage: settings.state,
-      memorySettings: () => settings.getMemorySettings(),
       files: { preview: (id, path) => readFilePreview(this.workspaceInfo(id).cwd, path) },
       fetch: requestFetch,
       credentials: () => settings.getWebSearchApiKey(),
@@ -371,19 +368,9 @@ export class SessionHost {
               ? this.getControls(id).selection
               : settings.get().lastSelection;
         },
-        create: (selection) => {
-          if (!settings.isSelectionValid(selection))
-            throw new Error("configuration: 模型、提供商或思考强度不可用，请重新选择");
-          const runtime = new ModelRuntime(this.requestFetch);
-          this.configure(runtime, selection.provider, settings.snapshot(selection.provider));
-          const model = runtime.getModel(selection.provider, selection.modelId);
-          if (!model) throw new Error("configuration: 模型不存在");
-          return { runtime, model: withFastMode(model, selection.fastMode) };
-        },
       },
       sessions: {
         get: (id) => this.findRecord(id),
-        records: () => this.catalogRecords(null),
         cwd: (id) => this.cwd(this.record(id)),
         configuration: (id) => this.configuration(id),
         configure: (id, patch) => {
@@ -425,16 +412,8 @@ export class SessionHost {
           this.closingChildren.has(id) ||
           this.records.get(id)?.archivedAt != null,
         deleting: (id) => this.deleting.has(id),
-        changing: (id) => this.activeRuns.has(id) || this.updating.has(id) || this.deleting.has(id),
+        history: (id) => this.requiredIndex(id),
         blocked: (id) => this.blocked.has(id),
-        history: (id) =>
-          this.indexes.get(id) ?? {
-            // Memory discovery needs only the native watermark; restore content when a source is read.
-            snapshot: () => this.historyStorage.nativeSnapshot(this.record(id).id),
-            readReverse: (snapshot) => this.requiredIndex(id).readReverse(snapshot),
-            readRange: (start, end, snapshot, types) =>
-              this.requiredIndex(id).readRange(start, end, snapshot, types),
-          },
       },
       publish: (id, channel, event) => {
         const record = this.records.get(id);
@@ -786,12 +765,7 @@ export class SessionHost {
     );
     if (config.pluginsVersion !== 3 || !Array.isArray(config.plugins))
       throw new Error("Invalid session plugin format");
-    const identities = new Set<string>();
-    for (const plugin of config.plugins) {
-      validatePluginSnapshot(plugin);
-      if (identities.has(plugin.id)) throw new Error("Duplicate session plugin");
-      identities.add(plugin.id);
-    }
+    upgradeSessionPlugins(config);
     this.plugins.validate(config.plugins, (plugin) => this.validateCustomPlugin(plugin));
     validateTemplate(config.template);
     if (
@@ -1090,35 +1064,6 @@ export class SessionHost {
           )
         : [],
     }));
-  }
-  async getTaskSearchChanges(id: string): Promise<TaskSearchChange[]> {
-    const index = await this.prepareHistory(id);
-    const summaries = new Map<string, TaskSearchChange>();
-    const turns = Array.from(index.listRuns(), (run) => run.start.start).reverse();
-    const writes: FileChange[] = [];
-    let turn = -1;
-    for (const { change, offset } of index.fileChanges()) {
-      writes.push(change);
-      while (turn + 1 < turns.length && turns[turn + 1] <= offset) turn++;
-      summaries.set(change.path, {
-        path: change.path,
-        added: 0,
-        removed: 0,
-        lastTurnIndex: turn,
-        writeCount: (summaries.get(change.path)?.writeCount ?? 0) + 1,
-      });
-    }
-    for (const file of await this.allChanges(id, null, {}, writes)) {
-      const summary = summaries.get(file.path);
-      if (!summary) continue;
-      const counts = file.patch ? patchLineCounts(file.patch) : { additions: 0, deletions: 0 };
-      summary.added += counts.additions;
-      summary.removed += counts.deletions;
-    }
-    return [...summaries.values()].sort(
-      (a, b) =>
-        b.lastTurnIndex - a.lastTurnIndex || b.writeCount - a.writeCount || a.path.localeCompare(b.path),
-    );
   }
   searchWorkspaceFiles(id: string | null, input: WorkspaceFileSearchInput, owner = 0) {
     if (this.closing) throw new Error("busy: 应用正在关闭");
@@ -2113,14 +2058,6 @@ export class SessionHost {
       home: homedir(),
     };
   }
-  async saveMemorySettings(input: MemorySettings): Promise<MemorySettings> {
-    const saved = this.settings.saveMemorySettings(input);
-    await this.plugins.configure();
-    return saved;
-  }
-  async refreshPluginSettings(): Promise<void> {
-    await this.plugins.configure();
-  }
   private resourceLoader(id: string | null) {
     return new FileResourceLoader({
       projectDir: this.workspaceInfo(id).cwd,
@@ -2327,7 +2264,7 @@ export class SessionHost {
     const index = this.requiredIndex(id);
     const boundary = runId ? index.findRun(runId) : undefined;
     if (runId && !boundary) return [];
-    return Array.from(index.fileChanges(boundary), ({ change }) => change);
+    return Array.from(index.fileChanges(boundary));
   }
   private async allChanges(
     id: string,
@@ -2906,7 +2843,6 @@ export class SessionHost {
         await preserveEditedInput();
         await truncate();
       }
-      await this.plugins.historyChanged(id);
       this.sessions.get(id)?.dispose();
       this.sessions.delete(id);
       this.managers.delete(id);
@@ -3165,13 +3101,30 @@ export class SessionHost {
         let session = this.sessions.get(id);
         const sessionCreated = !session;
         if (!session) {
+          const preserveSystemContext =
+            !configuration.resources && messages().some((message) => message.role === "system");
+          // Pre-resource snapshots replay historical context verbatim. Withdraw the retired block alone.
+          if (
+            preserveSystemContext &&
+            !configuration.plugins.some((plugin) => plugin.id === desktopPluginIds.memory)
+          ) {
+            const key = JSON.stringify(["plugin", desktopPluginIds.memory, "memory"]);
+            const previous = messages().findLast(
+              (message) => message.role === "system" && Object.hasOwn(message.sections ?? {}, key),
+            );
+            if (previous?.role === "system" && previous.sections?.[key]) {
+              await manager.appendEntryAsync({
+                type: "message",
+                message: { role: "system", content: "", sections: { [key]: null }, timestamp: Date.now() },
+              });
+            }
+          }
           session = (
             await createAgentSession({
               cwd: this.cwd(record),
               agentDir: join(this.dir, "agent"),
               resourceLoader: this.sessionResourceLoader(id, configuration),
-              preserveSystemContext:
-                !configuration.resources && messages().some((message) => message.role === "system"),
+              preserveSystemContext,
               customInstructions: () => this.plugins.customInstructions(configuration),
               promptTemplate: () => configuration.template,
               projectName: () => this.workspaceInfo(id).projectName,
@@ -3582,7 +3535,6 @@ export class SessionHost {
       ),
     );
     for (const s of this.sessions.values()) await cleanup(() => s.dispose());
-    await cleanup(() => this.plugins.drain());
     await queueClose;
     await cleanup(() => this.historyStorage.close());
     this.indexes.clear();

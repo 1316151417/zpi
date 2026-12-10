@@ -17,10 +17,10 @@
 }
 .hooks-scope .settings-select-trigger {
   width: auto;
-  border-radius: 999px;
+  border-radius: var(--settings-control-radius);
   min-width: 0;
   max-width: 260px;
-  height: 32px;
+  height: var(--settings-control-height);
 }
 .hooks-count {
   border-left: 1px solid var(--color-border);
@@ -36,11 +36,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 256px;
+  width: var(--settings-control-width);
   max-width: 100%;
-  height: 40px;
+  height: var(--settings-control-height);
   border: 1px solid var(--color-border);
-  border-radius: 12px;
+  border-radius: var(--settings-control-radius);
   background: var(--color-surface);
   padding: 0 12px;
   color: var(--color-text-subtle);
@@ -71,11 +71,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
   min-width: 0;
-}
-.hook-row + .hook-row {
-  border-top: 1px solid var(--color-border);
 }
 .hook-icon {
   display: grid;
@@ -145,15 +141,9 @@ button.hook-row-copy:hover {
   flex-direction: column;
   gap: 16px;
 }
-.hook-form-heading h3 {
-  font-size: calc(var(--text-body) + 4px);
-  font-weight: 600;
-  line-height: 1.5;
-  margin: 0 0 4px;
-}
 .hook-form-heading p {
   color: var(--color-text-subtle);
-  margin: 0;
+  margin: 4px 0 0;
 }
 .hook-form-panel {
   border: 1px solid var(--color-border);
@@ -196,7 +186,7 @@ button.hook-row-copy:hover {
   padding: 8px 12px;
 }
 .hook-field > input {
-  height: 32px;
+  height: var(--settings-control-height);
 }
 .hook-field > textarea {
   field-sizing: content;
@@ -207,7 +197,7 @@ button.hook-row-copy:hover {
 .hook-field .settings-select-trigger {
   width: 100%;
   max-width: none;
-  height: 32px;
+  height: var(--settings-control-height);
 }
 .hook-field p {
   font-size: var(--text-small);
@@ -228,7 +218,7 @@ button.hook-row-copy:hover {
   font-size: var(--text-small);
 }
 .hook-form-scope .settings-select-trigger {
-  height: 28px;
+  height: var(--settings-control-height);
   width: auto;
   min-width: 0;
   max-width: 240px;
@@ -261,9 +251,9 @@ button.hook-row-copy:hover {
   padding-top: 4px;
 }
 .hook-cancel {
-  min-height: 32px;
+  min-height: var(--settings-control-height);
   padding: 0 12px;
-  border-radius: 8px;
+  border-radius: var(--settings-control-radius);
 }
 .hook-delete {
   display: flex;

@@ -296,7 +296,7 @@ test.each([true, false])(
     const commands = vi.spyOn(CustomCommandsStore.prototype, "list");
     const restored = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace);
     cleanup.push(() => restored.close());
-    const memory = vi.spyOn(restored.plugins.longMemory, "context");
+    const memory = vi.spyOn(restored.plugins.memory, "capture");
     try {
       await restored.init();
       expect((await restored.listSessionSkills(f.session.id)).skills).toMatchObject([

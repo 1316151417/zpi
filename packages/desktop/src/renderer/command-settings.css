@@ -40,7 +40,7 @@
   line-height: 18px;
 }
 .command-scope-count strong small,
-.command-installed-header h3 small {
+.command-installed-header h2 small {
   margin-left: 5px;
 }
 .settings-screen .command-scope {
@@ -49,10 +49,10 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 9px;
+  height: var(--settings-control-height);
+  padding: 0 12px;
   border: 1px solid var(--color-border);
-  border-radius: 999px;
+  border-radius: var(--settings-control-radius);
   font-size: var(--text-body);
   background: transparent;
   white-space: nowrap;
@@ -64,11 +64,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 256px;
-  height: 36px;
+  width: var(--settings-control-width);
+  height: var(--settings-control-height);
   padding: 0 12px;
   border: 1px solid var(--color-border);
-  border-radius: 12px;
+  border-radius: var(--settings-control-radius);
   background: var(--color-input);
   color: var(--color-text-subtle);
 }
@@ -94,10 +94,6 @@
   line-height: 28px;
   font-weight: 500;
 }
-.command-settings > h3 {
-  font-size: var(--text-title);
-  font-weight: 600;
-}
 .command-header-actions {
   display: flex;
   align-items: center;
@@ -108,21 +104,16 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 28px;
-  padding: 0 8px;
-  border-radius: 8px;
+  padding: 0 12px;
+  border-radius: var(--settings-control-radius);
   background: var(--color-primary);
   color: var(--color-on-primary);
   font-size: var(--text-body);
   font-weight: 500;
+  height: var(--settings-control-height);
 }
 .command-new:disabled {
   opacity: 0.45;
-}
-.command-list {
-  overflow: hidden;
-  border-radius: 12px;
-  background: var(--color-surface);
 }
 .command-row {
   display: flex;
@@ -131,7 +122,7 @@
   padding-right: 16px;
 }
 .command-row + .command-row {
-  border-top: 1px solid color-mix(in srgb, var(--color-border) 50%, transparent);
+  border-top: 1px solid var(--color-border);
 }
 .command-row:hover {
   background: var(--color-fill-hover);
@@ -142,10 +133,11 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  padding: 12px 0 12px 16px;
+  padding: 6px 0 6px 16px;
   text-align: left;
   border-radius: 0;
   background: transparent;
+  min-height: var(--settings-row-height);
 }
 .command-avatar {
   display: flex;
@@ -188,8 +180,9 @@
   color: var(--color-text-subtle);
 }
 .command-empty .command-new {
-  min-height: 32px;
-  padding: 0 10px;
+  padding: 0 12px;
+  height: var(--settings-control-height);
+  border-radius: var(--settings-control-radius);
 }
 .command-empty h3 {
   color: var(--color-text);
@@ -226,7 +219,7 @@
   font-weight: 400;
 }
 .settings-screen .command-form input {
-  height: 32px;
+  height: var(--settings-control-height);
   padding: 6px 12px;
 }
 .settings-screen .command-form textarea {
@@ -264,9 +257,9 @@
   margin-top: 4px;
 }
 .command-form-actions > button {
-  min-height: 32px;
+  min-height: var(--settings-control-height);
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: var(--settings-control-radius);
   font-size: var(--text-body);
 }
 .settings-screen .command-delete {

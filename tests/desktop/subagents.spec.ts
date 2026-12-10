@@ -156,7 +156,7 @@ test("subagent capability manages profiles/models and opens complete read-only c
       padding: getComputedStyle(element).padding,
       avatar: element.querySelector(".subagent-avatar")?.getBoundingClientRect().width,
     }));
-    expect(geometry).toEqual({ padding: "12px 16px", avatar: 36 });
+    expect(geometry).toEqual({ padding: "6px 16px", avatar: 36 });
     await row.getByRole("button", { name: "删除 code-reviewer", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "删除子智能体" })).toContainText("此操作无法撤销");
     await page.getByRole("dialog", { name: "删除子智能体" }).getByRole("button", { name: "取消" }).click();

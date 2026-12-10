@@ -3,12 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import type { PromptSystemMessage, TranscriptSnapshot } from "@zpi-dev/coding-agent";
-import {
-  type SessionEntry,
-  type SessionHeader,
-  SqliteTranscriptStore,
-  sessionLocator,
-} from "@zpi-dev/coding-agent";
+import { type SessionEntry, type SessionHeader, sessionLocator } from "@zpi-dev/coding-agent";
 import {
   type DesktopForkType,
   HistoryIndex,
@@ -106,10 +101,6 @@ export class HistoryStorage {
     );
     if (!this.reader || !this.sessions) throw new Error("storage: Missing history reader");
     return new WorkerHistoryIndex(metadata, this.reader, this.sessions, this, onReplaced);
-  }
-  nativeSnapshot(id: string): TranscriptSnapshot {
-    if (!this.sessions) throw new Error("storage: Missing history reader");
-    return new SqliteTranscriptStore(this.sessions, id, this.sessionDatabase).snapshot();
   }
   searchProjection(path: string): HistoryIndex {
     if (!this.reader || !this.sessions) throw new Error("storage: Missing history reader");

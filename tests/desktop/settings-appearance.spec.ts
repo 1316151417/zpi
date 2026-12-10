@@ -92,6 +92,9 @@ test("settings preserve sidebar task pagination and scroll while closing hints",
       const settings = page.getByRole("region", { name: "设置", exact: true });
       await expect(settings).toBeVisible();
       await expect(hint).toHaveCount(0);
+      await expect(settings.getByRole("heading", { name: "常规", level: 1 })).toBeVisible();
+      await settings.getByRole("button", { name: "界面设置", exact: true }).click();
+      await expect(settings.getByRole("heading", { name: "外观", level: 1 })).toBeVisible();
       await settings.getByLabel("关闭设置").click();
       await expect(list.getByTestId("session-row")).toHaveCount(25);
       await expect
@@ -150,6 +153,7 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     const page = await app.firstWindow();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: "界面设置", exact: true }).click();
     const tab = settings.getByRole("button", { name: "系统提示词", exact: true });
     const title = settings.locator("h1");
     const heading = settings.locator(".interface-settings h2").first();
@@ -210,7 +214,7 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     const initialRow = await settings.locator(".settings-row").first().boundingBox();
     const fontSize = settings.getByRole("spinbutton", { name: "界面字号", exact: true });
     await expect(fontSize).toHaveValue("14");
-    await expect(fontSize).toHaveCSS("height", "28px");
+    await expect(fontSize).toHaveCSS("height", "32px");
     await expect(fontSize).toHaveCSS("border-top-width", "1px");
     await expect(settings.locator(".settings-breadcrumb")).toHaveCount(0);
     await expect(settings.locator(".settings-main")).toHaveCSS("border-radius", "12px");
@@ -243,6 +247,7 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     await fontSize.press("Enter");
     await page.reload();
     await page.getByRole("button", { name: "设置", exact: true }).click();
+    await settings.getByRole("button", { name: "界面设置", exact: true }).click();
     await expect(fontSize).toHaveValue("15");
     await expect(tab).toHaveCSS("font-size", "15px");
     await fontSize.fill("14");
@@ -254,6 +259,111 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     await settings.getByLabel("关闭设置").click();
     await expect(settings).toHaveCount(0);
     await expect(page.locator(".topbar")).toHaveCSS("font-size", "14px");
+  } finally {
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
+  }
+});
+
+test("settings categories share General's typography, panel width, row and control sizes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-settings-layout-"));
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, url: "", windowWidth: 1400 });
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const content = page.locator(".settings-content");
+    const nav = page.getByRole("navigation", { name: "设置分类" });
+    const categories = await nav.getByRole("button").allTextContents();
+    for (const [width, size] of [
+      [1400, 14],
+      [900, 20],
+    ]) {
+      await app.evaluate(
+        ({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]?.setSize(width, 800),
+        width,
+      );
+      await nav.getByRole("button", { name: "界面设置", exact: true }).click();
+      const sizeInput = content.getByRole("spinbutton", { name: "界面字号" });
+      await sizeInput.fill(String(size));
+      await sizeInput.press("Enter");
+      await nav.getByRole("button", { name: "常规", exact: true }).click();
+      await expect(content.locator(".settings-label strong").first()).toHaveCSS("font-size", `${size}px`);
+      const metrics = (selector: string) =>
+        content
+          .locator(selector)
+          .first()
+          .evaluate((element) => {
+            const style = getComputedStyle(element);
+            const rect = element.getBoundingClientRect();
+            return {
+              font: style.fontFamily,
+              size: style.fontSize,
+              weight: style.fontWeight,
+              line: style.lineHeight,
+              left: rect.left,
+              width: rect.width,
+              height: rect.height,
+              border: style.border,
+              radius: style.borderRadius,
+              fill: style.backgroundColor,
+            };
+          });
+      const title = await metrics("h1");
+      const heading = await metrics("h2");
+      const panel = await metrics(".settings-group");
+      const row = await metrics(".settings-row");
+      const control = await metrics(".settings-select-trigger");
+      for (const category of categories) {
+        await nav.getByRole("button", { name: category, exact: true }).click();
+        await expect(content.getByRole("heading", { level: 1 })).toBeVisible();
+        expect(await metrics("h1"), category).toMatchObject({
+          font: title.font,
+          size: title.size,
+          weight: title.weight,
+          line: title.line,
+          left: title.left,
+          height: title.height,
+        });
+        for (const section of await content.locator("h2:visible, .settings-section-title:visible").all()) {
+          await expect(section).toHaveCSS("font-size", heading.size);
+          await expect(section).toHaveCSS("line-height", heading.line);
+          await expect(section).toHaveCSS("font-weight", heading.weight);
+        }
+        for (const toggle of await content.locator(".settings-switch:visible").all()) {
+          await expect(toggle).toHaveCSS("width", "32px");
+          await expect(toggle).toHaveCSS("height", "18px");
+        }
+        for (const button of await content
+          .locator(
+            ".settings-action-button, .plugin-add, .shortcut-reset, .auto-archive-run, .command-new, .subagent-create, .model-settings-toolbar .primary",
+          )
+          .all()) {
+          await expect(button).toHaveCSS("height", `${control.height}px`);
+          await expect(button).toHaveCSS("font-size", control.size);
+          await expect(button).toHaveCSS("border-radius", control.radius);
+        }
+        if (["常规", "界面设置", "记忆", "已归档任务", "工具", "技能", "快捷键"].includes(category)) {
+          expect(await metrics(".settings-group"), category).toMatchObject({
+            left: panel.left,
+            width: panel.width,
+            border: panel.border,
+            radius: panel.radius,
+            fill: panel.fill,
+          });
+        }
+        if (["常规", "界面设置", "已归档任务", "记忆"].includes(category)) {
+          for (const item of await content.locator(".settings-row").all()) {
+            await expect(item).toHaveCSS("height", `${row.height}px`);
+          }
+          for (const field of await content
+            .locator(".settings-row .settings-select-trigger, .settings-font-size input")
+            .all()) {
+            await expect(field).toHaveCSS("width", `${control.width}px`);
+            await expect(field).toHaveCSS("height", `${control.height}px`);
+          }
+        }
+      }
+    }
   } finally {
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }

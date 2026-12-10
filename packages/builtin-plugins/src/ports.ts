@@ -1,14 +1,7 @@
 import type { ImageContent, Model } from "@zpi-dev/ai";
-import type {
-  AgentSession,
-  IndexedSessionEntry,
-  ModelRuntime,
-  PluginSnapshot,
-  SessionEntry,
-  TranscriptSnapshot,
-} from "@zpi-dev/coding-agent";
+import type { AgentSession, ModelRuntime, PluginSnapshot, TranscriptStore } from "@zpi-dev/coding-agent";
 import type { SubagentProfile } from "./collaboration/types.ts";
-import type { MemoryInheritance, MemorySettings } from "./memory/types.ts";
+import type { MemoryInheritance } from "./memory/types.ts";
 import type {
   BackgroundTask,
   CombinedSelection,
@@ -22,26 +15,13 @@ export interface PluginStorage {
   getSetting<T>(key: string): T | undefined;
   setSetting(key: string, value: unknown): void;
 }
-export interface PluginHistory {
-  snapshot(): TranscriptSnapshot;
-  readReverse(snapshot: TranscriptSnapshot): Iterable<IndexedSessionEntry>;
-  readRange(
-    start: number,
-    end: number,
-    snapshot: TranscriptSnapshot,
-    types?: readonly SessionEntry["type"][],
-  ): Iterable<IndexedSessionEntry>;
-}
 export interface PluginSessionRecord {
   id: string;
   projectId: string | null;
   parentSessionId?: string;
   draft?: boolean;
   archivedAt?: number | null;
-  diagnostic?: string;
   title: string;
-  createdAt: number;
-  updatedAt: number;
 }
 export interface PluginConfiguration extends MemoryInheritance {
   plugins: PluginSnapshot[];
@@ -91,7 +71,6 @@ export interface BuiltinPluginPorts {
   };
   sessions: {
     get(id: string): PluginSessionRecord | undefined;
-    records(): Iterable<PluginSessionRecord>;
     cwd(id: string): string;
     configuration(id: string): PluginConfiguration;
     configure(id: string, patch: Partial<PluginConfiguration>): void;
@@ -106,16 +85,13 @@ export interface BuiltinPluginPorts {
     stop(id: string): Promise<void>;
     closed(id: string): boolean;
     deleting(id: string): boolean;
-    changing(id: string): boolean;
+    history(id: string): Pick<TranscriptStore, "snapshot" | "readRange">;
     blocked(id: string): boolean;
-    history(id: string): PluginHistory;
   };
   models: {
     valid(selection: CombinedSelection): boolean;
     selection(id: string | null): CombinedSelection | null;
-    create(selection: CombinedSelection): { runtime: ModelRuntime; model: Model };
   };
-  memorySettings(): MemorySettings;
   files: {
     preview(id: string | null, path: string): Promise<{ kind: string; text?: string }>;
   };

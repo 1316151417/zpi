@@ -1,5 +1,87 @@
 import { isJsonObject } from "@zpi-dev/ai";
-import { type defaultPluginSettings, validateBuiltinPluginOptions } from "@zpi-dev/builtin-plugins";
+import {
+  type defaultPluginSettings,
+  desktopPluginIds,
+  validateBuiltinPluginOptions,
+} from "@zpi-dev/builtin-plugins";
+import { builtinAgentDescriptions } from "@zpi-dev/builtin-plugins/collaboration/built-in";
+import type { SubagentSummary } from "@zpi-dev/builtin-plugins/collaboration/types";
+import type { PluginConfiguration } from "@zpi-dev/builtin-plugins/ports";
+import { type PluginSnapshot, validatePluginSnapshot } from "@zpi-dev/coding-agent";
+import type { SessionResources } from "../session-resources.ts";
+
+function hasLegacyCollaborationPreset(options: unknown): boolean {
+  return (
+    isJsonObject(options) &&
+    Object.keys(options).length === 1 &&
+    (options.promptPreset === "default" || options.promptPreset === "codex")
+  );
+}
+
+function upgradeCollaborationSnapshot(plugin: PluginSnapshot, agents?: SubagentSummary[]): void {
+  if (
+    plugin.id !== desktopPluginIds.collaboration ||
+    plugin.runtime !== "desktop.collaboration" ||
+    plugin.version !== "1"
+  )
+    return;
+  if (plugin.options && Object.keys(plugin.options).length && !hasLegacyCollaborationPreset(plugin.options))
+    return;
+  plugin.version = "2";
+  delete plugin.options;
+  if (!Array.isArray(agents)) return;
+  for (const agent of agents) {
+    if (
+      agent.scope === "built-in" &&
+      (agent.id === "built-in:general-purpose" || agent.id === "built-in:Explore")
+    )
+      agent.description = builtinAgentDescriptions[agent.id];
+  }
+}
+
+function legacyMemoryMode(options: unknown) {
+  if (!isJsonObject(options) || Object.keys(options).length !== 1) return;
+  const mode = options.mode;
+  if (mode === "short" || mode === "long" || mode === "off") return mode;
+}
+
+export function upgradePluginSettings(settings?: typeof defaultPluginSettings): void {
+  if (!settings) return;
+  const { memory, collaboration } = desktopPluginIds;
+  const mode = legacyMemoryMode(settings.options?.[memory]);
+  if (mode) {
+    if (mode !== "short") settings.enabled[memory] = false;
+    delete settings.options[memory];
+  }
+  if (hasLegacyCollaborationPreset(settings.options?.[collaboration])) delete settings.options[collaboration];
+}
+
+export function upgradeSessionPlugins(config: PluginConfiguration & { resources?: SessionResources }): void {
+  const identities = new Set<string>();
+  for (const plugin of config.plugins) {
+    validatePluginSnapshot(plugin);
+    if (identities.has(plugin.id)) throw new Error("Duplicate session plugin");
+    identities.add(plugin.id);
+    upgradeCollaborationSnapshot(plugin, config.resources?.builtin?.agents);
+    if (
+      plugin.id !== desktopPluginIds.memory ||
+      plugin.runtime !== "desktop.memory" ||
+      plugin.version !== "1"
+    )
+      continue;
+    const mode = legacyMemoryMode(plugin.options);
+    if (mode === "short") {
+      plugin.version = "2";
+      delete plugin.options;
+    } else if (mode || !Object.keys(plugin.options ?? {}).length) {
+      // Version 1 could freeze generated memory in a task or its children.
+      config.plugins = config.plugins.filter((entry) => entry !== plugin);
+      delete config.memoryInstructions;
+      if (isJsonObject(config.resources?.builtin))
+        config.resources.builtin.memory = { instructions: [], diagnostics: [] };
+    }
+  }
+}
 
 export function validatePluginSettings(value: unknown): asserts value is typeof defaultPluginSettings {
   if (

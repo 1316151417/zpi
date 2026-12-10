@@ -1,4 +1,5 @@
 // Adapted from ZCode settings/SubagentsSection.tsx; uses the same Lucide Bot and identity colors.
+
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
@@ -25,11 +26,11 @@ import {
 import { useEffect, useState } from "react";
 import type { CombinedSelection, Result } from "../shared/bridge.ts";
 import { availablePresets, modelDisplayName, modelReasoningLabel } from "../shared/config.ts";
-import { collaborationPreset } from "../shared/plugins.ts";
 import { ProviderLogo } from "./ProviderLogo.tsx";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
@@ -223,7 +224,6 @@ export function SubagentSettings() {
   const enabled = useStore(
     (state) => state.settings?.plugins?.enabled[desktopPluginIds.collaboration] ?? true,
   );
-  const codexSubagentPrompt = useStore((state) => collaborationPreset(state.settings?.plugins) === "codex");
   const [deleteTarget, setDeleteTarget] = useState<SubagentProfile>();
   const [listScope, setListScope] = useState<SaveSubagentInput["scope"]>("user");
   const [search, setSearch] = useState("");
@@ -267,18 +267,12 @@ export function SubagentSettings() {
       setBusy(false);
     }
   };
-  const setEnabled = async (name: "plugin" | "preset", enabled: boolean) => {
+  const setEnabled = async (enabled: boolean) => {
     setBusy(true);
     setError("");
     try {
       useStore.setState({
-        settings: unwrap(
-          await (name === "plugin"
-            ? window.zpi.setPluginEnabled(desktopPluginIds.collaboration, enabled)
-            : window.zpi.setPluginOptions(desktopPluginIds.collaboration, {
-                promptPreset: enabled ? "codex" : "default",
-              })),
-        ),
+        settings: unwrap(await window.zpi.setPluginEnabled(desktopPluginIds.collaboration, enabled)),
       });
     } catch (error) {
       setError(userErrorMessage(error));
@@ -325,55 +319,25 @@ export function SubagentSettings() {
   return (
     <section className="subagent-settings" aria-label="子智能体管理">
       {!editing && (
-        <>
-          <header className="settings-page-heading">
-            <div className="settings-heading-title">
-              <h1>子智能体</h1>
-              <SettingsHelp
-                label="子智能体"
-                text="允许助手委派任务。首次注入的类型说明保持不变；输入候选和新启动读取当前配置与开关，已有子会话沿用自己的配置和历史。关闭后仍可管理智能体。"
-              />
-            </div>
-            <label className="settings-enable">
-              <span>启用子智能体</span>
-              <span className="settings-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="启用子智能体"
-                  aria-checked={enabled}
-                  checked={enabled}
-                  disabled={busy}
-                  onChange={(event) => void setEnabled("plugin", event.target.checked)}
-                />
-                <span aria-hidden="true" />
-              </span>
-            </label>
-          </header>
-          <div className="settings-group">
-            <div className="settings-row">
-              <span className="settings-row-copy">
-                <strong>Codex 子智能体提示</strong>
-                <small id="codex-subagent-prompt-description">
-                  采用 Codex 的委派策略：仅在你或适用指令明确要求时使用子智能体。新对话首次发送时生效。
-                </small>
-              </span>
-              <span className="settings-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="Codex 子智能体提示"
-                  aria-checked={codexSubagentPrompt}
-                  aria-describedby="codex-subagent-prompt-description"
-                  checked={codexSubagentPrompt}
-                  disabled={busy || !enabled}
-                  onChange={(event) => void setEnabled("preset", event.target.checked)}
-                />
-                <span aria-hidden="true" />
-              </span>
-            </div>
+        <header className="settings-page-heading">
+          <div className="settings-heading-title">
+            <h1>子智能体</h1>
+            <SettingsHelp
+              label="子智能体"
+              text="当你或适用的项目、技能指令明确要求时，助手可以委派任务。对话沿用首次加载的类型说明，输入候选和新启动的子智能体使用当前配置。已有子会话保留自己的配置和历史。关闭后仍可管理子智能体。"
+            />
           </div>
-        </>
+          <label className="settings-enable">
+            <span>启用子智能体</span>
+            <SettingsSwitch
+              role="switch"
+              aria-label="启用子智能体"
+              checked={enabled}
+              disabled={busy}
+              onCheckedChange={setEnabled}
+            />
+          </label>
+        </header>
       )}
       {editing && (
         <SettingsBreadcrumb
@@ -394,7 +358,7 @@ export function SubagentSettings() {
               onChange={setListScope}
             />
           )}
-          <h2>{editing ? (editing === "new" ? "新建子智能体" : "编辑子智能体") : "全部"}</h2>
+          {editing ? <h1>{editing === "new" ? "新建子智能体" : "编辑子智能体"}</h1> : <h2>全部</h2>}
           {!editing && <small>{visibleAgents.length}</small>}
         </div>
         {!editing && (
@@ -561,15 +525,11 @@ export function SubagentSettings() {
           </label>
           <label className="subagent-inject">
             <span>注入 AGENTS.md</span>
-            <span className="settings-switch">
-              <input
-                type="checkbox"
-                checked={config.injectAgentsMd}
-                disabled={busy}
-                onChange={(event) => setConfig({ ...config, injectAgentsMd: event.target.checked })}
-              />
-              <span />
-            </span>
+            <SettingsSwitch
+              checked={config.injectAgentsMd}
+              disabled={busy}
+              onCheckedChange={(checked) => setConfig({ ...config, injectAgentsMd: checked })}
+            />
           </label>
           {!validModel && (
             <p role="alert" className="run-error">
@@ -605,7 +565,7 @@ export function SubagentSettings() {
               if (!agents.length && scope === "built-in") return null;
               return (
                 <section className="subagent-settings-group" key={scope}>
-                  <h3>
+                  <h3 className="settings-section-title">
                     {scope === "built-in" ? "内置子智能体" : "已安装"}
                     <small>{agents.length}个</small>
                     {scope !== "built-in" && (
@@ -630,7 +590,7 @@ export function SubagentSettings() {
                     )}
                   </h3>
                   {agents.length ? (
-                    <div className="subagent-list">
+                    <div className="settings-group subagent-list">
                       {agents.map((agent) => (
                         // biome-ignore lint/a11y/noStaticElementInteractions: Only editable rows have button semantics; built-ins have no action.
                         <div
@@ -650,7 +610,7 @@ export function SubagentSettings() {
                               edit(agent);
                             }
                           }}
-                          className={`subagent-row${agent.scope !== "built-in" ? " editable" : ""}`}
+                          className={`settings-list-row subagent-row${agent.scope !== "built-in" ? " editable" : ""}`}
                           key={agent.id}
                           data-testid={`subagent-row-${agent.name}`}
                         >
@@ -718,23 +678,18 @@ export function SubagentSettings() {
                           ) : (
                             <div className="subagent-row-actions">
                               {agent.scope === "user" && (
-                                <label className="settings-switch">
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`切换 ${agent.name}`}
-                                    checked={agent.enabled}
-                                    disabled={busy}
-                                    onClick={(event) => event.stopPropagation()}
-                                    onKeyDown={(event) => event.stopPropagation()}
-                                    onChange={(event) => {
-                                      const enabled = event.target.checked;
-                                      void save(() =>
-                                        window.zpi.setSubagentEnabled(agent.id, enabled, sessionId),
-                                      );
-                                    }}
-                                  />
-                                  <span />
-                                </label>
+                                <SettingsSwitch
+                                  aria-label={`切换 ${agent.name}`}
+                                  checked={agent.enabled}
+                                  disabled={busy}
+                                  onClick={(event) => event.stopPropagation()}
+                                  onKeyDown={(event) => event.stopPropagation()}
+                                  onCheckedChange={(enabled) => {
+                                    void save(() =>
+                                      window.zpi.setSubagentEnabled(agent.id, enabled, sessionId),
+                                    );
+                                  }}
+                                />
                               )}
                               <button
                                 aria-label={`删除 ${agent.name}`}

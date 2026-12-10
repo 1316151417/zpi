@@ -1,6 +1,6 @@
 import type { Model, ModelCompat, ModelDiscoveryResult, ProviderApi, ProviderPresetId } from "@zpi-dev/ai";
 import type { SaveSubagentInput, SubagentCatalog } from "@zpi-dev/builtin-plugins/collaboration/types";
-import type { MemorySettings, MemoryStatus } from "@zpi-dev/builtin-plugins/memory/types";
+import type { MemoryStatus } from "@zpi-dev/builtin-plugins/memory/types";
 import type { CombinedSelection } from "@zpi-dev/builtin-plugins/types";
 import type { Attachment, DiscoveredSkill, SkillList } from "@zpi-dev/coding-agent";
 import type {
@@ -49,13 +49,6 @@ export interface ProjectRecord {
   path: string;
   updatedAt: number;
   hidden?: boolean;
-}
-export interface TaskSearchChange {
-  path: string;
-  added: number;
-  removed: number;
-  lastTurnIndex: number;
-  writeCount: number;
 }
 export interface TaskSearchResult extends SessionRecord {
   snippets: import("./task-search.ts").TaskSearchSnippet[];
@@ -301,7 +294,6 @@ export interface DesktopBridge {
   setHookEnabled(target: HookTarget, enabled: boolean): Promise<Result<HooksCatalog>>;
   deleteHook(target: HookTarget): Promise<Result<HooksCatalog>>;
   importLocalPlugin(): Promise<Result<PublicSettings>>;
-  setPluginOptions(id: string, options: import("@zpi-dev/ai").JsonObject): Promise<Result<PublicSettings>>;
   snoozeQuestion(sessionId: string, requestId: string): Promise<Result<void>>;
   respondToQuestion(
     sessionId: string,
@@ -355,14 +347,10 @@ export interface DesktopBridge {
     suggestedName: string,
   ): Promise<Result<{ canceled: boolean; path?: string }>>;
   getInstalledEditors(): Promise<Result<EditorInfo[]>>;
-  getMemorySettings(): Promise<Result<MemorySettings>>;
-  saveMemorySettings(input: MemorySettings): Promise<Result<MemorySettings>>;
   getMemoryStatus(sessionId: string | null): Promise<Result<MemoryStatus>>;
-  checkMemoryNow(sessionId: string | null): Promise<Result<MemoryStatus>>;
-  clearLongMemory(): Promise<Result<MemoryStatus>>;
   openMemoryFile(
     sessionId: string | null,
-    scope: "user" | "project" | "long",
+    scope: "user" | "project",
     action: "view" | "edit",
   ): Promise<Result<{ path: string; content: string; exists: boolean }>>;
   openInEditor(sessionId: string, path: string, editorId: string): Promise<Result<void>>;
@@ -445,7 +433,6 @@ export interface DesktopBridge {
   removeProject(id: string): Promise<Result<void>>;
   reorderProjects(ids: string[]): Promise<Result<void>>;
   listSessions(projectId: string): Promise<Result<SessionRecord[]>>;
-  getTaskSearchChanges(sessionId: string): Promise<Result<TaskSearchChange[]>>;
   searchTasks(query: string, workspaceKey: string | null): Promise<Result<TaskSearchResult[]>>;
   searchWorkspaceFiles(
     sessionId: string | null,
@@ -526,11 +513,7 @@ export interface DesktopBridge {
   onEvents(listener: (events: readonly DesktopEventEnvelope[]) => void): () => void;
 }
 export const methods = [
-  "getMemorySettings",
-  "saveMemorySettings",
   "getMemoryStatus",
-  "checkMemoryNow",
-  "clearLongMemory",
   "openMemoryFile",
   "setSessionUnread",
   "listSubagents",
@@ -547,7 +530,6 @@ export const methods = [
   "setHookEnabled",
   "deleteHook",
   "importLocalPlugin",
-  "setPluginOptions",
   "respondToQuestion",
   "snoozeQuestion",
   "createSideChat",
@@ -615,7 +597,6 @@ export const methods = [
   "removeProject",
   "reorderProjects",
   "listSessions",
-  "getTaskSearchChanges",
   "searchTasks",
   "searchWorkspaceFiles",
   "cancelWorkspaceFileSearch",

@@ -59,12 +59,11 @@ afterEach(() => vi.unstubAllGlobals());
 describe("shortcut settings switch state", () => {
   it("changes only the draft until save and persists all bindings unchanged", async () => {
     const initial = defaultShortcuts("darwin");
-    const change = toggle(render()).props.onChange as (event: { target: { checked: boolean } }) => void;
-    change({ target: { checked: false } });
+    const change = toggle(render()).props.onCheckedChange as (checked: boolean) => void;
+    change(false);
     expect(mocks.updateShortcuts).not.toHaveBeenCalled();
     const tree = render();
     expect(toggle(tree).props.checked).toBe(false);
-    expect(toggle(tree).props["aria-checked"]).toBe(false);
     const save = tree.find((element) => element.props.children === "保存快捷键") as Element;
     expect(save.props.disabled).toBe(false);
     const settings = { shortcuts: { ...initial, enabled: false } };

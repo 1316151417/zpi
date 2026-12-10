@@ -9,11 +9,10 @@ test("title, notification and memory policies follow frozen plugin enablement ac
   const f = await fixture();
   const notify = vi.fn();
   f.host.setNotificationSink(notify);
-  f.settings.setPluginOptions(desktopPluginIds.memory, { mode: "long" });
-  const memory = vi
-    .spyOn(f.host.plugins.longMemory, "context")
-    .mockResolvedValue({ instructions: ["FROZEN_MEMORY"], sources: [] });
-  vi.spyOn(f.host.plugins.longMemory, "check").mockResolvedValue();
+  await mkdir(join(f.resources, ".zpi"), { recursive: true });
+  const path = join(f.resources, ".zpi", "MEMORY.md");
+  await writeFile(path, "- [test] FROZEN_MEMORY");
+  const memory = vi.spyOn(f.host.plugins.memory, "capture");
   await run(f, "Freeze policy plugins");
   expect(memory).toHaveBeenCalled();
   expect(notify).toHaveBeenCalledTimes(1);
@@ -33,10 +32,8 @@ test("title, notification and memory policies follow frozen plugin enablement ac
   const restored = new SessionHost(f.dir, f.settings, f.resources, f.workspace);
   cleanup.push(() => restored.close());
   await restored.init();
-  const restoredMemory = vi
-    .spyOn(restored.plugins.longMemory, "context")
-    .mockResolvedValue({ instructions: ["RESTORED_FROZEN_MEMORY"], sources: [] });
-  vi.spyOn(restored.plugins.longMemory, "check").mockResolvedValue();
+  await writeFile(path, "- [test] RESTORED_FROZEN_MEMORY");
+  const restoredMemory = vi.spyOn(restored.plugins.memory, "capture");
   restored.setNotificationSink(notify);
   await restored.startRun({ sessionId: f.session.id, text: "Continue frozen policy" });
   await restored.activeRuns.get(f.session.id)?.done;

@@ -14,17 +14,13 @@ import {
 } from "@zpi-dev/ui";
 import {
   Ellipsis,
-  FileDiff,
   Folder,
   FolderOpen,
-  Globe,
   ListChevronsDownUp,
   ListChevronsUpDown,
   MessageCirclePlus,
-  Moon,
   Plus,
   Settings,
-  Sun,
   X,
 } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -49,11 +45,8 @@ import { ModelPerformance } from "./ModelPerformance.tsx";
 import {
   canOpenSideChat,
   listenPanes,
-  openBrowser,
-  openReview,
   openSideChat,
   openSubagent,
-  openTerminal,
   openWebLink,
   paneTask,
   revealSideChat,
@@ -97,9 +90,8 @@ import {
 import { TaskActivity } from "./TaskActivity.tsx";
 import { TaskListHeader } from "./TaskListHeader.tsx";
 import { TaskMenu } from "./TaskMenu.tsx";
-import { type SearchCommand, TaskSearchDialog } from "./TaskSearchDialog.tsx";
+import { TaskSearchDialog } from "./TaskSearchDialog.tsx";
 import { playTaskNotificationSound } from "./task-notification-sound.ts";
-import { PanelLeftClose, PanelLeftOpen, SquareTerminal } from "./task-search-icons.ts";
 import { UserQuestionCard } from "./UserQuestionCard.tsx";
 import { unwrap } from "./unwrap.ts";
 import { useDialogDismiss } from "./use-dialog-dismiss.ts";
@@ -562,77 +554,6 @@ export function App() {
     300,
     Math.min((viewport - width) * paneRatio, viewport - width - (viewport >= 1100 ? 380 : 60)),
   );
-  const darkTheme = document.documentElement.dataset.theme === "dark";
-  const searchCommands: SearchCommand[] = [
-    {
-      id: "new-task",
-      title: "新任务",
-      section: "建议",
-      keywords: "new task 任务 新任务",
-      icon: MessageCirclePlus,
-      run: newSession,
-    },
-    {
-      id: "open-workspace",
-      title: "打开工作区",
-      section: "建议",
-      keywords: "open workspace folder project 打开 文件夹 项目",
-      icon: FolderOpen,
-      run: addProject,
-    },
-    {
-      id: "settings",
-      title: "设置",
-      section: "建议",
-      keywords: "settings preferences 配置 设置",
-      icon: Settings,
-      run: () => setSettingsOpen(true),
-    },
-    {
-      id: "sidebar",
-      title: "切换侧边栏",
-      section: "面板",
-      keywords: "sidebar left toggle 侧栏 侧边栏",
-      icon: collapsed ? PanelLeftOpen : PanelLeftClose,
-      run: () => updatePrefs({ sidebarCollapsed: !collapsed }),
-    },
-    {
-      id: "terminal",
-      title: "添加终端标签",
-      section: "面板",
-      keywords: "terminal shell console 终端",
-      icon: SquareTerminal,
-      disabled: !selected,
-      run: () => (selected ? openTerminal(selected) : undefined),
-    },
-    {
-      id: "browser",
-      title: "添加浏览器标签",
-      section: "面板",
-      keywords: "browser preview web 浏览器 预览",
-      icon: Globe,
-      run: () => openBrowser(),
-    },
-    {
-      id: "review",
-      title: "添加审查标签",
-      section: "面板",
-      keywords: "review git diff changes 文件变更",
-      icon: FileDiff,
-      disabled: !selected,
-      run: () => {
-        if (selected) openReview(selected);
-      },
-    },
-    {
-      id: "theme",
-      title: darkTheme ? "切换主题到浅色" : "切换主题到深色",
-      section: "配置",
-      keywords: "theme appearance light dark 主题 外观 浅色 深色",
-      icon: darkTheme ? Sun : Moon,
-      run: () => updatePrefs({ theme: darkTheme ? "light" : "dark" }),
-    },
-  ];
   return (
     <div
       className={`shell ${window.zpi.platform === "darwin" ? "mac-desktop" : ""} ${collapsed ? "left-collapsed" : ""} ${paneOpen ? "pane-open" : ""} ${settingsOpen ? "show-settings" : ""} ${fullView ? "pane-full-view" : ""}`}
@@ -649,21 +570,15 @@ export function App() {
       <ArchiveWorktreeDialog />
       {searchOpen && (
         <TaskSearchDialog
-          selected={selected}
+          selected={record}
           workspaceKey={workspace?.cwd ?? record?.cwd ?? "ZPI"}
           projects={state.projects}
-          commands={searchCommands}
           onClose={() => setSearchOpen(false)}
           onSelectTask={async (task, query, snippet) => {
             setSettingsOpen(false);
             setModelOpen(false);
             await selectSession(task.id);
             if (query) setPendingSearch({ id: task.id, query, snippet });
-          }}
-          onOpenFile={async (path) => {
-            if (!selected) await newSession();
-            const id = selected ?? useStore.getState().selected;
-            if (id) await showFile(id, path);
           }}
         />
       )}

@@ -9,7 +9,7 @@ import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
 
-test("Enter queues a separate turn and the guide shortcut delivers into the active turn after tools", async () => {
+test("queue actions follow the live interaction preference and deliver guides to the active turn after tools", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-guide-"));
   const release = deferred();
   const server = await fakeServer(async (_body, response, index) => {
@@ -62,6 +62,14 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
     const pending = page.getByText("等待引导当前任务…", { exact: true });
     await expect(pending).toHaveCount(1);
 
+    await editor.fill("work for next turn");
+    await editor.press("Enter");
+    await expect(page.getByTestId("queue-item")).toHaveText(/work for next turn/);
+    await editor.fill("summarize the result");
+    await editor.press("Enter");
+    const selectedRow = page.getByTestId("queue-item").filter({ hasText: "summarize the result" });
+    await expect(selectedRow.getByRole("button", { name: "立即", exact: true })).toBeEnabled();
+
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
     const categories = settings.getByRole("navigation", { name: "设置分类" });
@@ -79,12 +87,12 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
     await expect(behavior).toHaveText("引导");
     await settings.getByLabel("关闭设置").click();
 
-    await editor.fill("work for next turn");
-    await editor.press("Enter");
+    await selectedRow.getByRole("button", { name: "引导", exact: true }).click();
+    await expect(pending).toHaveCount(2);
     await expect(page.getByTestId("queue-item")).toHaveText(/work for next turn/);
     await editor.fill("use Chinese");
     await editor.press(`${primary}+Enter`);
-    await expect(pending).toHaveCount(2);
+    await expect(pending).toHaveCount(3);
     await expect(pending.first()).toBeVisible();
     await expect(pending.last()).toBeVisible();
     await expect(page.getByTestId("queue-item")).toHaveCount(1);
@@ -96,7 +104,7 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
     await expect(page.getByTestId("run").last()).toContainText("Finished the queued task.");
     const progress = run.getByTestId("progress");
     const visibleGuides = run.locator(".guide-message:visible .user-message-text");
-    const guideTexts = ["explain the file", "use Chinese"];
+    const guideTexts = ["explain the file", "summarize the result", "use Chinese"];
     const readStep = run.getByText("Reading the file.", { exact: true });
     const finalAnswer = run.getByText("Applied the guide.", { exact: true });
     await expect(progress).toHaveAttribute("aria-expanded", "false");
@@ -108,7 +116,7 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
       const boxes = Array.from(rows, (row) => row.getBoundingClientRect());
       return boxes.slice(1).map((box, index) => box.top - boxes[index].bottom);
     });
-    expect(guideGaps).toEqual([20, 20]);
+    expect(guideGaps).toEqual([20, 20, 20]);
     await progress.click();
     await expect(readStep).toBeVisible();
     await expect(visibleGuides).toHaveText(guideTexts);
@@ -125,7 +133,7 @@ test("Enter queues a separate turn and the guide shortcut delivers into the acti
     );
     expect(resultIndex).toBeGreaterThan(-1);
     const afterTool = JSON.stringify(continuation.slice(resultIndex + 1));
-    expect(afterTool).toMatch(/explain the file.*use Chinese/s);
+    expect(afterTool).toMatch(/explain the file.*summarize the result.*use Chinese/s);
     expect(afterTool).not.toContain("work for next turn");
     await page.reload();
     await expect(progress).toHaveAttribute("aria-expanded", "false");

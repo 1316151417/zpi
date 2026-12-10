@@ -221,6 +221,7 @@ test("streaming code, formulas and Mermaid follow both themes; IPC copy reports 
     // Fixed modes override OS preference; all rendered content uses the same root theme.
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: "界面设置", exact: true }).click();
     await settings.getByRole("combobox", { name: "界面主题", exact: true }).click();
     await page.screenshot({ path: "test-results/desktop-appearance-theme-menu.png" });
     await page.getByRole("option", { name: "浅色", exact: true }).click();
@@ -258,6 +259,7 @@ test("streaming code, formulas and Mermaid follow both themes; IPC copy reports 
       )
       .toBe(lightFill);
     await page.getByRole("button", { name: "设置", exact: true }).click();
+    await settings.getByRole("button", { name: "界面设置", exact: true }).click();
     await settings.getByRole("combobox", { name: "界面主题", exact: true }).click();
     await page.getByRole("option", { name: "深色", exact: true }).click();
     await page.emulateMedia({ colorScheme: "light" });

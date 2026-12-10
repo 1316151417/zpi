@@ -83,7 +83,7 @@ test("preset discovery, model configuration and custom provider persist without 
     await expect
       .poll(() =>
         page
-          .locator(".model-enabled-switch > span")
+          .locator(".provider-model-row .settings-switch > span")
           .first()
           .evaluate((el) => getComputedStyle(el).backgroundColor),
       )

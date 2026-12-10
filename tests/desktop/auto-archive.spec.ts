@@ -83,7 +83,9 @@ test("archive settings persist and manual scan archives old tasks while automati
       });
     await openArchives();
     const toggle = page.getByRole("switch", { name: "自动归档旧会话", exact: true });
-    await expect(page.locator(".auto-archive-row p, .auto-archive-notes")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "自动归档设置" }).locator(".settings-row p")).toHaveCount(
+      0,
+    );
     for (const [label, description] of [
       ["归档管理", "在原路径按原分支和提交重建工作树"],
       ["自动归档旧会话", "软件启动并恢复当前任务后"],
@@ -136,15 +138,13 @@ test("archive settings persist and manual scan archives old tasks while automati
       window.setMinimumSize(400, 600);
       window.setSize(600, 800);
     });
-    await expect(page.locator(".auto-archive-row").first()).toHaveCSS(
-      "grid-template-columns",
-      /^\d+(?:\.\d+)?px$/,
-    );
+    await expect(page.getByRole("combobox", { name: "归档保留时长" })).toBeVisible();
     await page
       .locator(".auto-archive-settings")
       .screenshot({ path: test.info().outputPath("auto-archive-narrow.png"), animations: "disabled" });
     const overflow = await page
-      .locator(".auto-archive-card")
+      .getByRole("region", { name: "自动归档设置" })
+      .locator(".settings-group")
       .evaluate((card) => card.scrollWidth > card.clientWidth);
     expect(overflow).toBe(false);
   } finally {

@@ -194,13 +194,25 @@ it.each([
   expect(() => f.open()).toThrow();
   expect(f.state.getSetting("app")).toEqual(before);
 });
-it("rejects retired memory switches instead of converting them to plugin options", async () => {
+it.each([
+  ["short", true, true],
+  ["short", false, false],
+  ["long", true, false],
+  ["off", true, false],
+] as const)("loads legacy memory mode %s with plugin enabled %s", async (mode, enabled, expected) => {
   const f = await fixture();
+  const id = desktopPluginIds.memory;
+  const { plugins } = f.open().setPluginEnabled(id, enabled);
+  const saved = f.state.getSetting<object>("app");
+  f.state.setSetting("app", {
+    ...saved,
+    plugins: { ...plugins, options: { ...plugins.options, [id]: { mode } } },
+  });
   const store = f.open();
-  const memory = store.getMemorySettings();
-  f.state.setSetting("memory.settings", memory);
-  expect(() => store.getMemorySettings()).toThrow("unsupported option short");
-  expect(f.state.getSetting("memory.settings")).toEqual(memory);
+  expect(store.get().plugins.enabled[id]).toBe(expected);
+  expect(store.get().plugins.options[id]).toBeUndefined();
+  store.setPluginEnabled(id, !expected);
+  expect(f.open().get().plugins.enabled[id]).toBe(!expected);
 });
 it.each([1, 2, 3])("rejects credential format %s without rewriting the encrypted file", async (version) => {
   const f = await fixture();

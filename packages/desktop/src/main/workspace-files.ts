@@ -64,18 +64,16 @@ export class WorkspaceFileSearch {
   private cwd: string;
   private signal?: AbortSignal;
   private limit: number;
-  private filesOnly: boolean;
   private failedPath(error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     // Concurrent deletion/broken symlinks are ordinary omissions; denied or failed IO is not exhaustive.
     if (code && code !== "ENOENT" && code !== "ENOTDIR") this.incomplete = true;
   }
-  constructor(cwd: string, query: string, signal?: AbortSignal, limit = 1000, filesOnly = false) {
+  constructor(cwd: string, query: string, signal?: AbortSignal, limit = 1000) {
     if (typeof query !== "string" || query.length > 500) throw new Error("invalid_input: 文件查询无效");
     this.cwd = cwd;
     this.signal = signal;
     this.limit = limit;
-    this.filesOnly = filesOnly;
     this.normalized = query.trim().toLowerCase();
     this.iterator = this.scan();
   }
@@ -95,16 +93,14 @@ export class WorkspaceFileSearch {
         if (!path) continue;
         this.signal?.throwIfAborted();
         yield { path, type: "file" };
-        if (!this.filesOnly)
-          for (let parent = dirname(path); parent !== "."; parent = dirname(parent))
-            yield { path: parent, type: "directory" };
+        for (let parent = dirname(path); parent !== "."; parent = dirname(parent))
+          yield { path: parent, type: "directory" };
       }
     } catch (error) {
       this.signal?.throwIfAborted();
       const failure = error as NodeJS.ErrnoException & { killed?: boolean };
       if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || failure.killed) this.incomplete = true;
     }
-    if (git && this.filesOnly) return;
     const skip = new Set([".git", "node_modules", "dist", "build", "release", ".next", ".cache", "coverage"]);
     const owner = this;
     async function* walk(
@@ -172,7 +168,7 @@ export class WorkspaceFileSearch {
     yield* walk(this.cwd, []);
   }
   private async considerCandidate(item: FileSearchEntry) {
-    if ((this.filesOnly && item.type !== "file") || this.paths.has(item.path)) return;
+    if (this.paths.has(item.path)) return;
     const name = basename(item.path);
     const absolutePath = resolve(this.cwd, item.path);
     const score = this.normalized

@@ -7,20 +7,14 @@ export function useWorkspaceFileSearch({
   sessionId,
   query,
   rootPath,
-  enabled = true,
-  filesOnly = false,
-  limit = 1000,
   revision = 0,
 }: {
   sessionId: string | null;
   query: string;
   rootPath?: string;
-  enabled?: boolean;
-  filesOnly?: boolean;
-  limit?: number;
   revision?: number;
 }) {
-  const key = JSON.stringify([sessionId, query, rootPath, enabled, filesOnly, limit, revision]);
+  const key = JSON.stringify([sessionId, query, rootPath, revision]);
   const [state, setState] = useState<{
     key: string;
     result?: WorkspaceFileSearchResult;
@@ -30,7 +24,7 @@ export function useWorkspaceFileSearch({
   const more = useRef<() => void>(() => {});
   useEffect(() => {
     more.current = () => {};
-    if (!enabled || !query.trim()) return;
+    if (!query.trim()) return;
     const requestId = crypto.randomUUID();
     let active = true;
     let started = false;
@@ -47,8 +41,6 @@ export function useWorkspaceFileSearch({
           await window.zpi.searchWorkspaceFiles(sessionId, {
             query,
             rootPath,
-            filesOnly,
-            limit,
             requestId,
             continuation: result?.continuation,
           }),
@@ -77,11 +69,11 @@ export function useWorkspaceFileSearch({
           .then(unwrap)
           .catch(() => {});
     };
-  }, [key, enabled, sessionId, query, rootPath, filesOnly, limit]);
+  }, [key, sessionId, query, rootPath]);
   return {
     result: state?.key === key ? state.result : undefined,
     error: state?.key === key ? state.error : undefined,
-    loading: Boolean(enabled && query.trim() && (state?.key !== key || state.loading)),
+    loading: Boolean(query.trim() && (state?.key !== key || state.loading)),
     loadMore: useCallback(() => more.current(), []),
   };
 }

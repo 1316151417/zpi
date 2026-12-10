@@ -16,10 +16,8 @@ import { SubagentProfiles } from "./collaboration/profiles.ts";
 import { SubagentPlugin } from "./collaboration/runtime.ts";
 import { type SubagentProfile, type SubagentSummary, summarizeSubagent } from "./collaboration/types.ts";
 import { desktopPluginIds, enabledBuiltinPlugins } from "./index.ts";
-import { LongMemoryService, type LongMemoryState } from "./memory/long-memory.ts";
 import { MemoryPolicy } from "./memory/policy.ts";
 import { readShortMemory } from "./memory/short-memory.ts";
-import { memorySources } from "./memory/sources.ts";
 import type { MemoryStatus, SessionMemorySnapshot } from "./memory/types.ts";
 import { NotificationsPlugin } from "./notifications.ts";
 import type {
@@ -51,7 +49,6 @@ interface Continuation {
 /** One owner for builtin policies, tool services, recovery and shutdown. */
 export class BuiltinPluginRuntime {
   readonly memory: MemoryPolicy;
-  readonly longMemory: LongMemoryService;
   readonly titles: TitlePolicy;
   readonly notifications: NotificationsPlugin;
   readonly questions: UserQuestions;
@@ -66,37 +63,12 @@ export class BuiltinPluginRuntime {
   constructor(ports: BuiltinPluginPorts) {
     this.ports = ports;
     const sessions = ports.sessions;
-    this.longMemory = new LongMemoryService({
-      directory: join(ports.directory, "memories_v2"),
-      getState: () => ports.storage.getSetting<LongMemoryState>("memory.state"),
-      setState: (value) => ports.storage.setSetting("memory.state", value),
-      sources: async () =>
-        memorySources({
-          directory: ports.directory,
-          records: () => sessions.records(),
-          index: (id) => sessions.history(id),
-          cwd: (record) => sessions.cwd(record.id),
-          blocked: (id) => sessions.blocked(id),
-          active: (id) => sessions.changing(id),
-          exists: (id) => !!sessions.get(id),
-          deleting: (id) => sessions.deleting(id),
-        }),
-      run: (request) => this.memory.run(request),
-    });
-    this.longMemory.configure(ports.memorySettings());
     this.memory = new MemoryPolicy({
-      settings: ports.memorySettings,
-      selection: (id) => ports.models.selection(id),
-      model: (selection) => ports.models.create(selection),
-      closing: ports.closing,
-      error: (error) => ports.error("memory.check", error),
       homeDir: ports.homeDirectory,
-      longMemory: this.longMemory,
       context: (id) => {
         const record = sessions.get(id);
         const config = sessions.configuration(id);
         return {
-          cwd: sessions.cwd(id),
           workspace: record?.projectId ? sessions.cwd(id) : undefined,
           child: !!config.subagentProfile,
           memoryInstructions: config.memoryInstructions,
@@ -274,12 +246,7 @@ export class BuiltinPluginRuntime {
     return resolveBuiltinPlugins(snapshots, context, {
       external,
       memory: {
-        beginTurn: (id) => this.memory.beginTurn(id),
         instructions: (id) => this.memory.instructions(id),
-        read: (id, path) => this.memory.recordRead(id, path),
-        schedule: (id) => {
-          if (!this.ports.sessions.get(id)?.parentSessionId) this.memory.schedule(id);
-        },
       },
       titles: {
         fallback: (id, text) => this.titles.fallback(id, text),
@@ -293,55 +260,39 @@ export class BuiltinPluginRuntime {
       webTools: () => this.web.tools(),
       background: this.background,
       collaboration: {
-        tools: (id, codex) => this.collaboration.tools(id, codex, external.agents),
+        tools: (id) => this.collaboration.tools(id, external.agents),
         childTools: (id) => this.collaboration.childTools(id),
         taskBackend: () => this.collaboration.taskBackend(),
         listing: (id) => this.collaboration.listing(id),
-        previewListing: (cwd, codex) => this.collaboration.previewListing(cwd, codex, external.agents()),
+        previewListing: (cwd) => this.collaboration.previewListing(cwd, external.agents()),
       },
     });
   }
 
   async getMemoryStatus(id: string | null): Promise<MemoryStatus> {
     const record = id ? this.requiredRecord(id) : undefined;
-    await this.longMemory.init();
     const short = await readShortMemory({
       homeDir: this.ports.homeDirectory,
       workspace: record?.projectId ? this.ports.sessions.cwd(record.id) : undefined,
     });
-    return {
-      shortFiles: short.files,
-      long: this.longMemory.status(),
-      usedSources: id ? this.memory.usedSources(id) : [],
-    };
-  }
-  async checkMemoryNow(id: string | null): Promise<MemoryStatus> {
-    if (id) this.requiredRecord(id);
-    this.memory.schedule(id);
-    return this.getMemoryStatus(id);
-  }
-  async clearLongMemory(): Promise<MemoryStatus> {
-    await this.longMemory.clear();
-    await this.memory.wait();
-    // 清理共享库只影响新对话；已有会话与冷恢复继续使用持久化的注入内容。
-    return this.getMemoryStatus(null);
+    return { shortFiles: short.files };
   }
   async openMemoryFile(
     id: string | null,
     scope: string,
     action: string,
   ): Promise<{ path: string; content: string; exists: boolean }> {
-    if (!["user", "project", "long"].includes(scope) || !["view", "edit"].includes(action))
+    if (!["user", "project"].includes(scope) || !["view", "edit"].includes(action))
       throw new Error("invalid_input: 记忆文件操作无效");
     const record = id ? this.requiredRecord(id) : undefined;
-    if (scope === "project" && !record?.projectId) throw new Error("invalid_input: 当前对话没有项目");
-    if (scope === "long" && action === "edit") throw new Error("invalid_input: 长期记忆由后台维护");
-    const path =
+    const directory =
       scope === "user"
-        ? join(this.ports.homeDirectory, ".zpi", "MEMORY.md")
-        : scope === "project" && record
-          ? join(this.ports.sessions.cwd(record.id), ".zpi", "MEMORY.md")
-          : join(this.longMemory.status().path, "memory_summary.md");
+        ? this.ports.homeDirectory
+        : record?.projectId
+          ? this.ports.sessions.cwd(record.id)
+          : undefined;
+    if (!directory) throw new Error("invalid_input: 当前对话没有项目");
+    const path = join(directory, ".zpi", "MEMORY.md");
     if (action === "edit") {
       await mkdir(join(path, ".."), { recursive: true });
       try {
@@ -353,8 +304,7 @@ export class BuiltinPluginRuntime {
     try {
       const info = await stat(path);
       if (!info.isFile()) throw new Error("invalid_input: 记忆路径必须是普通文件");
-      if (scope === "long" || (action === "edit" && info.size > 2 * 1024 * 1024))
-        return { path, content: "", exists: true };
+      if (action === "edit" && info.size > 2 * 1024 * 1024) return { path, content: "", exists: true };
       if (info.size > 2 * 1024 * 1024)
         throw new Error("invalid_input: 文件超过 2 MB 预览限制，请使用文件面板或外部编辑器");
       const preview = await this.ports.files.preview(id, path);
@@ -398,21 +348,22 @@ export class BuiltinPluginRuntime {
     config: PluginConfiguration,
     imported: SubagentProfile[],
   ): Promise<SessionBuiltinResources> {
-    const collaboration = config.plugins.find((plugin) => plugin.id === desktopPluginIds.collaboration);
-    const catalog = !config.subagentProfile
-      ? await this.collaboration.profiles.listAsync(
-          this.ports.sessions.cwd(id),
-          collaboration?.options?.promptPreset === "codex",
-        )
-      : { agents: [], diagnostics: [] };
+    const [profiles, memory] = await Promise.allSettled([
+      config.subagentProfile
+        ? { agents: [], diagnostics: [] }
+        : this.collaboration.profiles.listAsync(this.ports.sessions.cwd(id)),
+      config.plugins.some((plugin) => plugin.id === desktopPluginIds.memory)
+        ? this.memory.capture(id)
+        : undefined,
+    ]);
+    if (profiles.status === "rejected") throw profiles.reason;
+    if (memory.status === "rejected") throw memory.reason;
+    const catalog = profiles.value;
     const agents = [
       ...new Map(
         [...catalog.agents, ...imported].map((agent) => [agent.name, summarizeSubagent(agent)]),
       ).values(),
     ];
-    const mode =
-      config.plugins.find((plugin) => plugin.id === desktopPluginIds.memory)?.options?.mode ?? "off";
-    await this.memory.capture(id, mode as import("./memory/policy.ts").MemoryMode);
     return { agents, memory: this.memory.snapshot(id), diagnostics: catalog.diagnostics };
   }
   restoreResources(id: string, resources?: SessionBuiltinResources): void {
@@ -518,18 +469,11 @@ export class BuiltinPluginRuntime {
     this.titles.cancel(id);
     await this.titles.wait(id);
   }
-  async historyChanged(id: string): Promise<void> {
-    await this.longMemory.invalidateSource(id);
-  }
   async archive(id: string): Promise<void> {
     await this.background.stopAll(id);
   }
-  async configure(): Promise<void> {
-    await this.memory.configure(this.ports.memorySettings());
-  }
   async beforeDelete(id: string): Promise<void> {
     this.titles.cancel(id);
-    await this.longMemory.invalidateSource(id);
     await this.background.stopAll(id);
   }
   forget(id: string): void {
@@ -580,7 +524,7 @@ export class BuiltinPluginRuntime {
   async commandSubagents(id: string, imported: () => SubagentProfile[]) {
     const config = this.ports.sessions.configuration(id);
     if (!collaborationEnabled(config.plugins) || config.subagentProfile) return [];
-    return (await this.collaboration.currentProfiles(id, false, imported())).filter((agent) => agent.enabled);
+    return (await this.collaboration.currentProfiles(id, imported())).filter((agent) => agent.enabled);
   }
   async agentRequest(
     id: string,
@@ -589,7 +533,7 @@ export class BuiltinPluginRuntime {
   ): Promise<{ agent: string; prompt?: string } | undefined> {
     const mention = /^@([^\s@/]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
     if (!mention) return;
-    const agents = await this.collaboration.currentProfiles(id, false, imported());
+    const agents = await this.collaboration.currentProfiles(id, imported());
     const declared = agents.find((agent) => agent.name.toLowerCase() === mention[1].toLowerCase());
     if (!declared) return;
     const config = this.ports.sessions.configuration(id);
@@ -637,8 +581,6 @@ export class BuiltinPluginRuntime {
   async close(): Promise<void> {
     const errors: unknown[] = [];
     for (const close of [
-      () => this.longMemory.close(),
-      () => this.memory.wait(),
       () => this.collaboration.close(),
       () => this.background.close(),
       () => this.titles.close(),
@@ -652,8 +594,5 @@ export class BuiltinPluginRuntime {
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, "Failed to close builtin plugin runtimes");
-  }
-  async drain(): Promise<void> {
-    await this.longMemory.drain();
   }
 }

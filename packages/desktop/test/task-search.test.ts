@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant } from "@zpi-dev/ai";
@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { chunk, done, fakeModel, send } from "../../../tests/fake-server.ts";
 import { HistoryIndex } from "../src/main/history-index.ts";
 import { SessionHost } from "../src/main/session-host.ts";
-import { resolveSearchScope, taskSearchRows } from "../src/renderer/task-search-model.ts";
-import { buildTaskSearchSnippets } from "../src/shared/task-search.ts";
+import { distinctTaskSnippets } from "../src/renderer/task-search-model.ts";
+import { buildTaskSearchSnippets, unassignedTaskWorkspace } from "../src/shared/task-search.ts";
 import { seedHistory } from "./helpers/history-fixture.ts";
 import { sessionStoreAt } from "./helpers/history-reader.ts";
 import { fixture as hostFixture } from "./helpers/host-fixture.ts";
@@ -121,16 +121,20 @@ describe("task list search", () => {
 
   it("stops searching history after the 80 most recent matches", async () => {
     const f = await setup();
-    const seed = (updatedAt: number, calls: number) => {
-      const { id } = seedHistory(f.settings.state, f.dir, f.cwd, calls);
-      const task = f.settings.state.getTask(id);
-      if (!task) throw new Error("Missing seeded task");
-      f.settings.state.upsertTask({ ...task, updatedAt });
-      return id;
-    };
-    const ids = Array.from({ length: 82 }, (_, i) => seed(i, 1));
+    const project = await f.host.addProject(f.cwd);
+    const ids = Array.from(
+      { length: 82 },
+      (_, i) =>
+        seedHistory(f.settings.state, f.dir, f.cwd, 1, { projectId: project.id, createdAt: i, updatedAt: i })
+          .id,
+    );
+    // This older unassigned task is outside the global 80 most recent.
+    const unassigned = seedHistory(f.settings.state, f.dir, join(f.cwd, "draft"), 0, {
+      createdAt: 0,
+      updatedAt: 0,
+    });
     // A newer nonmatch must not consume a result slot.
-    seed(100, 0);
+    seedHistory(f.settings.state, f.dir, f.cwd, 0, { projectId: project.id, updatedAt: 100 });
     await f.host.close();
     const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
     await host.init();
@@ -142,9 +146,10 @@ describe("task list search", () => {
     expect(results.every((task) => task.snippets[0]?.runId === "run-0")).toBe(true);
     expect(searchIndex).toHaveBeenCalledTimes(1);
     expect(searchText).toHaveBeenCalledTimes(80);
+    expect(host.searchTasks("", unassignedTaskWorkspace).map((task) => task.id)).toEqual([unassigned.id]);
   });
 
-  it("searches across projects, sorts by activity and discovers files beyond mention suggestions", async () => {
+  it("searches tasks across projects and sorts by activity", async () => {
     const f = await setup();
     const other = join(f.dir, "other");
     await mkdir(other);
@@ -157,19 +162,9 @@ describe("task list search", () => {
     cleanup.push(() => host.close());
     expect(host.searchTasks("最终回复").map((task) => task.id)).toEqual([second.id, first.id]);
     expect(host.searchTasks("", f.cwd).map((task) => task.id)).toEqual([first.id]);
-    await Promise.all(Array.from({ length: 25 }, (_, i) => writeFile(join(f.cwd, `source-${i}.ts`), "")));
-    const files = (
-      await host.searchWorkspaceFiles(first.id, {
-        query: "source-",
-        requestId: "task-search",
-        filesOnly: true,
-      })
-    ).entries;
-    expect(files.filter((file) => file.type === "file")).toHaveLength(25);
-    expect(files.some((file) => file.name === "source-24.ts")).toBe(true);
   });
 
-  it("keeps four distinct context windows, deduplicates rows and parses the same scope prefixes", () => {
+  it("keeps four distinct context windows, deduplicates rows", () => {
     const segments = [
       { runId: "r", text: Array.from({ length: 8 }, (_, i) => `needle ${i}${"-".repeat(200)}`).join(" ") },
     ];
@@ -180,25 +175,7 @@ describe("task list search", () => {
     );
     expect(buildTaskSearchSnippets(segments, "title")).toEqual([{ text: segments[0].text.slice(0, 140) }]);
     expect(buildTaskSearchSnippets(segments, "")).toEqual([]);
-    for (const [prefix, scope] of [
-      [">", "commands"],
-      ["#", "conversations"],
-      ["@", "files"],
-    ]) {
-      expect(resolveSearchScope(`  ${prefix} needle`)).toEqual({ query: "needle", scope, explicit: true });
-    }
-    expect(resolveSearchScope(" hello ")).toEqual({ query: "hello", scope: undefined, explicit: false });
-    const task = {
-      id: "task",
-      title: "T",
-      cwd: "/tmp",
-      projectId: null,
-      createdAt: 0,
-      updatedAt: 0,
-      snippets,
-    };
-    expect(taskSearchRows([task, task], "needle")).toHaveLength(4);
-    expect(taskSearchRows([task, task], "")).toHaveLength(1);
+    expect(distinctTaskSnippets([...snippets, ...snippets])).toEqual(snippets);
   });
 });
 

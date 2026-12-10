@@ -14,7 +14,6 @@ import type {
 } from "@zpi-dev/coding-agent";
 import { agentConcurrencyNote, subagentCommonNotes } from "./collaboration/prompts.ts";
 import type { SubagentProfile } from "./collaboration/types.ts";
-import type { MemoryMode } from "./memory/policy.ts";
 import { type TaskBackend, TaskControls } from "./tasks/controls.ts";
 
 export interface PluginContext {
@@ -26,10 +25,7 @@ export interface PluginContext {
 export interface BuiltinPluginBindings {
   external?: { validate(snapshot: PluginSnapshot): void; bind(snapshot: PluginSnapshot): SessionPlugin };
   memory: {
-    beginTurn(sessionId: string): void;
     instructions(sessionId: string): string[];
-    read(sessionId: string, path: string): void;
-    schedule(sessionId: string): void;
   };
   titles: { fallback(sessionId: string, prompt: string): void; start(sessionId: string): void };
   notifications: {
@@ -42,10 +38,10 @@ export interface BuiltinPluginBindings {
     taskBackend(): TaskBackend;
   };
   collaboration: {
-    tools(sessionId: string, codex: boolean): ToolDefinition[];
+    tools(sessionId: string): ToolDefinition[];
     childTools(sessionId: string): ToolDefinition[];
     listing(sessionId: string): string;
-    previewListing(cwd: string, codex: boolean): string;
+    previewListing(cwd: string): string;
     taskBackend(): TaskBackend;
   };
 }
@@ -108,62 +104,33 @@ export function resolveBuiltinPlugins(
       },
       backend: ports.background.taskBackend(),
     }),
-    "desktop.collaboration": (snapshot) => {
-      const codex = snapshot.options?.promptPreset === "codex";
-      return {
-        plugin: {
-          ...snapshot,
-          tools: ports.collaboration.tools(context.sessionId, codex),
-          contextInstructions: () => ({
-            agents:
-              "<system-reminder>\nAvailable agent types for the Agent tool:\n" +
-              (context.preview
-                ? ports.collaboration.previewListing(context.cwd, codex)
-                : ports.collaboration.listing(context.sessionId)) +
-              "\n\n" +
-              agentConcurrencyNote +
-              "\n</system-reminder>",
-          }),
-        },
-        backend: ports.collaboration.taskBackend(),
-      };
-    },
+    "desktop.collaboration": (snapshot) => ({
+      plugin: {
+        ...snapshot,
+        tools: ports.collaboration.tools(context.sessionId),
+        contextInstructions: () => ({
+          agents:
+            "<system-reminder>\nAvailable agent types for the Agent tool:\n" +
+            (context.preview
+              ? ports.collaboration.previewListing(context.cwd)
+              : ports.collaboration.listing(context.sessionId)) +
+            "\n\n" +
+            agentConcurrencyNote +
+            "\n</system-reminder>",
+        }),
+      },
+      backend: ports.collaboration.taskBackend(),
+    }),
     "desktop.coordinator": (snapshot) => ({
       plugin: { ...snapshot, tools: ports.collaboration.childTools(context.sessionId) },
     }),
-    "desktop.memory": (snapshot) => {
-      const mode = (snapshot.options?.mode ?? "off") as MemoryMode;
-      let scheduled = false;
-      return {
-        plugin: {
-          ...snapshot,
-          contextInstructions: (): Record<string, string> =>
-            context.preview ? {} : { memory: ports.memory.instructions(context.sessionId).join("\n\n") },
-          hooks:
-            context.preview || context.profile || mode !== "long"
-              ? []
-              : bindBuiltinHooks(snapshot, {
-                  begin: () => {
-                    ports.memory.beginTurn(context.sessionId);
-                    if (!scheduled) {
-                      scheduled = true;
-                      ports.memory.schedule(context.sessionId);
-                    }
-                  },
-                  read: (input) => {
-                    if (
-                      "toolInput" in input &&
-                      input.toolInput &&
-                      typeof input.toolInput === "object" &&
-                      "path" in input.toolInput &&
-                      typeof input.toolInput.path === "string"
-                    )
-                      ports.memory.read(context.sessionId, input.toolInput.path);
-                  },
-                }),
-        },
-      };
-    },
+    "desktop.memory": (snapshot) => ({
+      plugin: {
+        ...snapshot,
+        contextInstructions: (): Record<string, string> =>
+          context.preview ? {} : { memory: ports.memory.instructions(context.sessionId).join("\n\n") },
+      },
+    }),
     "desktop.session-title": (snapshot) => ({
       plugin: {
         ...snapshot,

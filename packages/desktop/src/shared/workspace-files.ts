@@ -8,8 +8,6 @@ export interface WorkspaceFileSearchInput {
   query: string;
   requestId: string;
   rootPath?: string;
-  filesOnly?: boolean;
-  limit?: number;
   continuation?: string;
 }
 export interface WorkspaceFileSearchResult {

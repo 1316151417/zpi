@@ -18,7 +18,11 @@ import { parseMarkdownFrontmatter } from "@zpi-dev/coding-agent";
 import { stringify } from "yaml";
 import type { PluginStorage } from "../ports.ts";
 import type { CombinedSelection } from "../types.ts";
-import { buildExploreAgentPrompt, buildGeneralPurposeSystemPrompt } from "./built-in.ts";
+import {
+  buildExploreAgentPrompt,
+  buildGeneralPurposeSystemPrompt,
+  builtinAgentDescriptions,
+} from "./built-in.ts";
 import type { SubagentCatalog, SubagentConfig, SubagentProfile } from "./types.ts";
 import { agentColors } from "./types.ts";
 
@@ -154,11 +158,11 @@ export class SubagentProfiles {
     if (scope === "workspace" && !cwd) throw new Error("invalid_input: 请先选择项目");
     return scope === "workspace" ? join(cwd as string, ".zpi", "agents") : join(this.root, "agents");
   }
-  list(cwd?: string, codexSubagentPrompt = false): SubagentCatalog {
-    return this.catalog(cwd, codexSubagentPrompt, true);
+  list(cwd?: string): SubagentCatalog {
+    return this.catalog(cwd, true);
   }
-  async listAsync(cwd?: string, codexSubagentPrompt = false): Promise<SubagentCatalog> {
-    const catalog = this.catalog(cwd, codexSubagentPrompt, false);
+  async listAsync(cwd?: string): Promise<SubagentCatalog> {
+    const catalog = this.catalog(cwd, false);
     const scopes = ["user", ...(cwd ? (["workspace"] as const) : [])] as const;
     const results = await Promise.all(
       scopes.map(async (scope): Promise<SubagentCatalog> => {
@@ -196,7 +200,7 @@ export class SubagentProfiles {
     }
     return catalog;
   }
-  private catalog(cwd: string | undefined, codexSubagentPrompt: boolean, scan: boolean): SubagentCatalog {
+  private catalog(cwd: string | undefined, scan: boolean): SubagentCatalog {
     this.reloadState();
     const agents: SubagentProfile[] = (
       [
@@ -208,9 +212,7 @@ export class SubagentProfiles {
           color: "blue",
           injectAgentsMd: true,
           tools: ["*"],
-          description: codexSubagentPrompt
-            ? "Handles self-contained implementation, debugging, and research subtasks with read and write tools."
-            : "General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. When you are searching for a keyword or file and are not confident that you will find the right match in the first few tries use this agent to perform the search for you.",
+          description: builtinAgentDescriptions["built-in:general-purpose"],
           systemPrompt: buildGeneralPurposeSystemPrompt(),
         },
         {
@@ -221,9 +223,7 @@ export class SubagentProfiles {
           color: "cyan",
           injectAgentsMd: false,
           tools: ["read", "bash"],
-          description: codexSubagentPrompt
-            ? "Read-only codebase exploration for a bounded question. Returns relevant paths, symbols, and concise findings. Has read and bash tools; cannot edit files. Specify the search scope and depth in the task."
-            : 'Read-only search agent for broad fan-out searches - when answering means sweeping many files, directories, or naming conventions and you only need the conclusion, not the file dumps. It reads excerpts rather than whole files, so it locates code; it doesn\'t review or audit it. Specify search breadth: "medium" for moderate exploration, "very thorough" for multiple locations and naming conventions.',
+          description: builtinAgentDescriptions["built-in:Explore"],
           systemPrompt: buildExploreAgentPrompt(),
         },
       ] satisfies SubagentProfile[]

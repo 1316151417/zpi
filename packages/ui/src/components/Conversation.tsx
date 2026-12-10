@@ -80,6 +80,7 @@ import { ConversationNavigator } from "./ConversationNavigator.tsx";
 import { ConversationQueuePanel, type QueueActions } from "./ConversationQueuePanel.tsx";
 import { ConversationSelectionMenu, SelectionReferenceChip } from "./ConversationSelections.tsx";
 import {
+  canGuideMessage,
   customCommandNames,
   slashSuggestionLabel,
   slashSuggestions,
@@ -2351,29 +2352,15 @@ export function ChatComposer({
       setEditing(false);
     }
   };
-  const invocation = /^\s*([/@])(\S+)/.exec(draft);
-  const queuedInvocation =
-    invocation &&
-    (invocation[1] === "/"
-      ? invocation[2] === "compact" ||
-        suggestions.some(
-          (item) =>
-            item.group === "命令" &&
-            (item.customCommand
-              ? item.name.toLowerCase() === invocation[2].toLowerCase().replaceAll(":", "/")
-              : item.name === invocation[2]),
-        )
-      : agentNames.some((name) => name.toLowerCase() === invocation[2].toLowerCase()));
-  const canGuideDraft = !value.attachments.length && !queuedInvocation;
   const showModifiedAction = busy && modifierPressed && !editing && !submitting && hasDraft && !value.pending;
   const busySendLabel =
     showModifiedAction && interactionBehavior === "immediate"
       ? "立即发送"
-      : showModifiedAction && canGuideDraft
+      : showModifiedAction && canGuideMessage(value, suggestions)
         ? "引导当前任务"
         : "加入队列";
   const sendLabel = busy ? busySendLabel : "发送";
-  const sendQueuedNow = async (itemId: string, behavior?: InteractionBehavior) => {
+  const sendQueuedNow = async (itemId: string, behavior: InteractionBehavior) => {
     const id = sessionId;
     if (!queueActions || editing || submitLock.current || queueSendLocks.current.has(id)) return;
     queueSendLocks.current.add(id);
@@ -2439,6 +2426,9 @@ export function ChatComposer({
         <ConversationQueuePanel
           key={sessionId}
           queue={queue}
+          busy={busy}
+          interactionBehavior={interactionBehavior}
+          suggestions={suggestions}
           actions={{ ...queueActions, edit: editQueued, sendNow: sendQueuedNow }}
           onError={(error) => updateValue(sessionId, (old) => ({ ...old, error: userErrorMessage(error) }))}
         />

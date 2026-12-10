@@ -28,7 +28,11 @@
         "noArrayIndexKey": "off"
       },
       "a11y": {
-        "useButtonType": "off"
+        "useButtonType": "off",
+        "noLabelWithoutControl": {
+          "level": "error",
+          "options": { "inputComponents": ["SettingsSwitch"] }
+        }
       }
     }
   },

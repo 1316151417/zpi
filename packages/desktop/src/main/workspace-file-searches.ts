@@ -30,15 +30,10 @@ export class WorkspaceFileSearches {
     const key = this.key(owner, input.requestId);
     if (typeof input.query !== "string" || input.query.length > 500)
       throw new Error("invalid_input: 文件查询无效");
-    if (input.filesOnly !== undefined && typeof input.filesOnly !== "boolean")
-      throw new Error("invalid_input: 文件搜索类型无效");
-    const limit = input.limit ?? 1000;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
-      throw new Error("invalid_input: 文件搜索数量无效");
     const root = input.rootPath ?? cwd;
     if (typeof root !== "string" || !isAbsolute(root) || root.includes("\0") || root.length > 8192)
       throw new Error("invalid_input: 工作目录无效");
-    const scope = JSON.stringify([sessionId, resolve(root), input.query, Boolean(input.filesOnly), limit]);
+    const scope = JSON.stringify([sessionId, resolve(root), input.query]);
     let search = this.searches.get(key);
     if (input.continuation !== undefined) {
       if (!search || search.scope !== scope || search.continuation !== input.continuation)
@@ -57,7 +52,7 @@ export class WorkspaceFileSearches {
         scope,
         controller,
         busy: false,
-        scan: new WorkspaceFileSearch(resolve(root), input.query, controller.signal, limit, input.filesOnly),
+        scan: new WorkspaceFileSearch(resolve(root), input.query, controller.signal),
       };
       this.searches.set(key, search);
     }

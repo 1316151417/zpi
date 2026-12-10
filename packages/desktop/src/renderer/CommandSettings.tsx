@@ -20,6 +20,7 @@ import type { CustomCommand, CustomCommandInput } from "../shared/custom-command
 import { CommandImportDialog } from "./CommandImportDialog.tsx";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
@@ -174,10 +175,10 @@ export function CommandSettings() {
               setError("");
             }}
           />
-          <h3 className="settings-label">
+          <h1 className="settings-label">
             {editor === "new" ? "新建命令" : "编辑命令"}{" "}
             <SettingsHelp label="命令编辑" text="名称和提示词必填，描述及参数提示可选。保存后返回列表。" />
-          </h3>
+          </h1>
           {error && (
             <p className="run-error" role="alert">
               {error}
@@ -226,9 +227,9 @@ export function CommandSettings() {
             </p>
           )}
           <div className="command-installed-header">
-            <h3>
+            <h2 className="settings-section-title">
               已安装 <small>{filtered.length}</small>
-            </h3>
+            </h2>
             <div className="command-header-actions">
               <Menu.Root>
                 <Menu.Trigger
@@ -289,7 +290,7 @@ export function CommandSettings() {
               加载中...
             </div>
           ) : filtered.length ? (
-            <div className="command-list">
+            <div className="settings-group command-list">
               {filtered.map((command) => (
                 <div className="command-row" key={command.id}>
                   <button
@@ -313,23 +314,18 @@ export function CommandSettings() {
                       <small>{command.description || "暂无描述"}</small>
                     </span>
                   </button>
-                  <label className="settings-switch">
-                    <input
-                      type="checkbox"
-                      aria-label={`启用命令 ${command.name}`}
-                      checked={command.enabled}
-                      disabled={busy || command.unreadable}
-                      onChange={(event) => {
-                        const enabled = event.target.checked;
-                        void act(async () =>
-                          unwrap(
-                            await window.zpi.setCustomCommandEnabled({ id: command.id, enabled }, projectId),
-                          ),
-                        );
-                      }}
-                    />
-                    <span aria-hidden="true" />
-                  </label>
+                  <SettingsSwitch
+                    aria-label={`启用命令 ${command.name}`}
+                    checked={command.enabled}
+                    disabled={busy || command.unreadable}
+                    onCheckedChange={(enabled) => {
+                      void act(async () =>
+                        unwrap(
+                          await window.zpi.setCustomCommandEnabled({ id: command.id, enabled }, projectId),
+                        ),
+                      );
+                    }}
+                  />
                 </div>
               ))}
             </div>

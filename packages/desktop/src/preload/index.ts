@@ -57,11 +57,7 @@ ipcRenderer.on("zpi:prepare-quit", async (_event, request: number) => {
   }
 });
 const bridge: DesktopBridge = {
-  getMemorySettings: () => call("getMemorySettings"),
-  saveMemorySettings: (input) => call("saveMemorySettings", input),
   getMemoryStatus: (id) => call("getMemoryStatus", id),
-  checkMemoryNow: (id) => call("checkMemoryNow", id),
-  clearLongMemory: () => call("clearLongMemory"),
   openMemoryFile: (id, scope, action) => call("openMemoryFile", id, scope, action),
   setSessionUnread: (id) => call("setSessionUnread", id),
   listSubagents: (id) => call("listSubagents", id),
@@ -78,7 +74,6 @@ const bridge: DesktopBridge = {
   setHookEnabled: (target, enabled) => call("setHookEnabled", target, enabled),
   deleteHook: (target) => call("deleteHook", target),
   importLocalPlugin: () => call("importLocalPlugin"),
-  setPluginOptions: (id, options) => call("setPluginOptions", id, options),
   respondToQuestion: (id, requestId, response) => call("respondToQuestion", id, requestId, response),
   snoozeQuestion: (id, requestId) => call("snoozeQuestion", id, requestId),
   closeSideChat: (id) => call("closeSideChat", id),
@@ -205,7 +200,6 @@ const bridge: DesktopBridge = {
   removeProject: (id) => call("removeProject", id),
   reorderProjects: (ids) => call("reorderProjects", ids),
   listSessions: (id) => call("listSessions", id),
-  getTaskSearchChanges: (id) => call("getTaskSearchChanges", id),
   searchTasks: (query, workspaceKey) => call("searchTasks", query, workspaceKey),
   searchWorkspaceFiles: (id, input) => call("searchWorkspaceFiles", id, input),
   cancelWorkspaceFileSearch: (requestId) => call("cancelWorkspaceFileSearch", requestId),

@@ -78,11 +78,6 @@ beforeEach(() => {
       searchTasks,
       saveProvider,
       getProviderCredentials: async (id: string) => ({ ok: true, value: { apiKey: `${id}-key` } }),
-      searchWorkspaceFiles: async () => ({
-        ok: true,
-        value: { entries: [], truncated: false, incomplete: false },
-      }),
-      cancelWorkspaceFileSearch: async () => ({ ok: true, value: undefined }),
       listProjects: async () => ({ ok: true, value: [] }),
       listRecentSessions: async () => ({ ok: true, value: [] }),
       getSettings: async () => ({ ok: true, value: useStore.getState().settings }),
@@ -99,25 +94,44 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-test("task search debounces typing and ignores streaming task timestamps", async () => {
-  vi.useFakeTimers();
-  await act(async () =>
+const renderTaskSearch = () =>
+  act(async () =>
     root.render(
       createElement(TaskSearchDialog, {
         workspaceKey: "ZPI",
         projects: [],
-        commands: [],
         onClose: vi.fn(),
         onSelectTask: vi.fn(),
-        onOpenFile: vi.fn(),
       }),
     ),
   );
+
+test("only restores task queries from the old search history", async () => {
+  window.localStorage.setItem(
+    "zpi-command-center-search-history:ZPI",
+    JSON.stringify([
+      { scope: "files", query: "old-file" },
+      { scope: "conversations", query: "old-task" },
+      { scope: "commands", query: "old-action" },
+    ]),
+  );
+  await renderTaskSearch();
+  expect([...document.querySelectorAll(".task-search-history-chip")].map((chip) => chip.textContent)).toEqual(
+    ["old-task"],
+  );
+  await click(button("old-task"));
+  expect(query<HTMLInputElement>('input[aria-label="搜索任务"]').value).toBe("old-task");
+  window.localStorage.removeItem("zpi-command-center-search-history:ZPI");
+});
+
+test("task search debounces typing and ignores streaming task timestamps", async () => {
+  vi.useFakeTimers();
+  await renderTaskSearch();
   await act(async () => vi.advanceTimersByTimeAsync(1));
   searchTasks.mockClear();
-  await fill("搜索操作、任务或文件", "n");
+  await fill("搜索任务", "n");
   await act(async () => vi.advanceTimersByTimeAsync(100));
-  await fill("搜索操作、任务或文件", "needle");
+  await fill("搜索任务", "needle");
   await act(async () => {
     const task = useStore.getState().sessions.get("task");
     if (task) useStore.setState({ sessions: new Map([[task.id, { ...task, updatedAt: 1 }]]) });

@@ -34,13 +34,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-# Codex memory pipeline reference
-
-The two-stage memory design and adapted evidence, consolidation and retrieval instructions in `packages/builtin-plugins/src/memory/` reference OpenAI Codex commit `2839ed763bd3f404398e1f0c95bf4e2d172213c0`, specifically `codex-rs/memories/write`, `codex-rs/state/src/runtime/memories.rs` and `codex-rs/ext/memories`. Copyright OpenAI. Apache-2.0 (the license is reproduced below). Modified for ZPI's existing file tools, desktop owners, SQLite state and configurable models: no skills generation, telemetry, vendor-specific selection, Codex rollout parser, or version dual-write. ZPI now uses the Codex v2 summary/rollout contract, adapts the v2 extraction and consolidation templates, and uses a fixed Git-baseline workspace with a multi-turn SDK worker. The ad-hoc note instructions are copied from `codex-rs/memories/write/templates/extensions/ad_hoc/instructions.md`; note creation and consolidation follow `codex-rs/ext/memories/templates/memories/read_path_v2.md` and the memory extension prompt blocks. ZPI adds summary rollback protection and keeps its own source-cutoff semantics. See `https://github.com/1316151417/zpi-website/blob/main/backup/zpi/docs/internals/memory.md` for the reference/default distinction and implementation differences.
-
 # Codex subagent delegation prompt
 
-The opt-in delegation instructions in `packages/builtin-plugins/src/collaboration/prompts.ts` adapt the default spawn-agent description in OpenAI Codex commit `2839ed763bd3f404398e1f0c95bf4e2d172213c0`, `codex-rs/core/src/tools/handlers/multi_agents_spec.rs`. Copyright OpenAI. Apache-2.0 (the license is reproduced below). Adapted for ZPI's Agent/subagent_type schema, system-reminder type catalog, run_in_background notifications, SendMessage and TaskOutput tools, shared workspace, and .zpi/agents configuration. The original ZPI prompt remains the default.
+The delegation instructions in `packages/builtin-plugins/src/collaboration/prompts.ts` adapt the default spawn-agent description in OpenAI Codex commit `2839ed763bd3f404398e1f0c95bf4e2d172213c0`, `codex-rs/core/src/tools/handlers/multi_agents_spec.rs`. Copyright OpenAI. Apache-2.0 (the license is reproduced below). Adapted for ZPI's Agent/subagent_type schema, system-reminder type catalog, run_in_background notifications, SendMessage and TaskOutput tools, shared workspace, and .zpi/agents configuration.
 
 # ZCode image request pipeline
 
@@ -72,7 +68,7 @@ The four-column layout, compact keycaps, search/recording controls and reset con
 
 # ZCode task search
 
-The sidebar search entry, top-positioned Command Center, scope tabs/prefixes, keyboard navigation, result rows, snippets, highlights and workspace search history in `packages/desktop/src/renderer/{TaskSearchDialog,HighlightedMatchText}.tsx`, `task-search-{model,history,icons}.ts`, and `workbench.css` follow ZCode commit `aac4755666d09fdcd70272fcf063c077a639015f`, `packages/ui/src/{WorkspaceSidebar.tsx,command-center/{CommandCenterDialog,commandCenterSearchHistory}.ts*,quickpick/{quickPickStyles,HighlightedMatchText}.ts*,components/ui/command.tsx}`. The bounded 200000-character text index and four 20/72-character context snippets adapt `packages/services/src/session/taskIndexRepo.ts`. Adapted to ZPI's JSONL history index and Electron IPC. The original Lucide and Material Icon Theme assets are reused; no new bitmap artwork or remote services are imported. Apache-2.0 and the icon licenses reproduced below apply.
+The sidebar search entry, task search dialog, keyboard navigation, result rows, snippets, highlights and workspace search history in `packages/desktop/src/renderer/{TaskSearchDialog,HighlightedMatchText}.tsx`, `task-search-{model,history}.ts`, and `workbench.css` follow ZCode commit `aac4755666d09fdcd70272fcf063c077a639015f`, `packages/ui/src/{WorkspaceSidebar.tsx,command-center/{CommandCenterDialog,commandCenterSearchHistory}.ts*,quickpick/{quickPickStyles,HighlightedMatchText}.ts*,components/ui/command.tsx}`. The task text search and four 20/72-character context snippets adapt `packages/services/src/session/taskIndexRepo.ts`. Adapted to ZPI's task history index and Electron IPC. The task search dialog reuses the original Lucide icons. Apache-2.0 and the icon licenses reproduced below apply.
 
 # ZCode subagent plugin
 

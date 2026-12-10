@@ -8,6 +8,7 @@ import { ProviderCredentialInput } from "./ProviderCredentialInput.tsx";
 import { ProviderHeadingActions } from "./ProviderHeadingActions.tsx";
 import { ProviderLogo } from "./ProviderLogo.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import "./web-search-settings.css";
@@ -181,24 +182,19 @@ export function WebSearchSettings() {
         </div>
         <label className="settings-enable">
           <span>启用联网搜索</span>
-          <span className="settings-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label="启用联网搜索"
-              aria-checked={globalEnabled ?? false}
-              checked={globalEnabled ?? false}
-              disabled={saving || removing}
-              onChange={(event) => void setGlobalEnabled(event.target.checked)}
-            />
-            <span aria-hidden="true" />
-          </span>
+          <SettingsSwitch
+            role="switch"
+            aria-label="启用联网搜索"
+            checked={globalEnabled ?? false}
+            disabled={saving || removing}
+            onCheckedChange={setGlobalEnabled}
+          />
         </label>
       </header>
       <div className="settings-layout model-provider-panel web-search-provider-panel">
         <nav className="provider-list" aria-label="联网搜索提供商">
           <div className="provider-nav-group">
-            <h3>供应商</h3>
+            <h3 className="settings-section-title">供应商</h3>
             <ActionHint appearance="control" label="DeepSeek" side="right">
               <button
                 type="button"

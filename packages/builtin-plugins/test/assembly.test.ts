@@ -30,10 +30,7 @@ function backend(kind: string): TaskBackend {
 function ports(): BuiltinPluginBindings {
   return {
     memory: {
-      beginTurn: vi.fn(),
       instructions: () => [],
-      read: () => {},
-      schedule: vi.fn(),
     },
     titles: { fallback: () => {}, start: () => {} },
     notifications: { send: () => {} },
@@ -58,9 +55,7 @@ function resolve(ids: string[], port = ports()) {
 }
 
 test("builtin hook settings are projected from the same declarations used by runtime binding", () => {
-  const snapshots = desktopPluginManifests.map((snapshot) =>
-    snapshot.id === desktopPluginIds.memory ? { ...snapshot, options: { mode: "long" } } : snapshot,
-  );
+  const snapshots = desktopPluginManifests;
   const plugins =
     resolveBuiltinPlugins(snapshots, { sessionId: "owner", cwd: "/tmp" }, ports()).plugins ?? [];
   for (const snapshot of snapshots) {
@@ -112,51 +107,11 @@ test.each([true, false])(
   },
 );
 
-test.each(["off", "short"])("%s memory has no per-input or run-end preparation hooks", (mode) => {
-  const base = desktopPluginManifests.find((plugin) => plugin.id === desktopPluginIds.memory);
-  if (!base) throw new Error("Missing memory plugin");
-  const snapshot = { ...base, options: { mode } };
-  expect(builtinPluginHooks(snapshot)).toEqual([]);
+test("short memory has no per-input or run-end preparation hooks", () => {
+  const snapshot = desktopPluginManifests.find((plugin) => plugin.id === desktopPluginIds.memory);
+  if (!snapshot) throw new Error("Missing memory plugin");
   const contributions = resolveBuiltinPlugins([snapshot], { sessionId: "owner", cwd: "/tmp" }, ports());
   expect(contributions.plugins?.[0].hooks ?? []).toEqual([]);
-});
-
-test("long memory begins usage tracking per turn and schedules generation once without a capture hook", async () => {
-  const base = desktopPluginManifests.find((plugin) => plugin.id === desktopPluginIds.memory);
-  if (!base) throw new Error("Missing memory plugin");
-  const snapshot = { ...base, options: { mode: "long" } };
-  const port = ports();
-  const contributions = resolveBuiltinPlugins([snapshot], { sessionId: "owner", cwd: "/tmp" }, port);
-  const hooks = contributions.plugins?.[0].hooks ?? [];
-  expect(hooks.map((hook) => hook.event)).toEqual(["UserPromptSubmit", "PostToolUse"]);
-  for (let turn = 0; turn < 2; turn++) {
-    await hooks[0].handler(
-      {
-        event: "UserPromptSubmit",
-        sessionId: "owner",
-        cwd: "/tmp",
-        invocationId: `turn-${turn}`,
-        prompt: "continue",
-      },
-      new AbortController().signal,
-    );
-  }
-  expect(port.memory.beginTurn).toHaveBeenCalledTimes(2);
-  expect(port.memory.schedule).toHaveBeenCalledExactlyOnceWith("owner");
-  const profile: SubagentProfile = {
-    id: "child",
-    name: "child",
-    description: "Child",
-    systemPrompt: "Work",
-    color: "blue",
-    scope: "built-in",
-    enabled: true,
-    injectAgentsMd: false,
-  };
-  expect(
-    resolveBuiltinPlugins([snapshot], { sessionId: "child", cwd: "/tmp", profile }, port).plugins?.[0]
-      .hooks ?? [],
-  ).toEqual([]);
 });
 
 test("child plugins keep the coordinator channel and apply profile permissions without recursive agents", () => {

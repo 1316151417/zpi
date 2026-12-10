@@ -204,12 +204,11 @@ test("maintenance instructions preserve scope, priority, evidence and tool bound
   const instructions = (await readShortMemory(f)).instructions.join("\n");
   for (const expected of [
     "Current user requests and AGENTS.md take precedence",
-    "explicit short-memory preferences take precedence over long-term inferences",
     "existing read/write/edit tools",
     JSON.stringify(f.userPath),
     JSON.stringify(join(f.workspace, ".zpi", "MEMORY.md")),
     "read its latest contents",
-    "background memory outputs are not fresh user evidence",
+    "system instructions are not fresh user evidence",
     "When asked to forget, delete",
     "only after its write succeeds",
     "normal maintenance needs no extra confirmation",

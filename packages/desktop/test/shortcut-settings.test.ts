@@ -23,10 +23,11 @@ function render(enabled = true) {
 describe("shortcut settings presentation", () => {
   it.each([true, false])("uses the existing settings switch with enabled=%s", (enabled) => {
     const html = render(enabled);
-    expect(html).toContain('<span class="settings-switch"><input type="checkbox" role="switch"');
-    expect(html).toContain(`aria-label="启用快捷键" aria-checked="${enabled}"`);
+    const toggle = html.match(/<input[^>]*aria-label="启用快捷键"[^>]*>/)?.[0];
+    expect(toggle).toContain('role="switch"');
+    expect(toggle).toContain(`aria-checked="${enabled}"`);
     expect(html).toContain('<span aria-hidden="true"></span></span></label>');
-    expect(html).toContain('class="shortcut-enable"');
+    expect(html).toContain('class="settings-enable"');
   });
 
   it("presents four columns with real scopes, compact keys and accessible actions", () => {

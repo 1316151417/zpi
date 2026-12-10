@@ -53,6 +53,7 @@ test("native terminal shell, browser link/navigation isolation, tabs and respons
     const lightTerminal = await terminalColor();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const appearance = page.getByRole("region", { name: "设置", exact: true });
+    await appearance.getByRole("button", { name: "界面设置", exact: true }).click();
     await appearance.getByRole("combobox", { name: "界面主题", exact: true }).click();
     await page.getByRole("option", { name: "深色", exact: true }).click();
     await appearance.getByRole("spinbutton", { name: "界面字号", exact: true }).fill("16");
@@ -63,6 +64,7 @@ test("native terminal shell, browser link/navigation isolation, tabs and respons
       .poll(() => page.locator(".xterm-rows").evaluate((el) => getComputedStyle(el).fontSize))
       .toBe(terminalFont);
     await page.getByRole("button", { name: "设置", exact: true }).click();
+    await appearance.getByRole("button", { name: "界面设置", exact: true }).click();
     await appearance.getByRole("combobox", { name: "界面主题", exact: true }).click();
     await page.getByRole("option", { name: "浅色", exact: true }).click();
     await appearance.getByRole("spinbutton", { name: "界面字号", exact: true }).fill("14");

@@ -1,7 +1,6 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ActionHint } from "@zpi-dev/ui";
 import {
-  type ChangeEvent,
   Children,
   type ComponentProps,
   createElement,
@@ -15,6 +14,7 @@ import {
   ProviderHeadingActions,
   type ProviderHeadingActionsProps,
 } from "../src/renderer/ProviderHeadingActions.tsx";
+import { SettingsSwitch } from "../src/renderer/SettingsSwitch.tsx";
 
 function heading(overrides: Partial<ProviderHeadingActionsProps> = {}) {
   return ProviderHeadingActions({ enabled: true, name: "DeepSeek", onEnabledChange: vi.fn(), ...overrides });
@@ -34,7 +34,6 @@ describe("shared provider heading actions", () => {
     const tree = heading({ enabled });
     const html = renderToStaticMarkup(tree);
     expect(html).toContain('class="provider-heading-actions"');
-    expect(html).toContain('class="settings-switch provider-enabled-switch"');
     expect(html).toContain('role="switch"');
     expect(html).toContain('aria-label="启用供应商 DeepSeek"');
     expect(html).toContain(`aria-checked="${enabled}"`);
@@ -48,9 +47,9 @@ describe("shared provider heading actions", () => {
   it("passes switch changes to its caller and preserves the new-provider label", () => {
     const onEnabledChange = vi.fn();
     const tree = heading({ name: "", onEnabledChange });
-    const input = element<ComponentProps<"input">>(tree, "input");
+    const input = element<ComponentProps<typeof SettingsSwitch>>(tree, SettingsSwitch);
     expect(input?.props["aria-label"]).toBe("启用供应商 新提供商");
-    input?.props.onChange?.({ target: { checked: false } } as ChangeEvent<HTMLInputElement>);
+    input?.props.onCheckedChange(false);
     expect(onEnabledChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 
@@ -82,10 +81,12 @@ describe("shared provider heading actions", () => {
   it("disables both controls while busy and allows credential loading to disable only the switch", () => {
     const children = createElement(Menu.Item, null, "删除");
     const busy = heading({ children, disabled: true });
-    expect(element<ComponentProps<"input">>(busy, "input")?.props.disabled).toBe(true);
+    expect(element<ComponentProps<typeof SettingsSwitch>>(busy, SettingsSwitch)?.props.disabled).toBe(true);
     expect(element<ComponentProps<typeof Menu.Trigger>>(busy, Menu.Trigger)?.props.disabled).toBe(true);
     const loading = heading({ children, disabled: false, switchDisabled: true });
-    expect(element<ComponentProps<"input">>(loading, "input")?.props.disabled).toBe(true);
+    expect(element<ComponentProps<typeof SettingsSwitch>>(loading, SettingsSwitch)?.props.disabled).toBe(
+      true,
+    );
     expect(element<ComponentProps<typeof Menu.Trigger>>(loading, Menu.Trigger)?.props.disabled).toBe(false);
   });
 });

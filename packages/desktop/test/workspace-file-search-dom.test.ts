@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
 import { useStore } from "../src/renderer/store.ts";
-import { TaskSearchDialog } from "../src/renderer/TaskSearchDialog.tsx";
 import { useWorkspaceFileSearch } from "../src/renderer/use-workspace-file-search.ts";
 import { WorkspaceFileTree } from "../src/renderer/workspace-file-tree/WorkspaceFileTree.tsx";
 import type { WorkspaceFileSearchResult } from "../src/shared/workspace-files.ts";
@@ -62,8 +61,6 @@ beforeEach(() => {
       platform: "darwin",
       searchWorkspaceFiles: search,
       cancelWorkspaceFileSearch: cancel,
-      searchTasks: async () => ({ ok: true, value: [] }),
-      getTaskSearchChanges: async () => ({ ok: true, value: [] }),
       getInstalledEditors: async () => ({ ok: true, value: [] }),
     },
   });
@@ -79,27 +76,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-test("command center and file tree send the same query and preserve backend fuzzy ranking", async () => {
+test("file tree sends the query and preserves backend fuzzy ranking", async () => {
   search.mockResolvedValue({ ok: true, value: result(["WorkspaceFileTree.tsx", "work-file-tool.ts"]) });
-  await act(async () =>
-    root.render(
-      createElement(TaskSearchDialog, {
-        selected: "task",
-        workspaceKey: "/repo",
-        projects: [],
-        commands: [],
-        onClose: vi.fn(),
-        onSelectTask: vi.fn(),
-        onOpenFile: vi.fn(),
-      }),
-    ),
-  );
-  await fill("搜索操作、任务或文件", "wft");
-  await act(async () => vi.advanceTimersByTimeAsync(200));
-  expect(search.mock.calls[0]).toMatchObject(["task", { query: "wft", filesOnly: true }]);
-  expect(
-    [...document.querySelectorAll('.task-search-item[data-value^="file:"]')].map((node) => node.textContent),
-  ).toEqual(["WorkspaceFileTree.tsx", "work-file-tool.ts"]);
   await act(async () =>
     root.render(
       createElement(WorkspaceFileTree, {
@@ -112,7 +90,7 @@ test("command center and file tree send the same query and preserve backend fuzz
   );
   await fill("搜索文件", "wft");
   await act(async () => vi.advanceTimersByTimeAsync(200));
-  expect(search.mock.calls[1]).toMatchObject(["task", { query: "wft", rootPath: "/repo", filesOnly: false }]);
+  expect(search.mock.calls[0]).toMatchObject(["task", { query: "wft", rootPath: "/repo" }]);
   const text = container.textContent ?? "";
   expect(text).toContain("WorkspaceFileTree.tsx");
   expect(text.indexOf("WorkspaceFileTree.tsx")).toBeLessThan(text.indexOf("work-file-tool.ts"));

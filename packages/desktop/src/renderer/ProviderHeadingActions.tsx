@@ -2,6 +2,7 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ActionHint } from "@zpi-dev/ui";
 import { MoreHorizontal } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 
 export type ProviderHeadingActionsProps = {
   enabled: boolean;
@@ -25,18 +26,13 @@ export function ProviderHeadingActions({
   return (
     <div className="provider-heading-actions">
       <ActionHint appearance="control" label={enabled ? "禁用供应商" : "启用供应商"}>
-        <label className="settings-switch provider-enabled-switch">
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label={`启用供应商 ${name || "新提供商"}`}
-            aria-checked={enabled}
-            checked={enabled}
-            disabled={switchDisabled}
-            onChange={(event) => onEnabledChange(event.target.checked)}
-          />
-          <span />
-        </label>
+        <SettingsSwitch
+          role="switch"
+          aria-label={`启用供应商 ${name || "新提供商"}`}
+          checked={enabled}
+          disabled={switchDisabled}
+          onCheckedChange={onEnabledChange}
+        />
       </ActionHint>
       {children && (
         <Menu.Root>

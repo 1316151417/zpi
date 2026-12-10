@@ -108,7 +108,6 @@ test("both settings editors render shared credential/header controls without web
     expect(web).toContain(`<${component}`);
   }
   const markup = render();
-  expect(markup).toContain("provider-enabled-switch");
   expect(markup).toContain("credential-input");
   const heading = markup.match(/<header class="provider-detail-heading">[\s\S]*?<\/header>/)?.[0];
   expect(heading?.match(/<img[^>]*class="provider-logo"[^>]*>/)?.[0]).toMatch(/width="20" height="20"/);

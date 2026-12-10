@@ -13,6 +13,7 @@ import {
 import { useEffect, useState } from "react";
 import type { PromptPreview, SkillSettings, ToolInfo } from "../shared/bridge.ts";
 import { SettingsHelp } from "./SettingsHelp.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { refresh, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
@@ -141,7 +142,7 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
       {page === "tools" && (
         <>
           <div className="resource-group-heading">
-            <h3>
+            <h2>
               <span className="settings-label">
                 内置工具{" "}
                 <SettingsHelp
@@ -150,9 +151,9 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
                 />
               </span>{" "}
               <span>{tools.length}</span>
-            </h3>
+            </h2>
           </div>
-          <div className="tool-resource-list">
+          <div className="settings-group tool-resource-list">
             {tools.map((tool) => {
               const Icon =
                 { read: FileSearch, bash: SquareTerminal, edit: FilePenLine, write: FilePlus2 }[tool.name] ??
@@ -161,7 +162,7 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
               return (
                 <div className="tool-resource-item" key={tool.name}>
                   <button
-                    className="tool-resource-row"
+                    className="settings-list-row tool-resource-row"
                     type="button"
                     aria-label={`${tool.name} ${tool.enabled ? "已启用" : "未启用"}`}
                     aria-expanded={expanded}
@@ -212,7 +213,7 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
       {page === "skills" && (
         <>
           <div className="resource-group-heading">
-            <h3>
+            <h2>
               <span className="settings-label">
                 已安装{" "}
                 <SettingsHelp
@@ -221,7 +222,7 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
                 />
               </span>{" "}
               <span>{skills?.skills.length ?? 0}</span>
-            </h3>
+            </h2>
             <button
               className="resource-icon-button"
               type="button"
@@ -240,9 +241,9 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
               {d.path}: {userErrorMessage(d.message)}
             </p>
           ))}
-          <div className="skill-resource-list">
+          <div className="settings-group skill-resource-list">
             {skills?.skills.map((s) => (
-              <div className="skill-resource-row" key={s.path}>
+              <div className="settings-list-row skill-resource-row" key={s.path}>
                 <div className="resource-avatar" aria-hidden="true">
                   <WandSparkles size={16} />
                 </div>
@@ -257,23 +258,18 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
                   <small>{s.description || "暂无描述"}</small>
                   {s.overriddenBy && <small>已被覆盖：{s.overriddenBy}</small>}
                 </button>
-                <label className="settings-switch">
-                  <input
-                    type="checkbox"
-                    aria-label={`启用技能 ${s.name} ${s.source}`}
-                    checked={s.enabled}
-                    disabled={saving}
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      void action(async () => {
-                        adopt(unwrap(await window.zpi.setSkillEnabled(s.path, enabled)));
-                        window.dispatchEvent(new Event("zpi:skills-changed"));
-                        await refresh();
-                      });
-                    }}
-                  />
-                  <span aria-hidden="true" />
-                </label>
+                <SettingsSwitch
+                  aria-label={`启用技能 ${s.name} ${s.source}`}
+                  checked={s.enabled}
+                  disabled={saving}
+                  onCheckedChange={(enabled) => {
+                    void action(async () => {
+                      adopt(unwrap(await window.zpi.setSkillEnabled(s.path, enabled)));
+                      window.dispatchEvent(new Event("zpi:skills-changed"));
+                      await refresh();
+                    });
+                  }}
+                />
               </div>
             ))}
             {skills?.skills.length === 0 && <p className="resource-empty">暂无技能</p>}

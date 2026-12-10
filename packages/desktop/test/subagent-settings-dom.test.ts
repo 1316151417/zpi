@@ -32,7 +32,6 @@ const catalog: SubagentCatalog = { agents: [], diagnostics: [] };
 const listSubagents = vi.fn<() => Promise<Result<SubagentCatalog>>>();
 const saveSubagent = vi.fn();
 const setPluginEnabled = vi.fn();
-const setPluginOptions = vi.fn();
 let root: Root;
 let container: HTMLDivElement;
 let style: HTMLStyleElement;
@@ -78,16 +77,9 @@ beforeEach(() => {
       plugins: { ...state.settings.plugins, enabled: { ...state.settings.plugins.enabled, [id]: enabled } },
     },
   }));
-  setPluginOptions.mockReset().mockImplementation(async (id: string, options: object) => ({
-    ok: true,
-    value: {
-      ...state.settings,
-      plugins: { ...state.settings.plugins, options: { ...state.settings.plugins.options, [id]: options } },
-    },
-  }));
   Object.defineProperty(window, "zpi", {
     configurable: true,
-    value: { listSubagents, saveSubagent, setPluginEnabled, setPluginOptions },
+    value: { listSubagents, saveSubagent, setPluginEnabled },
   });
   style = document.createElement("style");
   // This checks the cascade in DOM, not text layout, browser hover, or rendered pixels.
@@ -168,12 +160,11 @@ test.each([0, 1])(
     await render();
     for (const dismiss of ["取消", "返回子智能体列表", "取消"]) {
       await click(creates()[index]);
-      expect(query("h2").textContent).toBe("新建子智能体");
+      expect(query("h1").textContent).toBe("新建子智能体");
       expect(query<HTMLInputElement>('[aria-label="子智能体名称"]').value).toBe("");
       expect(query('[aria-label="子智能体作用域"]').textContent).toBe("个人");
       expect(button("保存").disabled).toBe(true);
-      // The editor's intentionally larger save/cancel buttons are unaffected.
-      expect(getComputedStyle(button("保存")).height).toBe("40px");
+      expect(getComputedStyle(button("保存")).height).toBe("32px");
       await click(dismiss === "取消" ? button(dismiss) : query('[aria-label="返回子智能体列表"]'));
       expect(creates().every((element) => !element.disabled)).toBe(true);
     }
@@ -218,49 +209,24 @@ test("workspace empty-state creation keeps the selected scope", async () => {
   expect(saveSubagent).not.toHaveBeenCalled();
 });
 
-test.each([
-  [undefined, true],
-  ["default", false],
-  ["codex", true],
-] as const)("Codex prompt preset %s displays checked=%s", async (preset, checked) => {
-  if (preset) state.settings.plugins.options["zpi.collaboration"] = { promptPreset: preset };
+test("the subagent settings expose only the collaboration enablement switch", async () => {
   await render();
-  expect(query<HTMLInputElement>('[aria-label="Codex 子智能体提示"]').checked).toBe(checked);
-  expect(setPluginOptions).not.toHaveBeenCalled();
-});
-
-test("Codex prompts default on, save independently, and retain their choice while subagents are disabled", async () => {
-  await render();
-  const toggle = () => query<HTMLInputElement>('[aria-label="Codex 子智能体提示"]');
-  expect(toggle().checked).toBe(true);
-  expect(toggle().disabled).toBe(false);
-  await click(toggle());
-  expect(setPluginOptions).toHaveBeenLastCalledWith("zpi.collaboration", { promptPreset: "default" });
-  await render();
-  expect(toggle().checked).toBe(false);
-  await click(toggle());
-  expect(setPluginOptions).toHaveBeenLastCalledWith("zpi.collaboration", { promptPreset: "codex" });
-  await render();
-  expect(toggle().checked).toBe(true);
-  await click(query('[aria-label="启用子智能体"]'));
+  expect(container.querySelectorAll('[role="switch"]')).toHaveLength(1);
+  const toggle = query<HTMLInputElement>('[aria-label="启用子智能体"]');
+  await click(toggle);
   expect(setPluginEnabled).toHaveBeenLastCalledWith("zpi.collaboration", false);
   await render();
-  expect(toggle().disabled).toBe(true);
-  expect(toggle().checked).toBe(true);
-  await click(toggle());
-  expect(setPluginOptions).toHaveBeenCalledTimes(2);
-  expect(setPluginEnabled).toHaveBeenCalledTimes(1);
-  await click(query('[aria-label="启用子智能体"]'));
-  await render();
-  expect(toggle().disabled).toBe(false);
-  expect(toggle().checked).toBe(true);
+  expect(toggle.checked).toBe(false);
+  await click(toggle);
+  expect(setPluginEnabled).toHaveBeenLastCalledWith("zpi.collaboration", true);
 });
 
-test("failed Codex prompt saves preserve the previous choice and show the error", async () => {
+test("failed collaboration changes keep the enabled setting and show the error", async () => {
   await render();
-  setPluginOptions.mockRejectedValueOnce(new Error("save failed"));
-  await click(query('[aria-label="Codex 子智能体提示"]'));
-  expect(query<HTMLInputElement>('[aria-label="Codex 子智能体提示"]').checked).toBe(true);
+  setPluginEnabled.mockRejectedValueOnce(new Error("save failed"));
+  const toggle = query<HTMLInputElement>('[aria-label="启用子智能体"]');
+  await click(toggle);
+  expect(toggle.checked).toBe(true);
   expect(query('[role="alert"]').textContent).toContain("操作失败");
-  expect(query<HTMLInputElement>('[aria-label="Codex 子智能体提示"]').disabled).toBe(false);
+  expect(toggle.disabled).toBe(false);
 });

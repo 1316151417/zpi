@@ -1,42 +1,32 @@
-import {
-  defaultMemorySettings,
-  type MemorySettings,
-  type MemoryStatus,
-} from "@zpi-dev/builtin-plugins/memory/types";
+import type { MemoryStatus } from "@zpi-dev/builtin-plugins/memory/types";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ProviderRecord } from "../src/shared/bridge.ts";
 
 const fixture = vi.hoisted(() => ({
   selected: "sess_example",
-  settings: { providers: [] as ProviderRecord[] },
-  selectSession: vi.fn(async () => {}),
+  settings: { plugins: { enabled: { "zpi.memory": true } } },
 }));
 vi.mock("../src/renderer/store.ts", () => ({
-  useStore: (selector: (state: typeof fixture) => unknown) => selector(fixture),
-  selectSession: fixture.selectSession,
+  useStore: Object.assign((selector: (state: typeof fixture) => unknown) => selector(fixture), {
+    setState: (patch: object) => Object.assign(fixture, patch),
+  }),
 }));
 
 import { MemorySettings as MemorySettingsPage } from "../src/renderer/MemorySettings.tsx";
 
 let root: Root;
 let container: HTMLDivElement;
-let settings: MemorySettings;
 let status: MemoryStatus;
-const getMemorySettings = vi.fn(async () => ({ ok: true as const, value: settings }));
 const getMemoryStatus = vi.fn(async () => ({ ok: true as const, value: status }));
-const saveMemorySettings = vi.fn(async (input: MemorySettings) => {
-  settings = structuredClone(input);
-  return { ok: true as const, value: settings };
-});
+const setPluginEnabled = vi.fn(async (id: string, enabled: boolean) => ({
+  ok: true as const,
+  value: { plugins: { enabled: { [id]: enabled } } },
+}));
 const openMemoryFile = vi.fn(async () => ({
   ok: true as const,
   value: { path: "/home/test/.zpi/MEMORY.md", content: "# Memory\n- [language] 中文", exists: true },
 }));
-const clearLongMemory = vi.fn(async () => ({ ok: true as const, value: status }));
-const checkMemoryNow = vi.fn(async () => ({ ok: true as const, value: status }));
-const onNavigate = vi.fn();
 
 const click = async (element: HTMLElement) => {
   await act(async () => element.click());
@@ -56,7 +46,8 @@ const toggle = (label: string) => {
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
-  settings = { ...defaultMemorySettings };
+  fixture.selected = "sess_example";
+  fixture.settings.plugins.enabled["zpi.memory"] = true;
   status = {
     shortFiles: [
       {
@@ -68,25 +59,13 @@ beforeEach(async () => {
         diagnostics: [],
       },
     ],
-    long: {
-      path: "/storage/active/memory",
-      running: false,
-      status: "disabled",
-      message: "长期记忆未启用",
-      tokens: 0,
-      cost: null,
-      sources: [],
-    },
   };
   Object.defineProperty(window, "zpi", {
     configurable: true,
     value: {
-      getMemorySettings,
+      setPluginEnabled,
       getMemoryStatus,
-      saveMemorySettings,
       openMemoryFile,
-      clearLongMemory,
-      checkMemoryNow,
     },
   });
   container = document.createElement("div");
@@ -94,7 +73,7 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 const render = async () => {
-  await act(async () => root.render(createElement(MemorySettingsPage, { onNavigate })));
+  await act(async () => root.render(createElement(MemorySettingsPage)));
 };
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -103,34 +82,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-test("short memory defaults on and mutually exclusive switches keep the page compact", async () => {
+test("short memory is the only switch and changes plugin enablement", async () => {
   await render();
+  expect(container.querySelectorAll('[role="switch"]')).toHaveLength(1);
   expect(toggle("短记忆").checked).toBe(true);
-  expect(toggle("长期记忆").checked).toBe(false);
-  expect(container.textContent).not.toContain("0 / 20 条");
-  expect(container.textContent).not.toContain("/home/test/.zpi/MEMORY.md");
-  expect(container.querySelector('[aria-label="短记忆说明"]')).not.toBeNull();
-  expect(saveMemorySettings).not.toHaveBeenCalled();
   await click(toggle("短记忆"));
-  expect(saveMemorySettings).toHaveBeenLastCalledWith({ ...defaultMemorySettings, short: false });
-  await click(toggle("长期记忆"));
-  expect(settings).toMatchObject({ short: false, long: true });
-  await click(toggle("短记忆"));
-  expect(settings).toMatchObject({ short: true, long: false });
-  await click(toggle("短记忆"));
-  expect(settings).toMatchObject({ short: false, long: false });
-  expect(clearLongMemory).not.toHaveBeenCalled();
-});
-
-test("pausing generation keeps long memory enabled and blocks immediate updates", async () => {
-  settings.short = false;
-  settings.long = true;
-  await render();
-  expect(button("立即检查更新").disabled).toBe(false);
-  await click(toggle("自动生成长期记忆"));
-  expect(settings).toMatchObject({ long: true, generate: false });
-  expect(button("立即检查更新").disabled).toBe(true);
-  expect(clearLongMemory).not.toHaveBeenCalled();
+  expect(setPluginEnabled).toHaveBeenLastCalledWith("zpi.memory", false);
+  expect(toggle("短记忆").checked).toBe(false);
+  expect(getMemoryStatus).toHaveBeenCalledTimes(1);
 });
 
 test("file viewing uses the existing read bridge and editing only follows an explicit click", async () => {
@@ -149,99 +108,19 @@ test("file viewing uses the existing read bridge and editing only follows an exp
   expect(openMemoryFile).toHaveBeenLastCalledWith("sess_example", "user", "edit");
 });
 
-test("clear is explicit and remains available during an active background run", async () => {
-  status.long.running = true;
+test("a file opened in the previous session cannot replace the new session's preview", async () => {
   await render();
-  await click(button("清空长期记忆…"));
-  expect(clearLongMemory).not.toHaveBeenCalled();
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("无法撤销");
-  expect(document.activeElement).toBe(button("取消"));
-  await click(button("取消"));
-  expect(clearLongMemory).not.toHaveBeenCalled();
-  await click(button("清空长期记忆…"));
-  await click(button("清空"));
-  expect(clearLongMemory).toHaveBeenCalledOnce();
-  expect(container.textContent).toContain("长期记忆已清空");
-});
-
-test("unavailable manual models remain visible and never switch providers", async () => {
-  settings.modelMode = "manual";
-  settings.selection = { provider: "missing", modelId: "removed", reasoning: "high" };
-  await render();
-  expect(container.textContent).toContain("missing / removed（不可用）");
-  expect(container.textContent).toContain("不会自动切换");
-  expect(saveMemorySettings).not.toHaveBeenCalled();
-  expect(checkMemoryNow).not.toHaveBeenCalled();
-});
-
-test("source links navigate through the existing session owner", async () => {
-  status.long.sources = [{ sessionId: "sess_source", title: "来源会话", workspace: "/project" }];
-  await render();
-  const link = container.querySelector<HTMLAnchorElement>('a[href="#sess_source"]');
-  expect(link).not.toBeNull();
-  await click(link as HTMLAnchorElement);
-  expect(fixture.selectSession).toHaveBeenCalledWith("sess_source");
-  expect(onNavigate).toHaveBeenCalledOnce();
-});
-
-test("status polling stops when the settings page unmounts", async () => {
-  vi.useFakeTimers();
-  await render();
-  expect(getMemoryStatus).toHaveBeenCalledOnce();
-  await act(async () => vi.advanceTimersByTimeAsync(3000));
-  expect(getMemoryStatus).toHaveBeenCalledTimes(2);
-  await act(async () => root.render(null));
-  await act(async () => vi.advanceTimersByTimeAsync(6000));
-  expect(getMemoryStatus).toHaveBeenCalledTimes(2);
-});
-
-test("shows sources actually read this turn separately from the long-term library", async () => {
-  status.usedSources = [
-    {
-      sessionId: "sess_used",
-      title: "本轮来源",
-      workspace: "/project",
-      summaryPath: "/memory/rollout_summaries/used.md",
-    },
-  ];
-  status.long.sources = [{ sessionId: "sess_other", title: "库中来源", workspace: "/other" }];
-  await render();
-  expect(container.textContent).toContain("本轮读取的记忆（1）");
-  expect(container.textContent).toContain("长期库来源（1）");
-  expect(container.textContent).not.toContain("/memory/rollout_summaries/used.md");
-  expect(container.querySelector('a[href="#sess_used"]')?.textContent).toBe("本轮来源");
-  expect(container.querySelector('[aria-label="短记忆说明"]')).not.toBeNull();
-});
-
-test("long memory opens externally and missing files show inline notices without a dialog", async () => {
-  await render();
-  await click(button("查看长期记忆"));
-  expect(openMemoryFile).toHaveBeenLastCalledWith("sess_example", "long", "view");
-  expect(container.textContent).toContain("已用默认程序打开长期记忆");
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  openMemoryFile.mockResolvedValueOnce({
-    ok: true,
-    value: { path: "/memory/MEMORY.md", content: "", exists: false },
-  });
-  await click(button("查看长期记忆"));
-  expect(container.textContent).toContain("长期记忆尚未生成");
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  openMemoryFile.mockResolvedValueOnce({
-    ok: true,
-    value: { path: "/user/MEMORY.md", content: "", exists: false },
-  });
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof openMemoryFile>>>();
+  openMemoryFile.mockImplementationOnce(() => pending.promise);
   await click(button("查看"));
-  expect(container.textContent).toContain("记忆文件尚未创建");
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-});
-
-test("failed clearing keeps the confirmation open for retry", async () => {
-  clearLongMemory.mockRejectedValueOnce(new Error("清空失败"));
+  fixture.selected = "another-session";
   await render();
-  await click(button("清空长期记忆…"));
-  await click(button("清空"));
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("清空失败");
-  await click(button("清空"));
-  expect(clearLongMemory).toHaveBeenCalledTimes(2);
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () =>
+    pending.resolve({
+      ok: true,
+      value: { path: "/old/.zpi/MEMORY.md", content: "old project", exists: true },
+    }),
+  );
+  expect(document.querySelector(".memory-preview")).toBeNull();
+  expect(toggle("短记忆").disabled).toBe(false);
 });

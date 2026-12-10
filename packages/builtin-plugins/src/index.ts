@@ -110,10 +110,9 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
   {
     id: desktopPluginIds.collaboration,
     runtime: "desktop.collaboration",
-    version: "1",
+    version: "2",
     name: "子智能体协作",
     description: "派生子智能体、发送消息并收取结果。",
-    options: { promptPreset: "codex" },
   },
   {
     id: desktopPluginIds.background,
@@ -125,10 +124,9 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
   {
     id: desktopPluginIds.memory,
     runtime: "desktop.memory",
-    version: "1",
-    name: "记忆策略",
-    description: "按选定模式注入记忆、记录使用情况并调度记忆整理。",
-    options: { mode: "short" },
+    version: "2",
+    name: "短记忆",
+    description: "在新对话中加载用户和项目的 MEMORY.md。",
   },
   {
     id: desktopPluginIds.title,
@@ -162,23 +160,6 @@ export interface BuiltinHookDeclaration {
 /** One declaration feeds runtime binding and the read-only settings projection. */
 export function builtinPluginHooks(plugin: PluginSnapshot): BuiltinHookDeclaration[] {
   switch (plugin.id) {
-    case desktopPluginIds.memory:
-      return plugin.options?.mode === "long"
-        ? [
-            {
-              key: "begin",
-              event: "UserPromptSubmit",
-              description: "重置本轮记忆来源记录，并按需调度后台整理",
-              onError: "block",
-            },
-            {
-              key: "read",
-              event: "PostToolUse",
-              matcher: "^read$",
-              description: "记录长期记忆来源的读取",
-            },
-          ]
-        : [];
     case desktopPluginIds.title:
       return [
         { key: "fallback", event: "InputAccepted", description: "设置任务的临时标题" },
@@ -196,20 +177,7 @@ export const defaultPluginSettings = {
   options: {} as Record<string, JsonObject>,
 };
 export function validateBuiltinPluginOptions(id: string, options: JsonObject): void {
-  if (id === desktopPluginIds.memory) {
-    if (
-      Object.keys(options).some((key) => key !== "mode") ||
-      (options.mode !== undefined && !["off", "short", "long"].includes(options.mode as string))
-    )
-      throw new Error("invalid_input: 无效记忆模式");
-  } else if (id === desktopPluginIds.collaboration) {
-    if (
-      Object.keys(options).some((key) => key !== "promptPreset") ||
-      (options.promptPreset !== undefined &&
-        (typeof options.promptPreset !== "string" || !["default", "codex"].includes(options.promptPreset)))
-    )
-      throw new Error("invalid_input: 无效协作提示预设");
-  } else if (builtinPluginCatalog.some((plugin) => plugin.id === id) && Object.keys(options).length) {
+  if (builtinPluginCatalog.some((plugin) => plugin.id === id) && Object.keys(options).length) {
     throw new Error("invalid_input: 此插件没有可配置选项");
   }
 }

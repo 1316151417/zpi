@@ -283,6 +283,7 @@ test("modified Java review retains ZCode's real expandable leading, middle and t
     }
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: "界面设置", exact: true }).click();
     await settings.getByRole("spinbutton", { name: "代码字号", exact: true }).fill("18");
     await settings.getByRole("spinbutton", { name: "代码字号", exact: true }).press("Enter");
     await settings.getByRole("combobox", { name: "浅色代码主题", exact: true }).click();

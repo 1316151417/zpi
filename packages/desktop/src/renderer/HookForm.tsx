@@ -85,7 +85,7 @@ export function HookForm({
         onBack={onCancel}
       />
       <div className="hook-form-heading">
-        <h3>{hook ? "编辑钩子" : "新建钩子"}</h3>
+        <h1>{hook ? "编辑钩子" : "新建钩子"}</h1>
         <p>管理任务生命周期钩子，在特定事件发生时自动执行命令。</p>
       </div>
       <div className="hook-form-panel">

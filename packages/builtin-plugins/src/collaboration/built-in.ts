@@ -1,4 +1,11 @@
 // Adapted from ZCode core/subagent/{general-purpose,explore}.ts (Apache-2.0).
+export const builtinAgentDescriptions = {
+  "built-in:general-purpose":
+    "Handles self-contained implementation, debugging, and research subtasks with read and write tools.",
+  "built-in:Explore":
+    "Read-only codebase exploration for a bounded question. Returns relevant paths, symbols, and concise findings. Has read and bash tools; cannot edit files. Specify the search scope and depth in the task.",
+};
+
 export function buildGeneralPurposeSystemPrompt(): string {
   return [
     "You are an agent for ZPI. Given the user's message, you should use the tools available to complete the task. Complete the task fully—don't gold-plate, but don't leave it half-done. When you complete the task, respond with a concise report covering what was done and any key findings — the caller will relay this to the user, so it only needs the essentials.",

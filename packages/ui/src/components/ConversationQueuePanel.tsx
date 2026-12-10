@@ -13,15 +13,16 @@ import { type Mention, parseMentions } from "@zpi-dev/coding-agent/input";
 import { ArrowUpFromLine, GripVertical, Pencil, Trash2 } from "lucide-react";
 import { memo, useState } from "react";
 import { type ConversationSelection, parseSelectionPrompt } from "../conversation-selections.ts";
-import type { InputQueue, InteractionBehavior, QueuedInput } from "../types.ts";
+import type { InputQueue, InputSuggestion, InteractionBehavior, QueuedInput } from "../types.ts";
 import { userErrorMessage } from "../user-error.ts";
 import { SelectionReferenceChip } from "./ConversationSelections.tsx";
+import { canGuideMessage } from "./command-suggestions.ts";
 import { ActionHint } from "./MessageActions.tsx";
 
 export interface QueueActions {
   remove(itemId: string): Promise<void>;
   edit(itemId: string): Promise<void>;
-  sendNow(itemId: string, behavior?: InteractionBehavior): Promise<void>;
+  sendNow(itemId: string, behavior: InteractionBehavior): Promise<void>;
   move(itemId: string, beforeId: string | null): Promise<void>;
   resume(): Promise<void>;
 }
@@ -77,12 +78,18 @@ const QueueRow = memo(function QueueRow({
   item,
   index,
   pending,
+  behavior,
+  sendLabel,
+  sendDisabled,
   action,
   actions,
 }: {
   item: QueuedInput;
   index: number;
   pending: boolean;
+  behavior: InteractionBehavior;
+  sendLabel: string;
+  sendDisabled: boolean;
   action(itemId: string, work: () => Promise<void>): void;
   actions: QueueActions;
 }) {
@@ -135,11 +142,11 @@ const QueueRow = memo(function QueueRow({
       <button
         type="button"
         className="queue-now"
-        disabled={locked}
-        onClick={() => action(item.id, () => actions.sendNow(item.id))}
+        disabled={locked || sendDisabled}
+        onClick={() => action(item.id, () => actions.sendNow(item.id, behavior))}
       >
         <ArrowUpFromLine size={14} />
-        立即
+        {sendLabel}
       </button>
       {!compact && !item.subagentNotification && (
         <ActionHint label="编辑" appearance="control">
@@ -170,10 +177,16 @@ const QueueRow = memo(function QueueRow({
 });
 export const ConversationQueuePanel = memo(function ConversationQueuePanel({
   queue,
+  busy = false,
+  interactionBehavior = "immediate",
+  suggestions = [],
   actions,
   onError,
 }: {
   queue: InputQueue;
+  busy?: boolean;
+  interactionBehavior?: InteractionBehavior;
+  suggestions?: readonly InputSuggestion[];
   actions: QueueActions;
   onError(error: unknown): void;
 }) {
@@ -204,6 +217,8 @@ export const ConversationQueuePanel = memo(function ConversationQueuePanel({
     action(String(active.id), () => actions.move(String(active.id), before));
   };
   if (!queue.items.length) return null;
+  const guiding = busy && interactionBehavior === "guide";
+  const sendLabel = interactionBehavior === "immediate" ? "立即" : guiding ? "引导" : "发送";
   return (
     <section
       className="conversation-queue"
@@ -248,6 +263,9 @@ export const ConversationQueuePanel = memo(function ConversationQueuePanel({
                 item={item}
                 index={index}
                 pending={pending.has(item.id)}
+                behavior={interactionBehavior}
+                sendLabel={sendLabel}
+                sendDisabled={guiding && !canGuideMessage(item, suggestions)}
                 action={action}
                 actions={actions}
               />

@@ -116,7 +116,7 @@ test("read-only resource settings, skill defaults, file changes and compaction u
       "记忆",
       "已归档任务",
     ]);
-    await expect(page.getByRole("button", { name: "界面设置", exact: true })).toHaveAttribute(
+    await expect(page.getByRole("button", { name: "常规", exact: true })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -263,11 +263,13 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await expect.poll(diffColor).not.toBe("");
     const lightDiff = await diffColor();
     await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "界面设置", exact: true }).click();
     await page.getByRole("combobox", { name: "界面主题", exact: true }).click();
     await page.getByRole("option", { name: "深色", exact: true }).click();
     await page.getByLabel("关闭设置").click();
     await expect.poll(diffColor).not.toBe(lightDiff);
     await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "界面设置", exact: true }).click();
     await page.getByRole("combobox", { name: "界面主题", exact: true }).click();
     await page.getByRole("option", { name: "浅色", exact: true }).click();
     await page.getByLabel("关闭设置").click();

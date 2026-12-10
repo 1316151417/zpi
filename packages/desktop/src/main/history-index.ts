@@ -1108,7 +1108,7 @@ export class HistoryIndex implements TranscriptStore {
       .iterate(this.key, run?.start.start ?? 0, run?.end?.end ?? this.data.size);
     for (const row of rows) {
       const change = entryFileChange(this.readIndexedEntry(row as Row, snapshot).entry);
-      if (change) yield { offset: Number(row.offset), change };
+      if (change) yield change;
     }
   }
   page(

@@ -5,6 +5,7 @@ import type { Result } from "../shared/bridge.ts";
 import type { ConfiguredHook, HooksCatalog, PluginHookDetail } from "../shared/hooks.ts";
 import { HookForm } from "./HookForm.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
@@ -45,7 +46,7 @@ function HookRow({
     </>
   );
   return (
-    <div className="hook-row">
+    <div className="settings-list-row hook-row">
       <span className="hook-icon" aria-hidden="true">
         <Anchor size={18} />
       </span>
@@ -250,33 +251,27 @@ export function HooksSettings({ onOpenPlugins }: { onOpenPlugins(): void }) {
                         setForm({ hook });
                       }}
                     >
-                      <span className="settings-switch">
-                        <input
-                          type="checkbox"
-                          role="switch"
-                          aria-checked={hook.enabled}
-                          aria-label={`启用 ${hook.event} 钩子`}
-                          checked={hook.enabled}
-                          disabled={saving}
-                          onChange={(e) => {
-                            const enabled = e.target.checked;
-                            void mutate(
-                              () =>
-                                window.zpi.setHookEnabled(
-                                  { id: hook.id, projectId: hook.projectId, expectedRevision: hook.revision },
-                                  enabled,
-                                ),
-                              catalog && {
-                                ...catalog,
-                                hooks: catalog.hooks.map((row) =>
-                                  row.id === hook.id ? { ...row, enabled } : row,
-                                ),
-                              },
-                            );
-                          }}
-                        />
-                        <span aria-hidden="true" />
-                      </span>
+                      <SettingsSwitch
+                        role="switch"
+                        aria-label={`启用 ${hook.event} 钩子`}
+                        checked={hook.enabled}
+                        disabled={saving}
+                        onCheckedChange={(enabled) => {
+                          void mutate(
+                            () =>
+                              window.zpi.setHookEnabled(
+                                { id: hook.id, projectId: hook.projectId, expectedRevision: hook.revision },
+                                enabled,
+                              ),
+                            catalog && {
+                              ...catalog,
+                              hooks: catalog.hooks.map((row) =>
+                                row.id === hook.id ? { ...row, enabled } : row,
+                              ),
+                            },
+                          );
+                        }}
+                      />
                     </HookRow>
                   ))}
                 </div>

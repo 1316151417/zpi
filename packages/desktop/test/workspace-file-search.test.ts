@@ -31,7 +31,7 @@ test.each([false, true])(
     await writeFile(join(root, "zz-unique-final-target.ts"), "target");
     if (git) await promisify(execFile)("git", ["init", "-q"], { cwd: root });
     const searches = new WorkspaceFileSearches();
-    const input = { query: "zz-unique-final-target.ts", requestId: "large-workspace", filesOnly: true };
+    const input = { query: "zz-unique-final-target.ts", requestId: "large-workspace" };
     try {
       let result = await searches.search(1, "task", root, input);
       for (let count = 0; result.continuation && count < 100; count++)
@@ -69,7 +69,7 @@ test("bounded results keep the best fuzzy matches instead of the first traversed
   const root = await workspace();
   for (const name of ["z-other-needle.ts", "a-other-needle.ts", "needle.ts", "needle-test.ts"])
     await writeFile(join(root, name), "");
-  const scan = new WorkspaceFileSearch(root, "needle", undefined, 2, true);
+  const scan = new WorkspaceFileSearch(root, "needle", undefined, 2);
   try {
     let result = await scan.nextBatch(1, Number.POSITIVE_INFINITY);
     while (!result.done) result = await scan.nextBatch(1, Number.POSITIVE_INFINITY);
@@ -116,8 +116,6 @@ test("continuations are isolated by renderer and scope; cancellation releases th
   const close = vi.spyOn(WorkspaceFileSearch.prototype, "close");
   const input = { query: "needle", requestId: "same-request" };
   try {
-    for (const limit of [0, 1001, 1.5, Number.NaN])
-      await expect(searches.search(1, "task", root, { ...input, limit })).rejects.toThrow("数量");
     const first = await searches.search(1, "task", root, input);
     await searches.cancel(2, input.requestId);
     expect(close).not.toHaveBeenCalled();

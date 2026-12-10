@@ -54,6 +54,7 @@ import { ResourceSettings } from "./ResourceSettings.tsx";
 import { SettingsBreadcrumbProvider } from "./SettingsBreadcrumb.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import { SubagentSettings } from "./SubagentSettings.tsx";
 import { refresh, useStore } from "./store.ts";
@@ -191,7 +192,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const [keyVisible, setKeyVisible] = useState(false);
   const [credentialRequest, setCredentialRequest] = useState(0);
   const [keyReady, setKeyReady] = useState(!selected);
-  const [tab, setTab] = useState<SettingsTab>("interface");
+  const [tab, setTab] = useState<SettingsTab>(sections[0][0]);
   const codePreview = settings?.interface.codePreview ?? defaultCodePreview;
   const title = sections.find(([id]) => id === tab)?.[1];
   const [error, setError] = useState("");
@@ -445,9 +446,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           {detail && pageHelp[tab] && <SettingsHelp label={title ?? "设置"} text={pageHelp[tab] ?? ""} />}
         </div>
         <div className="settings-scroll">
-          <div
-            className={`settings-content ${tab === "models" ? "model-settings-content" : ""}${detail ? " settings-detail-content" : ""}`}
-          >
+          <div className="settings-content">
             {!["archived", "shortcuts", "webSearch", "subagents"].includes(tab) && !detail && (
               <div className="settings-page-heading">
                 <div className="settings-heading-title">
@@ -469,7 +468,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                 ) : tab === "general" ? (
                   <div className="general-settings">
                     <h2>通知</h2>
-                    <div className="settings-group notification-settings">
+                    <div className="settings-group">
                       {(
                         [
                           ["notificationEnabled", "任务通知", "任务完成、失败或需要确认时发送桌面通知。"],
@@ -481,21 +480,16 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             <strong>{label}</strong>
                             <SettingsHelp label={label} text={description} />
                           </span>
-                          <span className="settings-switch task-notification-switch">
-                            <input
-                              type="checkbox"
-                              role="switch"
-                              aria-label={label}
-                              aria-checked={settings?.interface[field] ?? defaultPreferences[field]}
-                              checked={settings?.interface[field] ?? defaultPreferences[field]}
-                              disabled={
-                                field === "notificationSoundEnabled" &&
-                                !(settings?.interface.notificationEnabled ?? true)
-                              }
-                              onChange={(event) => updatePreferences({ [field]: event.target.checked })}
-                            />
-                            <span aria-hidden="true" />
-                          </span>
+                          <SettingsSwitch
+                            role="switch"
+                            aria-label={label}
+                            checked={settings?.interface[field] ?? defaultPreferences[field]}
+                            disabled={
+                              field === "notificationSoundEnabled" &&
+                              !(settings?.interface.notificationEnabled ?? true)
+                            }
+                            onCheckedChange={(checked) => updatePreferences({ [field]: checked })}
+                          />
                         </div>
                       ))}
                     </div>
@@ -527,7 +521,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                 ) : tab === "webSearch" ? (
                   <WebSearchSettings />
                 ) : tab === "memory" ? (
-                  <MemorySettings onNavigate={onClose} />
+                  <MemorySettings />
                 ) : tab === "subagents" ? (
                   <SubagentSettings />
                 ) : tab === "plugins" ? (
@@ -610,19 +604,15 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                           <span className="settings-row-copy">
                             <strong>{label}</strong>
                           </span>
-                          <span className="settings-switch">
-                            <input
-                              type="checkbox"
-                              aria-label={label}
-                              checked={codePreview[field]}
-                              onChange={(event) =>
-                                updatePreferences({
-                                  codePreview: { ...codePreview, [field]: event.target.checked },
-                                })
-                              }
-                            />
-                            <span aria-hidden="true" />
-                          </span>
+                          <SettingsSwitch
+                            aria-label={label}
+                            checked={codePreview[field]}
+                            onCheckedChange={(checked) =>
+                              updatePreferences({
+                                codePreview: { ...codePreview, [field]: checked },
+                              })
+                            }
+                          />
                         </div>
                       ))}
                     </div>
@@ -654,21 +644,11 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             <strong>{label}</strong>
                             <SettingsHelp label={label} text={description} />
                           </span>
-                          <span className="settings-switch">
-                            <input
-                              type="checkbox"
-                              aria-label={label}
-                              checked={settings?.interface[field] ?? false}
-                              onChange={(e) => {
-                                void window.zpi
-                                  .updatePreferences({ [field]: e.target.checked })
-                                  .then(unwrap)
-                                  .then((value) => useStore.setState({ settings: value }))
-                                  .catch((e) => setError(userErrorMessage(e)));
-                              }}
-                            />
-                            <span aria-hidden="true" />
-                          </span>
+                          <SettingsSwitch
+                            aria-label={label}
+                            checked={settings?.interface[field] ?? defaultPreferences[field]}
+                            onCheckedChange={(checked) => updatePreferences({ [field]: checked })}
+                          />
                         </div>
                       ))}
                     </div>
@@ -707,7 +687,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                     <div className="settings-layout model-provider-panel">
                       <nav className="provider-list" aria-label="提供商列表">
                         <div className="provider-nav-group">
-                          <h3>供应商</h3>
+                          <h3 className="settings-section-title">供应商</h3>
                           <SortableList
                             items={settings?.providers ?? []}
                             disabled={saving || discovering}
@@ -933,7 +913,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             </div>
                             <section className="provider-models" aria-label="模型列表">
                               <div className="model-list-heading">
-                                <h3>模型列表</h3>
+                                <h3 className="settings-section-title">模型列表</h3>
                                 <div className="model-list-actions">
                                   <button
                                     className="secondary"
@@ -948,7 +928,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                                 </div>
                               </div>
                               {models.some((model) => model.id) ? (
-                                <div className="provider-model-list">
+                                <div className="settings-group provider-model-list">
                                   <SortableList
                                     items={models.filter((model) => model.id)}
                                     disabled={saving || discovering || !keyReady || Boolean(editing)}
@@ -976,7 +956,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                                           role="button"
                                           tabIndex={0}
                                           aria-label={`拖拽排序模型 ${model.id}`}
-                                          className={`provider-model-row sortable-model${isDragging ? " dragging" : ""}`}
+                                          className={`settings-list-row provider-model-row sortable-model${isDragging ? " dragging" : ""}`}
                                         >
                                           <div className="model-row-summary">
                                             <span className="model-row-name" title={displayName}>
@@ -1012,26 +992,19 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                                           >
                                             <Trash2 size={14} />
                                           </button>
-                                          <label className="settings-switch model-enabled-switch">
-                                            <input
-                                              type="checkbox"
-                                              role="switch"
-                                              aria-label={`启用模型 ${model.id}`}
-                                              aria-checked={model.enabled !== false}
-                                              checked={model.enabled !== false}
-                                              disabled={saving || discovering || !keyReady}
-                                              onChange={(event) => {
-                                                const next = models.map((item, at) =>
-                                                  at === index
-                                                    ? { ...item, enabled: event.target.checked }
-                                                    : item,
-                                                );
-                                                if (selected) void save(next);
-                                                else setModels(next);
-                                              }}
-                                            />
-                                            <span />
-                                          </label>
+                                          <SettingsSwitch
+                                            role="switch"
+                                            aria-label={`启用模型 ${model.id}`}
+                                            checked={model.enabled !== false}
+                                            disabled={saving || discovering || !keyReady}
+                                            onCheckedChange={(checked) => {
+                                              const next = models.map((item, at) =>
+                                                at === index ? { ...item, enabled: checked } : item,
+                                              );
+                                              if (selected) void save(next);
+                                              else setModels(next);
+                                            }}
+                                          />
                                         </div>
                                       );
                                     }}

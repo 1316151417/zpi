@@ -9,12 +9,7 @@ import { assertToolArguments, validateToolArguments } from "../tool-validation.t
 import type { CombinedSelection, SubagentTask } from "../types.ts";
 import { SubagentArtifacts, textResult } from "./artifacts.ts";
 import type { SubagentProfiles } from "./profiles.ts";
-import {
-  agentDescription,
-  codexAgentDescription,
-  respondToCoordinatorDescription,
-  sendMessageDescription,
-} from "./prompts.ts";
+import { agentDescription, respondToCoordinatorDescription, sendMessageDescription } from "./prompts.ts";
 import {
   type AgentBackgroundedOutput,
   completedAgentOutput,
@@ -121,12 +116,8 @@ export class SubagentPlugin {
   private mergeProfiles(agents: readonly SubagentProfile[]): SubagentProfile[] {
     return [...new Map(agents.map((agent) => [agent.name.toLowerCase(), agent])).values()];
   }
-  async currentProfiles(
-    parentId: string,
-    codexSubagentPrompt = false,
-    extra: readonly SubagentProfile[] = [],
-  ) {
-    const catalog = await this.profiles.listAsync(this.port.cwd(parentId), codexSubagentPrompt);
+  async currentProfiles(parentId: string, extra: readonly SubagentProfile[] = []) {
+    const catalog = await this.profiles.listAsync(this.port.cwd(parentId));
     return this.mergeProfiles([...catalog.agents, ...extra]);
   }
   restoreCatalog(parentId: string, agents: readonly SubagentSummary[]) {
@@ -135,11 +126,9 @@ export class SubagentPlugin {
       agents.map((agent) => structuredClone(summarizeSubagent(agent))),
     );
   }
-  previewListing(cwd: string, codexSubagentPrompt = false, extra: readonly SubagentProfile[] = []) {
+  previewListing(cwd: string, extra: readonly SubagentProfile[] = []) {
     return this.formatListing(
-      this.mergeProfiles([...this.profiles.list(cwd, codexSubagentPrompt).agents, ...extra]).filter(
-        (agent) => agent.enabled,
-      ),
+      this.mergeProfiles([...this.profiles.list(cwd).agents, ...extra]).filter((agent) => agent.enabled),
     );
   }
   listing(parentId: string) {
@@ -522,26 +511,19 @@ export class SubagentPlugin {
     };
     return this.artifacts.result(parentId, _id, "TaskStop", JSON.stringify(output), output);
   }
-  tools(
-    parentId: string,
-    codexSubagentPrompt = false,
-    imported: () => SubagentProfile[] = () => [],
-  ): ToolDefinition[] {
+  tools(parentId: string, imported: () => SubagentProfile[] = () => []): ToolDefinition[] {
     const tools: ToolDefinition[] = [
       {
         name: "Agent",
         label: "子智能体",
         parameters: launchParameters,
-        description: codexSubagentPrompt ? codexAgentDescription : agentDescription,
+        description: agentDescription,
         execute: async (_callId, params, signal, onUpdate, context) => {
           assertToolArguments("Agent", launchParameters, params);
           signal?.throwIfAborted();
           if (this.closing) throw new Error("busy: 子智能体插件正在关闭");
           const name = params.subagent_type ?? "general-purpose";
-          const profile = this.profile(
-            await this.currentProfiles(parentId, codexSubagentPrompt, imported()),
-            name,
-          );
+          const profile = this.profile(await this.currentProfiles(parentId, imported()), name);
           signal?.throwIfAborted();
           const selection = profile.modelSelection ?? this.port.selection(parentId);
           const childSessionId = await this.port.create(parentId, profile, selection, params.description);

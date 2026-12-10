@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import { assembleSession, createCodingTools, type PluginSnapshot } from "@zpi-dev/coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
 import { desktopPluginManifests } from "../src/index.ts";
-import { defaultMemorySettings } from "../src/memory/types.ts";
 import type { BuiltinPluginPorts, PluginConfiguration, PluginSessionRecord } from "../src/ports.ts";
 import { BuiltinPluginRuntime } from "../src/runtime.ts";
 
@@ -18,7 +17,7 @@ async function fixture() {
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const settings = new Map<string, unknown>();
   const records = new Map<string, PluginSessionRecord>([
-    ["owner", { id: "owner", projectId: null, title: "Task", createdAt: 1, updatedAt: 1 }],
+    ["owner", { id: "owner", projectId: null, title: "Task" }],
   ]);
   const snapshots: PluginSnapshot[] = structuredClone([...desktopPluginManifests]);
   const config: PluginConfiguration = { plugins: snapshots };
@@ -36,7 +35,6 @@ async function fixture() {
     },
     sessions: {
       get: (id) => records.get(id),
-      records: () => records.values(),
       cwd: () => directory,
       configuration: () => config,
       configure: vi.fn(),
@@ -51,22 +49,16 @@ async function fixture() {
       stop: vi.fn(async () => {}),
       closed: (id) => !records.has(id),
       deleting: () => false,
-      changing: () => false,
       blocked: () => false,
       history: () => ({
         snapshot: () => ({ generation: "generation", endSeq: 0 }),
-        readReverse: () => [],
         readRange: () => [],
       }),
     },
     models: {
       valid: () => true,
       selection: () => null,
-      create: vi.fn(() => {
-        throw new Error("Unexpected model call");
-      }),
     },
-    memorySettings: () => structuredClone(defaultMemorySettings),
     files: { preview: async () => ({ kind: "text", text: "" }) },
     credentials: () => "",
     fetch: vi.fn(async () => {
@@ -81,7 +73,6 @@ async function fixture() {
   const runtime = new BuiltinPluginRuntime(ports);
   cleanup.push(async () => {
     await runtime.close();
-    await runtime.drain();
   });
   return { runtime, ports, snapshots, directory, records };
 }
@@ -117,7 +108,6 @@ test("all seven runtimes assemble with generic ports and preview performs no exe
   );
   expect(tools.filter((name) => name === "TaskOutput")).toHaveLength(1);
   expect(Object.values(assembly.getContextSections()).join("\n")).toContain("Available agent types");
-  expect(ports.models.create).not.toHaveBeenCalled();
   expect(ports.fetch).not.toHaveBeenCalled();
   expect(ports.sessions.run).not.toHaveBeenCalled();
   expect(ports.storage.setRuntime).not.toHaveBeenCalled();
@@ -129,13 +119,11 @@ test("memory snapshots and child inheritance keep one copy of injected instructi
   const legacy = {
     instructions: ["INJECTED MEMORY"],
     shortInstructions: ["INJECTED MEMORY"],
-    sources: [],
     diagnostics: [],
   };
   runtime.memory.restore("owner", legacy);
   expect(runtime.memory.snapshot("owner")).toEqual({
     instructions: ["INJECTED MEMORY"],
-    sources: [],
     diagnostics: [],
   });
   expect(runtime.memory.inherit("owner")).toEqual({ memoryInstructions: ["INJECTED MEMORY"] });
@@ -144,7 +132,6 @@ test("memory snapshots and child inheritance keep one copy of injected instructi
   runtime.restoreResources("legacy-without-resources");
   expect(runtime.memory.snapshot("legacy-without-resources")).toEqual({
     instructions: [],
-    sources: [],
     diagnostics: [],
   });
 });
@@ -233,14 +220,12 @@ test.each(["disabled", "child"])(
 
 test("plugin shutdown attempts every owner and retains original failures", async () => {
   const { runtime } = await fixture();
-  const failure = new Error("memory failed to close");
-  const first = vi.spyOn(runtime.longMemory, "close").mockRejectedValueOnce(failure);
-  const collaboration = vi.spyOn(runtime.collaboration, "close");
+  const failure = new Error("collaboration failed to close");
+  const collaboration = vi.spyOn(runtime.collaboration, "close").mockRejectedValueOnce(failure);
   const background = vi.spyOn(runtime.background, "close");
   const titles = vi.spyOn(runtime.titles, "close");
   const notifications = vi.spyOn(runtime.notifications, "close");
   await expect(runtime.close()).rejects.toBe(failure);
-  expect(first).toHaveBeenCalledOnce();
   for (const owner of [collaboration, background, titles, notifications])
     expect(owner).toHaveBeenCalledOnce();
 });

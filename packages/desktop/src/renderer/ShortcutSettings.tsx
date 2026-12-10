@@ -1,4 +1,5 @@
 // Layout and key search adapted from ZCode settings/ShortcutSettingsSection (Apache-2.0).
+
 import * as Dialog from "@radix-ui/react-dialog";
 import { ActionHint } from "@zpi-dev/ui";
 import { Keyboard, Pencil, RotateCcw, Search, Trash2, X } from "lucide-react";
@@ -14,6 +15,7 @@ import {
   validateShortcuts,
 } from "../shared/shortcuts.ts";
 import { SettingsHelp } from "./SettingsHelp.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { ShortcutRecordingRequest } from "./shortcut-recording.ts";
 import { matchesShortcutSearch, shortcutScopeLabels } from "./shortcut-settings-model.ts";
 import { report, useStore } from "./store.ts";
@@ -162,7 +164,7 @@ export function ShortcutSettings() {
   );
   return (
     <div className="shortcut-settings" data-shortcut-recording={exclusive}>
-      <div className="shortcut-settings-heading">
+      <div className="settings-page-heading">
         <div className="settings-heading-title">
           <h1>键盘快捷键</h1>
           <SettingsHelp
@@ -170,23 +172,18 @@ export function ShortcutSettings() {
             text="点击键位或编辑图标录入，Esc 取消。更改后点击保存；全局快捷键注册失败时保留原设置。"
           />
         </div>
-        <label className="shortcut-enable">
+        <label className="settings-enable">
           <span>启用快捷键</span>
-          <span className="settings-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label="启用快捷键"
-              aria-checked={draft.enabled}
-              checked={draft.enabled}
-              disabled={busy || exclusive}
-              onChange={(event) => {
-                setDraft({ ...draft, enabled: event.target.checked });
-                setNotice("");
-              }}
-            />
-            <span aria-hidden="true" />
-          </span>
+          <SettingsSwitch
+            role="switch"
+            aria-label="启用快捷键"
+            checked={draft.enabled}
+            disabled={busy || exclusive}
+            onCheckedChange={(checked) => {
+              setDraft({ ...draft, enabled: checked });
+              setNotice("");
+            }}
+          />
         </label>
       </div>
       <div className="shortcut-search-bar">
@@ -250,7 +247,7 @@ export function ShortcutSettings() {
           全部恢复默认
         </button>
       </div>
-      <div className="shortcut-table-scroll">
+      <div className="settings-group shortcut-table-scroll">
         <table className="shortcut-table" aria-label="快捷键绑定" data-disabled={!draft.enabled}>
           <thead>
             <tr className="shortcut-table-header">
@@ -267,7 +264,7 @@ export function ShortcutSettings() {
               const [scopeLabel, scopeHint] = shortcutScopeLabels[scope];
               return (
                 <tr
-                  className="shortcut-setting-row"
+                  className="settings-list-row shortcut-setting-row"
                   key={id}
                   data-shortcut-command={id}
                   data-customized={draft.bindings[id] !== defaults.bindings[id]}

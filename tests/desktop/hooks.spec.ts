@@ -41,7 +41,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         "InputAccepted",
       );
       await expect(page.getByRole("region", { name: "子智能体协作钩子", exact: true })).toHaveCount(0);
-      await expect(page.getByRole("region", { name: "记忆策略钩子", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("region", { name: "短记忆钩子", exact: true })).toHaveCount(0);
       await expect(page.getByText("准备本轮可委派的子智能体定义", { exact: true })).toHaveCount(0);
       await expect(page.locator(".hook-plugin-state").first()).toContainText("系统内置插件");
       for (const width of [1280, 800, 640]) {

@@ -25,17 +25,7 @@ import {
   refreshChatGPTCredential,
   verifyRefreshedChatGPTCredential,
 } from "@zpi-dev/ai/auth/openai-chatgpt";
-import {
-  builtinPluginCatalog,
-  defaultPluginSettings,
-  desktopPluginIds,
-  validateBuiltinPluginOptions,
-} from "@zpi-dev/builtin-plugins";
-import {
-  defaultMemorySettings,
-  type MemorySettings,
-  memorySettingLimits,
-} from "@zpi-dev/builtin-plugins/memory/types";
+import { builtinPluginCatalog, defaultPluginSettings, desktopPluginIds } from "@zpi-dev/builtin-plugins";
 import { type PromptTemplate, piTemplate, validateTemplate } from "@zpi-dev/coding-agent";
 import { isCodePreviewSettings } from "@zpi-dev/ui/code-preview";
 import {
@@ -54,7 +44,6 @@ import type {
   WebSearchSettingsInput,
 } from "../shared/bridge.ts";
 import {
-  availablePresets,
   defaultPreferences,
   defaultPreset,
   modelDefaults,
@@ -63,14 +52,13 @@ import {
   toThinking,
   uiFontSizeLimits,
 } from "../shared/config.ts";
-import { memoryMode } from "../shared/plugins.ts";
 import {
   defaultShortcuts,
   normalizeShortcuts,
   type ShortcutSettings,
   validateShortcuts,
 } from "../shared/shortcuts.ts";
-import { validatePluginSettings } from "./plugins/settings.ts";
+import { upgradePluginSettings, validatePluginSettings } from "./plugins/settings.ts";
 import { StateStore } from "./state-store.ts";
 export function atomicJson(path: string, data: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -168,6 +156,7 @@ export class SettingsStore {
         // In older settings, "queue" meant that the modified send shortcut was immediate.
         const previousBehavior: unknown = raw.interface?.interactionBehavior;
         if (previousBehavior === "queue") raw.interface.interactionBehavior = "immediate";
+        upgradePluginSettings(raw.plugins);
         this.validateData(raw);
         this.data = {
           ...raw,
@@ -286,101 +275,6 @@ export class SettingsStore {
     if (input.apiKey === undefined) return this.savePublic(data);
     this.persist(data, this.credentials, webApiKey);
     return this.get();
-  }
-  getMemorySettings(): MemorySettings {
-    const saved = this.state.getSetting<Omit<MemorySettings, "short" | "long">>("memory.settings");
-    if (saved !== undefined)
-      assertSupportedOptions(
-        saved,
-        Object.keys(defaultMemorySettings).filter((key) => key !== "short" && key !== "long"),
-        "memory pipeline settings",
-      );
-    const mode = memoryMode(this.data.plugins);
-    const value = { ...(saved ?? defaultMemorySettings), short: mode === "short", long: mode === "long" };
-    this.validateMemorySettings(value);
-    return structuredClone(value);
-  }
-  saveMemorySettings(input: MemorySettings): MemorySettings {
-    this.validateMemorySettings(input);
-    if (input.short && input.long) throw new Error("invalid_input: 短记忆和长期记忆不能同时开启");
-    const previous = this.getMemorySettings();
-    for (const key of ["selection", "extractSelection", "consolidateSelection"] as const) {
-      const selection = input[key];
-      if (!selection) continue;
-      const provider = this.data.providers.find((item) => item.id === selection.provider);
-      const model = provider?.models.find((item) => item.id === selection.modelId);
-      // Missing models remain saved so the pipeline can report the exact unavailable selection.
-      // Provider edits may invalidate a saved selection; that must not prevent pausing or disabling memory.
-      const unchanged =
-        previous[key]?.provider === selection.provider &&
-        previous[key]?.modelId === selection.modelId &&
-        previous[key]?.reasoning === selection.reasoning;
-      if (
-        !unchanged &&
-        provider &&
-        model &&
-        !availablePresets(resolveModel(provider, model)).includes(selection.reasoning)
-      )
-        throw new Error("configuration: 记忆模型不支持所选思考级别");
-    }
-    const { short, long, ...pipeline } = input;
-    const data = {
-      ...this.data,
-      plugins: {
-        ...this.data.plugins,
-        enabled: {
-          ...this.data.plugins.enabled,
-          ...(short || long ? { [desktopPluginIds.memory]: true } : {}),
-        },
-        options: {
-          ...this.data.plugins.options,
-          [desktopPluginIds.memory]: { mode: long ? "long" : short ? "short" : "off" },
-        },
-      },
-    };
-    this.validateData(data);
-    this.state.transaction("memory.settings", "memory", () => {
-      this.state.setSetting("memory.settings", structuredClone(pipeline));
-      this.state.setSetting("app", data);
-    });
-    this.data = data;
-    return this.getMemorySettings();
-  }
-  private validateMemorySettings(value: unknown): asserts value is MemorySettings {
-    if (!isJsonObject(value)) throw new Error("invalid_input: 记忆设置必须为对象");
-    assertSupportedOptions(value, Object.keys(defaultMemorySettings), "invalid_input: memory settings");
-    for (const name of ["short", "long", "generate"])
-      if (typeof value[name] !== "boolean") throw new Error("invalid_input: 记忆开关无效");
-    if (value.modelMode !== "follow" && value.modelMode !== "manual")
-      throw new Error("invalid_input: 记忆模型策略无效");
-    for (const name of ["selection", "extractSelection", "consolidateSelection"]) {
-      const selection = value[name];
-      if (selection === null) continue;
-      if (!isJsonObject(selection)) throw new Error("invalid_input: 记忆模型配置无效");
-      assertSupportedOptions(
-        selection,
-        ["provider", "modelId", "reasoning"],
-        "invalid_input: memory model selection",
-      );
-      for (const key of ["provider", "modelId", "reasoning"])
-        if (
-          typeof selection[key] !== "string" ||
-          !selection[key].trim() ||
-          selection[key].length > 256 ||
-          /[\r\n\0]/.test(selection[key])
-        )
-          throw new Error("invalid_input: 记忆模型配置无效");
-    }
-    for (const [name, limits] of Object.entries(memorySettingLimits)) {
-      const number = value[name];
-      if (
-        typeof number !== "number" ||
-        !Number.isInteger(number) ||
-        number < limits.min ||
-        number > limits.max
-      )
-        throw new Error(`invalid_input: ${name} 必须为 ${limits.min}–${limits.max} 的整数`);
-    }
   }
   getModel(selection: ModelSelection): Model | undefined {
     const p = this.data.providers.find((p) => p.id === selection.provider),
@@ -632,18 +526,6 @@ export class SettingsStore {
     return this.savePublic({
       ...this.data,
       plugins: { ...this.data.plugins, enabled: { ...this.data.plugins.enabled, [id]: enabled } },
-    });
-  }
-  setPluginOptions(id: string, options: import("@zpi-dev/ai").JsonObject): PublicSettings {
-    if (!builtinPluginCatalog.some((plugin) => plugin.id === id) || !isJsonObject(options))
-      throw new Error("invalid_input: 无效插件配置");
-    validateBuiltinPluginOptions(id, options);
-    return this.savePublic({
-      ...this.data,
-      plugins: {
-        ...this.data.plugins,
-        options: { ...this.data.plugins.options, [id]: structuredClone(options) },
-      },
     });
   }
   getTemplate(): PromptTemplate {

@@ -1,5 +1,5 @@
 import { fuzzyScore } from "../fuzzy-search.ts";
-import type { InputSuggestion } from "../types.ts";
+import type { InputSuggestion, QueuedInput } from "../types.ts";
 
 const unavailableNames = new Set(["side", "btw"]);
 const builtins = new Set(["init", "compact"]);
@@ -20,6 +20,30 @@ export function subagentNames(suggestions: readonly InputSuggestion[]): string[]
   return suggestions
     .filter((suggestion) => suggestion.group === "子智能体")
     .map((suggestion) => suggestion.name);
+}
+
+export function canGuideMessage(
+  input: Pick<QueuedInput, "text" | "attachments" | "subagentNotification">,
+  suggestions: readonly InputSuggestion[],
+): boolean {
+  if (input.attachments.length || input.subagentNotification) return false;
+  const invocation = /^\s*([/@])(\S+)/.exec(input.text);
+  if (!invocation) return true;
+  const [, prefix, name] = invocation;
+  if (prefix === "@")
+    return !suggestions.some(
+      (item) => item.group === "子智能体" && item.name.toLowerCase() === name.toLowerCase(),
+    );
+  return (
+    name !== "compact" &&
+    !suggestions.some(
+      (item) =>
+        item.group === "命令" &&
+        (item.customCommand
+          ? item.name.toLowerCase() === name.toLowerCase().replaceAll(":", "/")
+          : item.name === name),
+    )
+  );
 }
 
 export function slashSuggestionLabel(suggestion: InputSuggestion): string {

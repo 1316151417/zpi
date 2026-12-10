@@ -289,7 +289,7 @@ test("ZCode notification settings, disabled sound state and independent preferen
     await expect(master).toBeChecked();
     await expect(sound).toBeChecked();
     await expect(sound).toBeEnabled();
-    const track = page.locator(".task-notification-switch > span").first();
+    const track = master.locator("+ span");
     await expect(track).toHaveCSS("width", "32px");
     await expect(track).toHaveCSS("height", "18px");
     await page.screenshot({ path: "test-results/task-notifications-settings-light.png" });

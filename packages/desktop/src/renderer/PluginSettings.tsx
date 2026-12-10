@@ -1,11 +1,10 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { builtinPluginMetadata, defaultPluginSettings, desktopPluginIds } from "@zpi-dev/builtin-plugins";
+import { builtinPluginMetadata, defaultPluginSettings } from "@zpi-dev/builtin-plugins";
 import type { PluginMetadata } from "@zpi-dev/coding-agent";
 import { ChevronDown, FolderOpen, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { PublicSettings, Result } from "../shared/bridge.ts";
-import { collaborationPreset, memoryMode } from "../shared/plugins.ts";
-import { SettingsSelect } from "./SettingsSelect.tsx";
+import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { refreshSuggestions, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
@@ -34,8 +33,6 @@ export function PluginSettings() {
       alive = false;
     };
   }, []);
-  const preset = useStore((state) => collaborationPreset(state.settings?.plugins));
-  const mode = useStore((state) => memoryMode(state.settings?.plugins ?? defaultPluginSettings));
   const refresh = async () => {
     setLoading(true);
     setError("");
@@ -67,19 +64,14 @@ export function PluginSettings() {
         <strong>{plugin.name ?? plugin.id}</strong>
         <small>{plugin.description}</small>
       </span>
-      <span className="settings-switch">
-        <input
-          type="checkbox"
-          aria-label={plugin.name ?? plugin.id}
-          checked={enabled[plugin.id] ?? defaultPluginSettings.enabled[plugin.id] ?? false}
-          disabled={saving}
-          onChange={(event) => {
-            const checked = event.target.checked;
-            void save(() => window.zpi.setPluginEnabled(plugin.id, checked));
-          }}
-        />
-        <span aria-hidden="true" />
-      </span>
+      <SettingsSwitch
+        aria-label={plugin.name ?? plugin.id}
+        checked={enabled[plugin.id] ?? defaultPluginSettings.enabled[plugin.id] ?? false}
+        disabled={saving}
+        onCheckedChange={(checked) => {
+          void save(() => window.zpi.setPluginEnabled(plugin.id, checked));
+        }}
+      />
     </div>
   );
   return (
@@ -156,46 +148,7 @@ export function PluginSettings() {
             内置插件 <span>{builtinPluginMetadata.length}</span>
           </h2>
         </header>
-        <div className="settings-group">
-          {builtinPluginMetadata.map(toggle)}
-          <div className="settings-row">
-            <span className="settings-row-copy">
-              <strong>记忆模式</strong>
-              <small>对新任务生效；模型和整理周期在记忆设置中配置。</small>
-            </span>
-            <SettingsSelect
-              label="记忆模式"
-              value={mode}
-              options={[
-                { value: "off", label: "关闭" },
-                { value: "short", label: "短记忆" },
-                { value: "long", label: "长期记忆" },
-              ]}
-              disabled={saving || enabled[desktopPluginIds.memory] === false}
-              onChange={(mode) =>
-                void save(() => window.zpi.setPluginOptions(desktopPluginIds.memory, { mode }))
-              }
-            />
-          </div>
-          <div className="settings-row">
-            <span className="settings-row-copy">
-              <strong>协作提示预设</strong>
-              <small>设置新会话的子智能体调用指引。</small>
-            </span>
-            <SettingsSelect
-              label="协作提示预设"
-              value={preset}
-              options={[
-                { value: "default", label: "默认" },
-                { value: "codex", label: "Codex" },
-              ]}
-              disabled={saving || enabled[desktopPluginIds.collaboration] === false}
-              onChange={(promptPreset) =>
-                void save(() => window.zpi.setPluginOptions(desktopPluginIds.collaboration, { promptPreset }))
-              }
-            />
-          </div>
-        </div>
+        <div className="settings-group">{builtinPluginMetadata.map(toggle)}</div>
       </section>
       {error && (
         <p role="alert" className="run-error">

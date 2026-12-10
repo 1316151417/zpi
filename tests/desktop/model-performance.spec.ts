@@ -46,13 +46,17 @@ test("fits cumulative metrics below the composer without changing the bottom hei
     const composer = page.locator(".composer").first();
     await expect(indicator).toHaveCount(0);
     const settings = page.getByRole("region", { name: "设置", exact: true });
-    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const openAppearance = async () => {
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await settings.getByRole("button", { name: "界面设置", exact: true }).click();
+    };
+    await openAppearance();
     const toggle = settings.getByRole("checkbox", { name: "显示模型性能与用量", exact: true });
     await expect(toggle).toBeChecked();
     await toggle.uncheck();
     await settings.getByLabel("关闭设置").click();
     await page.reload();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await openAppearance();
     await expect(toggle).not.toBeChecked();
     await toggle.check();
     await settings.getByLabel("关闭设置").click();
@@ -111,14 +115,14 @@ test("fits cumulative metrics below the composer without changing the bottom hei
         ({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]?.setSize(width, 800),
         width,
       );
-      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await openAppearance();
       await settings.getByRole("combobox", { name: "界面主题", exact: true }).click();
       await page.getByRole("option", { name: theme, exact: true }).click();
       await toggle.uncheck();
       await settings.getByLabel("关闭设置").click();
       await expect(indicator).toHaveCount(0);
       const withoutMetrics = await composer.boundingBox();
-      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await openAppearance();
       await toggle.check();
       await settings.getByLabel("关闭设置").click();
       await expect(indicator).toBeVisible();
@@ -168,11 +172,11 @@ test("fits cumulative metrics below the composer without changing the bottom hei
       await page.keyboard.press("Escape");
       await editor.fill("");
     }
-    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await openAppearance();
     await toggle.uncheck();
     await settings.getByLabel("关闭设置").click();
     await expect(indicator).toHaveCount(0);
-    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await openAppearance();
     await toggle.check();
     await settings.getByLabel("关闭设置").click();
     await expect(indicator).toHaveText(live);
