@@ -394,7 +394,7 @@ test("tasks appear in one section and return to their original group after unpin
     await page.getByRole("menuitem", { name: "置顶", exact: true }).click();
     await expectGroup("独立任务", ".pinned-tasks");
     const pinnedHeading = page.locator(".pinned-tasks .sidebar-heading");
-    await expect(pinnedHeading).toHaveText("已置顶");
+    await expect(pinnedHeading).toHaveText("置顶");
     await page.getByLabel("消息", { exact: true }).hover();
     const pinnedColor = await pinnedHeading.evaluate((el) => getComputedStyle(el).color);
     await pinnedHeading.hover();

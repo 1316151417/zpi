@@ -612,7 +612,7 @@ export function App() {
                 <div className="sidebar-sections">
                   {pinned.length > 0 && (
                     <section className="pinned-tasks" aria-label="置顶任务">
-                      <h3 className="sidebar-heading">已置顶</h3>
+                      <h3 className="sidebar-heading">置顶</h3>
                       {pinned.map((record) => renderRow(record))}
                     </section>
                   )}
