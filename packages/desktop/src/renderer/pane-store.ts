@@ -78,10 +78,7 @@ export type PaneTab = (
   | { id: string; type: "browser"; title: string; sessionId?: string; state: BrowserState; fileKey?: string }
 ) & { ownerSessionId?: string; openedAt?: number };
 export type FilePaneTab = Extract<PaneTab, { type: "file-manager" | "file" | "changes" }>;
-export interface PaneFullView {
-  surface: "side-pane" | "conversation";
-  floating: "collapsed" | "expanded" | "minimized";
-}
+type PaneFullView = "side-pane" | "conversation";
 interface PanePreference {
   open: boolean;
   active?: string;
@@ -193,7 +190,7 @@ export function activatePaneTab(id: string) {
   if (!visiblePaneTabs(sessionId).some((tab) => tab.id === id)) return;
   const state = usePane.getState();
   const preferences = new Map(state.preferences);
-  const fullView = state.fullView ? { ...state.fullView, surface: "side-pane" as const } : null;
+  const fullView = state.fullView ? "side-pane" : null;
   preferences.set(sessionId, { open: state.open, active: id, fullView });
   usePane.setState({ active: id, preferences, fullView });
 }
@@ -207,7 +204,7 @@ export function revealSideChat(childId: string): string | undefined {
   preferences.set(parentId, {
     open: true,
     active: tab.id,
-    fullView: fullView ? { ...fullView, surface: "side-pane" } : null,
+    fullView: fullView ? "side-pane" : null,
   });
   usePane.setState({ preferences });
   if (parentId === useStore.getState().selected) restorePane();
@@ -290,7 +287,7 @@ function showTab(tab: PaneTab) {
   preferences.set(ownerSessionId, {
     open: true,
     active: tab.id,
-    fullView: fullView ? { ...fullView, surface: "side-pane" } : null,
+    fullView: fullView ? "side-pane" : null,
   });
   const launcher = current.tabs.find(
     (item) =>
@@ -817,7 +814,7 @@ export function updatePaneFullView(fullView: PaneFullView | null) {
 export function togglePaneFullView() {
   const state = usePane.getState();
   if (!state.open) setPaneOpen(true);
-  updatePaneFullView(state.fullView ? null : { surface: "side-pane", floating: "minimized" });
+  updatePaneFullView(state.fullView ? null : "side-pane");
 }
 export async function closePaneTabs(except?: string) {
   const tabs = visiblePaneTabs(useStore.getState().selected);

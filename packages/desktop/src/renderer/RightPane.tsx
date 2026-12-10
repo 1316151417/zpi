@@ -75,7 +75,7 @@ export function RightPane({
   }, [fullView, sessionId, state.open]);
   const tabs = visiblePaneTabs(sessionId, state.tabs);
   const activeTab =
-    state.fullView?.surface === "conversation" ? undefined : tabs.find((tab) => tab.id === state.active);
+    state.fullView === "conversation" ? undefined : tabs.find((tab) => tab.id === state.active);
   const active = activeTab?.id;
   const sideChatId =
     workspaceVisible && state.open && activeTab?.type === "side-chat" ? activeTab.childSessionId : null;
@@ -138,31 +138,16 @@ export function RightPane({
             <PaneTabOverview sessionId={sessionId} />
             <PaneTabs key={sessionId ?? ""} tabs={tabs} active={active}>
               {state.fullView && (
-                <div
-                  className={`pane-tab pane-conversation-tab ${state.fullView.surface === "conversation" ? "selected" : ""}`}
+                <button
+                  className={`pane-tab pane-conversation-tab ${state.fullView === "conversation" ? "selected" : ""}`}
                   role="tab"
-                  aria-selected={state.fullView.surface === "conversation"}
+                  aria-selected={state.fullView === "conversation"}
                   aria-label={conversationTitle}
-                  tabIndex={0}
-                  onClick={() =>
-                    updatePaneFullView({
-                      surface: "conversation",
-                      floating: state.fullView?.floating ?? "collapsed",
-                    })
-                  }
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      updatePaneFullView({
-                        surface: "conversation",
-                        floating: state.fullView?.floating ?? "collapsed",
-                      });
-                    }
-                  }}
+                  onClick={() => updatePaneFullView("conversation")}
                 >
                   <MessageCircle size={16} />
                   <span className="pane-conversation-title">{conversationTitle}</span>
-                </div>
+                </button>
               )}
             </PaneTabs>
             <button className="pane-add-tab" aria-label="新增侧栏标签" onClick={openNewPaneTab}>

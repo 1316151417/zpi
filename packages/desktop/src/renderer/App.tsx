@@ -46,7 +46,6 @@ import { composerShortcutCommand } from "./composer-shortcuts.ts";
 import { DirectoryMenuItems } from "./DirectoryMenuItems.tsx";
 import { DraftProjectPicker } from "./DraftProjectPicker.tsx";
 import { ModelPerformance } from "./ModelPerformance.tsx";
-import { PaneFullViewControls } from "./PaneFullViewControls.tsx";
 import {
   canOpenSideChat,
   listenPanes,
@@ -215,7 +214,7 @@ export function App() {
   const unreadSideChatParents = useUnreadSideChatParents();
 
   const fullView = usePane((state) => state.fullView);
-  const floatingComposer = fullView?.surface === "side-pane";
+  const mainHidden = fullView === "side-pane";
   const paneOpen = usePane((s) => s.open),
     paneRatio = usePane((s) => s.ratio);
   const sideChatBlocked = useSideChatBlocked(state.selected);
@@ -358,7 +357,7 @@ export function App() {
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const record = state.activeRecord;
   useEffect(() => {
-    if (window.zpi.platform !== "darwin" || !selected || settingsOpen || floatingComposer) return;
+    if (window.zpi.platform !== "darwin" || !selected || settingsOpen || mainHidden) return;
     const acknowledge = () => {
       if (document.visibilityState === "visible" && document.hasFocus())
         paneTask(window.zpi.activateSession(selected).then(unwrap));
@@ -369,7 +368,7 @@ export function App() {
       window.removeEventListener("focus", acknowledge);
       document.removeEventListener("visibilitychange", acknowledge);
     };
-  }, [selected, settingsOpen, floatingComposer]);
+  }, [selected, settingsOpen, mainHidden]);
   const taskTitle = record?.draft ? "新任务" : (record?.title ?? view?.title ?? "新任务");
   const diagnostics = [
     ...new Map(
@@ -636,7 +635,7 @@ export function App() {
   ];
   return (
     <div
-      className={`shell ${window.zpi.platform === "darwin" ? "mac-desktop" : ""} ${collapsed ? "left-collapsed" : ""} ${paneOpen ? "pane-open" : ""} ${settingsOpen ? "show-settings" : ""} ${fullView ? `pane-full-view ${fullView.surface === "conversation" ? "pane-full-conversation" : `pane-full-floating pane-float-${fullView.floating}`}` : ""}`}
+      className={`shell ${window.zpi.platform === "darwin" ? "mac-desktop" : ""} ${collapsed ? "left-collapsed" : ""} ${paneOpen ? "pane-open" : ""} ${settingsOpen ? "show-settings" : ""} ${fullView ? "pane-full-view" : ""}`}
       style={
         {
           "--left-sidebar-width": `${width}px`,
@@ -976,11 +975,11 @@ export function App() {
           />
         )}
         <main
-          className={`main ${record?.draft && !floatingComposer ? "draft-main" : ""}`}
+          className={`main ${record?.draft ? "draft-main" : ""}`}
+          hidden={mainHidden}
           onPointerDownCapture={() => selected && paneTask(markSessionRead(selected))}
           onFocusCapture={() => selected && paneTask(markSessionRead(selected))}
         >
-          {fullView && <PaneFullViewControls sessionId={selected} value={fullView} />}
           <header className="topbar">
             <div className="topbar-title" title={taskTitle}>
               <Folder size={16} />
@@ -1115,7 +1114,7 @@ export function App() {
                       .filter((run) => !run.subagentNotification)
                       .map((run) => run.userMessage)}
                     header={
-                      record?.draft && !floatingComposer ? (
+                      record?.draft ? (
                         <div className="draft-composer-header">
                           <DraftProjectPicker projectId={record.projectId} />
                           <WorktreeSettings
@@ -1141,17 +1140,14 @@ export function App() {
                     onConfigureEnvironment={() => {
                       if (record?.draft) setEnvironmentOpen(true);
                     }}
-                    layout={floatingComposer ? "inline" : "stacked"}
-                    showSendButton={floatingComposer || (prefs?.showSendButton ?? false)}
+                    showSendButton={prefs?.showSendButton ?? false}
                     toolbar={
-                      !floatingComposer && (
-                        <SessionToolbar
-                          view={view}
-                          open={modelOpen}
-                          onOpenChange={setModelOpen}
-                          onSettings={() => setSettingsOpen(true)}
-                        />
-                      )
+                      <SessionToolbar
+                        view={view}
+                        open={modelOpen}
+                        onOpenChange={setModelOpen}
+                        onSettings={() => setSettingsOpen(true)}
+                      />
                     }
                     suggestions={state.activeSuggestions}
                     onSubmit={async (text, input, { draftRevision }) => {

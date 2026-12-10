@@ -1807,7 +1807,6 @@ export function ChatComposer({
   sessionId,
   toolbar,
   header,
-  layout = "stacked",
   historyScope,
   sentMessages = [],
   suggestions = [],
@@ -1856,7 +1855,6 @@ export function ChatComposer({
   sessionId: string;
   toolbar?: ReactNode;
   header?: ReactNode;
-  layout?: "stacked" | "inline";
   historyScope?: string;
   sentMessages?: readonly string[];
   suggestions?: InputSuggestion[];
@@ -2447,7 +2445,6 @@ export function ChatComposer({
       )}
       <fieldset
         className={`composer${draggingFiles ? " dragging-files" : ""}`}
-        data-layout={layout}
         ref={root}
         aria-label="输入消息"
         onDragEnter={(event) => {
@@ -2935,21 +2932,13 @@ export function ChatComposer({
               </ActionHint>
             )}
             {busy && !hasDraft ? (
-              <ActionHint
-                label="停止生成"
-                appearance="control"
-                open={layout === "inline" ? false : undefined}
-              >
+              <ActionHint label="停止生成" appearance="control">
                 <button type="button" className="send stop" aria-label="停止" onClick={onStop}>
                   <Square size={16} fill="currentColor" />
                 </button>
               </ActionHint>
             ) : showSendButton || busy ? (
-              <ActionHint
-                label={sendLabel}
-                appearance="control"
-                open={showModifiedAction || (layout === "inline" ? false : undefined)}
-              >
+              <ActionHint label={sendLabel} appearance="control" open={showModifiedAction || undefined}>
                 <button
                   className="send"
                   aria-label={sendLabel}

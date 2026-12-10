@@ -87,19 +87,14 @@ test("task-menu shortcuts stay disabled throughout full view and recover on exit
 
     await page.getByTestId("right-sidebar-toggle").click();
     await page.getByLabel("进入完整视图", { exact: true }).click();
-    await expect(page.locator(".shell")).toHaveClass(/pane-full-floating/);
+    await expect(editor).toBeHidden();
     await expectTaskMenuDisabled();
     await page.locator(".pane-conversation-tab").click();
-    await expect(page.locator(".shell")).toHaveClass(/pane-full-conversation/);
+    await expect(editor).toBeVisible();
+    await editor.focus();
     await expectTaskMenuDisabled();
     await page.getByRole("tab", { name: "新标签页", exact: true }).click();
-    await page.getByLabel("展开编辑器", { exact: true }).click();
-    await editor.focus();
-    await page.getByLabel("展开消息", { exact: true }).click();
-    await expect(page.locator(".shell")).toHaveClass(/pane-float-expanded/);
-    await expectTaskMenuDisabled();
-    await page.getByLabel("最小化编辑器", { exact: true }).click();
-    await expect(page.locator(".shell")).toHaveClass(/pane-float-minimized/);
+    await expect(editor).toBeHidden();
     await expectTaskMenuDisabled();
     await page.getByLabel("退出完整视图", { exact: true }).click();
     await expect(page.getByLabel("任务菜单", { exact: true })).toBeVisible();

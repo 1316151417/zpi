@@ -35,6 +35,8 @@ for (const pane of ["main", "side"] as const) {
           .locator(".pane-empty-launcher")
           .getByRole("button", { name: "辅助对话", exact: true })
           .click();
+        await page.getByRole("button", { name: "进入完整视图", exact: true }).click();
+        await expect(main).toBeHidden();
       }
       const target = pane === "main" ? main : page.getByRole("region", { name: "辅助对话", exact: true });
       await target.getByLabel("消息", { exact: true }).fill("查询结果");

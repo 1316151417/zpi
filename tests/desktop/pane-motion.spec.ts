@@ -27,7 +27,7 @@ test("switching sidebar tasks restores full-view geometry without pane opening t
       if (title === "Full view task") {
         await page.getByTestId("right-sidebar-toggle").click();
         await page.getByLabel("进入完整视图", { exact: true }).click();
-        await page.getByLabel("展开编辑器", { exact: true }).click();
+        await page.getByRole("tab", { name: title, exact: true }).click();
         await page.getByLabel("消息", { exact: true }).fill("Keep this draft");
       }
     }
@@ -61,7 +61,8 @@ test("switching sidebar tasks restores full-view geometry without pane opening t
               hidden: getComputedStyle(panel).display === "none",
               animations: panel.getAnimations().length,
               contentGap: paneRect.width - contentRect.width,
-              floatingRight: contentRect.right - mainRect.right,
+              mainVisible: mainRect.width > 0,
+              rightGap: contentRect.right - mainRect.right,
             });
           }
           return frames;
@@ -73,7 +74,8 @@ test("switching sidebar tasks restores full-view geometry without pane opening t
           expect(frame.hidden).toBe(id === otherId && otherLayout === "closed");
           if (frame.full) {
             expect(frame.contentGap).toBeCloseTo(2, 1);
-            expect(frame.floatingRight).toBeCloseTo(16, 1);
+            expect(frame.mainVisible).toBe(id === fullId);
+            if (id === fullId) expect(frame.rightGap).toBeCloseTo(0, 1);
           }
         }
         if (id === fullId)

@@ -58,149 +58,37 @@ test("review tabs support overview, closure restoration and complete-view conver
     await pane.locator(".review-change-list").evaluate((element) => (element.scrollTop = 150));
     expect(await pane.locator(".review-change-list").evaluate((element) => element.scrollTop)).toBe(150);
     await page.getByRole("button", { name: "进入完整视图", exact: true }).click();
-    await expect(page.locator(".shell")).toHaveClass(/pane-full-floating/);
-    await expect(page.locator(".shell")).toHaveClass(/pane-float-minimized/);
     await expect(composer).toBeHidden();
-    const restore = page.getByRole("button", { name: "展开编辑器", exact: true });
-    await expect(restore).toHaveCSS("width", "48px");
-    await expect(restore).toHaveCSS("height", "48px");
-    await page.screenshot({ path: testInfo.outputPath("full-view-default-minimized.png") });
-    await restore.click();
-    await expect(composer).toBeFocused();
-    // 恢复后失焦收起操作栏，继续验证输入框本身的布局。
-    await pane.getByRole("combobox", { name: "审查来源", exact: true }).focus();
+    await expect(page.getByRole("button", { name: "展开编辑器", exact: true })).toHaveCount(0);
     await expect(page.locator(".sidebar")).toBeVisible();
     expect(await page.locator(".sidebar").boundingBox()).toEqual(sidebar);
     expect((await page.locator(".right-pane").boundingBox())?.x).toBe((sidebar?.width ?? 0) + 4);
     expect((await page.locator(".right-pane").boundingBox())?.width).toBeGreaterThan(initial?.width ?? 0);
-    const input = page.locator(".main .composer");
-    await expect(input).toHaveCSS("height", "46px");
-    await expect(page.locator(".main")).toHaveCSS("height", "46px");
-    await expect(input.getByRole("button")).toHaveCount(2);
-    await expect(input.getByRole("button", { name: "发送", exact: true })).toBeVisible();
-    const plus = input.getByRole("button", { name: "添加上下文", exact: true });
-    const plusBox = await plus.boundingBox();
-    const editorBox = await composer.boundingBox();
-    const sendBox = await input.getByRole("button", { name: "发送", exact: true }).boundingBox();
-    expect(plusBox?.y).toBe(editorBox?.y);
-    expect(sendBox?.y).toBe(editorBox?.y);
-    expect(editorBox?.x).toBe((plusBox?.x ?? 0) + 36);
-    expect(sendBox?.x).toBe((editorBox?.x ?? 0) + (editorBox?.width ?? 0) + 8);
-    await plus.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("添加上下文");
-    await expect(page.locator(".main")).toHaveCSS("height", "46px");
-    await expect(page.getByRole("button", { name: "展开消息", exact: true })).toBeHidden();
-    await input.getByRole("button", { name: "发送", exact: true }).hover();
-    await expect(page.getByRole("tooltip")).toBeHidden();
-    await expect(page.locator(".main")).toHaveCSS("height", "46px");
-    await plus.click();
-    const addPanel = page.getByRole("listbox", { name: "添加上下文", exact: true });
-    await expect(addPanel).toBeVisible();
-    await addPanel.press("Escape");
-    await expect(composer).toHaveText("retain this draft");
     await expect(pane.locator(".review-file-row")).toHaveAttribute("aria-expanded", "true");
     await expect(pane.locator("diffs-container")).toContainText("value0 = 0");
     await expect
       .poll(() => pane.locator(".review-change-list").evaluate((element) => element.scrollTop))
       .toBe(150);
-    await composer.focus();
-    await expect(page.locator(".main")).toHaveCSS("height", "86px");
-    await page.mouse.move(700, 100);
-    await plus.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("添加上下文");
-    const tooltip = await page.locator(".control-hint-tooltip:visible").boundingBox();
-    if (!tooltip) throw new Error("Context hint is missing");
-    await page.mouse.move(tooltip.x + tooltip.width / 2, tooltip.y + tooltip.height / 2);
-    await expect(page.locator(".main")).toHaveCSS("height", "86px");
-    await expect(page.getByRole("button", { name: "最小化编辑器", exact: true })).toBeVisible();
-    await input.getByRole("button", { name: "发送", exact: true }).hover();
-    await expect(page.getByRole("tooltip")).toBeHidden();
-    await expect(page.locator(".main")).toHaveCSS("height", "86px");
-    await page.mouse.move(700, 100);
-    const expand = page.getByRole("button", { name: "展开消息", exact: true });
-    await expect(expand).toHaveCSS("width", "24px");
-    await expect(expand).toHaveCSS("height", "24px");
-    await expect(expand).toHaveCSS("border-radius", "6px");
-    await expect(expand.locator("svg")).toHaveAttribute("width", "16");
-    await page.screenshot({ path: testInfo.outputPath("full-view-focused-light.png") });
-    await page.emulateMedia({ colorScheme: "dark" });
-    await expect(input).toHaveCSS("background-color", "rgb(43, 43, 43)");
-    await page.screenshot({ path: testInfo.outputPath("full-view-focused-dark.png") });
-    await page.emulateMedia({ colorScheme: "light" });
-    await expect(input).toHaveCSS("background-color", "rgb(255, 255, 255)");
-    await composer.fill("first line\nsecond line\nthird line");
-    await expect(input).toHaveCSS("height", "86px");
-    await composer.fill("retain this draft");
-    await pane.getByRole("combobox", { name: "审查来源", exact: true }).focus();
-    await page.mouse.move(700, 100);
-    await expect(page.locator(".main")).toHaveCSS("height", "46px");
-    await page.screenshot({ path: testInfo.outputPath("full-view-idle.png") });
-    await composer.hover();
-    await expect(page.locator(".main")).toHaveCSS("height", "46px");
-    await composer.focus();
-    await page.getByRole("button", { name: "展开消息", exact: true }).click();
-    await expect(page.locator(".main")).toHaveCSS("height", "640px");
-    await page.getByRole("button", { name: "最小化编辑器", exact: true }).click();
-    await expect(page.getByRole("button", { name: "展开编辑器", exact: true })).toBeVisible();
-    await expect(composer).toBeHidden();
-    await page.getByRole("button", { name: "展开编辑器", exact: true }).click();
+    await page.getByRole("tab", { name: "review shell", exact: true }).click();
     await expect(composer).toBeVisible();
     await expect(composer).toHaveText("retain this draft");
-    const grip = page.getByRole("button", { name: "拖动以移动 · 点击查看选项", exact: true });
-    await grip.click();
-    await page.getByRole("menuitem", { name: "最小化编辑器", exact: true }).click();
-    await page.getByRole("button", { name: "展开编辑器", exact: true }).click();
-    await grip.hover();
-    await expect(page.locator(".pane-full-view-controls")).toHaveCSS("height", "40px");
-    const handle = await grip.boundingBox();
-    if (!handle) throw new Error("Floating editor handle is missing");
-    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(100, 100, { steps: 5 });
-    await page.mouse.up();
-    await expect(page.locator(".pane-full-view-controls")).toHaveAttribute("data-anchor", "top-left");
-    await expect(composer).toHaveText("retain this draft");
-    const floatingLeft = () =>
-      page.locator(".main").evaluate((element) => element.getBoundingClientRect().left);
-    await expect.poll(floatingLeft).toBeCloseTo((sidebar?.width ?? 0) + 21, 1);
-    await page.getByTestId("left-sidebar-toggle").click();
-    await expect(page.locator(".sidebar")).toBeHidden();
-    await expect.poll(floatingLeft).toBeCloseTo(21, 1);
-    await page.getByTestId("left-sidebar-toggle").click();
+    const conversationLeft = () =>
+      page.locator("main").evaluate((element) => element.getBoundingClientRect().left);
     await expect(page.locator(".sidebar")).toBeVisible();
-    await expect.poll(floatingLeft).toBeCloseTo((sidebar?.width ?? 0) + 21, 1);
-    await page.getByRole("separator", { name: "侧边栏宽度", exact: true }).press("ArrowRight");
-    await expect.poll(floatingLeft).toBeCloseTo((sidebar?.width ?? 0) + 37, 1);
-    await page.getByRole("separator", { name: "侧边栏宽度", exact: true }).press("ArrowLeft");
-    await expect.poll(floatingLeft).toBeCloseTo((sidebar?.width ?? 0) + 21, 1);
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(800, 700));
-    await expect
-      .poll(async () => {
-        const frame = await page.locator(".main").boundingBox();
-        const slot = await page.locator(".right-pane-content").boundingBox();
-        return frame && slot && frame.x >= slot.x && frame.x + frame.width <= slot.x + slot.width - 16;
-      })
-      .toBe(true);
-    await expect(input).toHaveCSS("height", "46px");
-    await page.screenshot({ path: testInfo.outputPath("full-view-narrow.png") });
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1512, 893));
-    await page.getByRole("tab", { name: "review shell", exact: true }).click();
-    await expect(page.locator(".shell")).toHaveClass(/pane-full-conversation/);
-    await expect(page.locator(".sidebar")).toBeVisible();
-    await expect.poll(floatingLeft).toBeCloseTo((sidebar?.width ?? 0) + 5, 1);
+    await expect.poll(conversationLeft).toBeCloseTo((sidebar?.width ?? 0) + 5, 1);
     await page.getByTestId("left-sidebar-toggle").click();
-    await expect.poll(floatingLeft).toBeCloseTo(5, 1);
+    await expect.poll(conversationLeft).toBeCloseTo(5, 1);
     await expect(page.getByRole("tab", { name: "review shell", exact: true })).toBeVisible();
     await page.getByTestId("left-sidebar-toggle").click();
-    await expect.poll(floatingLeft).toBeCloseTo((sidebar?.width ?? 0) + 5, 1);
+    await expect.poll(conversationLeft).toBeCloseTo((sidebar?.width ?? 0) + 5, 1);
     await expect(page.getByTestId("run")).toBeVisible();
     await expect(page.getByRole("tab", { name: "审查", exact: true })).toHaveAttribute(
       "aria-selected",
       "false",
     );
     await page.getByRole("tab", { name: "审查", exact: true }).click();
-    await expect(page.locator(".shell")).toHaveClass(/pane-full-floating/);
-    await expect(composer).toHaveText("retain this draft");
+    await expect(composer).toBeHidden();
+    await expect(pane).toBeVisible();
     await page.getByRole("button", { name: "退出完整视图", exact: true }).click();
     await expect(page.locator(".shell")).not.toHaveClass(/pane-full-view/);
     expect((await page.locator(".right-pane").boundingBox())?.width).toBe(initial?.width);
@@ -225,7 +113,6 @@ test("review tabs support overview, closure restoration and complete-view conver
     await composer.focus();
     await composer.press(`${process.platform === "darwin" ? "Meta" : "Control"}+Shift+f`);
     await expect(page.locator(".shell")).toHaveClass(/pane-full-view/);
-    await expect(page.locator(".shell")).toHaveClass(/pane-float-minimized/);
     await expect(composer).toBeHidden();
     await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+Shift+f`);
     await expect(page.locator(".shell")).not.toHaveClass(/pane-full-view/);
@@ -235,14 +122,14 @@ test("review tabs support overview, closure restoration and complete-view conver
     await expect(page.locator(".sidebar")).toBeHidden();
     expect((await page.locator(".right-pane").boundingBox())?.x).toBe(4);
     await expect(page.getByTestId("model-performance")).toBeHidden();
-    await page.getByRole("button", { name: "展开编辑器", exact: true }).click();
+    await page.getByRole("tab", { name: "review shell", exact: true }).click();
     await composer.fill("another answer in full view");
     await composer.press("Enter");
-    await expect(page.locator(".pane-floating-answer")).toContainText("Completed review shell reply.");
-    await expect(page.locator(".pane-floating-answer")).toBeVisible();
+    await expect(page.getByTestId("run")).toHaveCount(2);
+    await expect(page.getByTestId("run").last().locator(".answer")).toHaveText(
+      "Completed review shell reply.",
+    );
     await page.screenshot({ path: testInfo.outputPath("review-full-view.png") });
-    await page.getByRole("button", { name: "关闭回答预览", exact: true }).click();
-    await expect(page.locator(".pane-floating-answer")).toBeHidden();
     await page.getByRole("button", { name: "退出完整视图", exact: true }).click();
     await expect(page.locator(".sidebar")).toBeHidden();
     await page.getByRole("button", { name: "进入完整视图", exact: true }).click();
@@ -257,10 +144,7 @@ test("review tabs support overview, closure restoration and complete-view conver
   }
 });
 
-test("full view keeps an unsent draft docked through expansion and attachments above its inline input", async ({
-  desktopIsolation,
-}, testInfo) => {
-  void desktopIsolation;
+test("full-view tabs preserve the draft editor and its attachments at different window sizes", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-full-view-draft-"));
   const project = join(dir, "project");
   await mkdir(project);
@@ -279,68 +163,42 @@ test("full view keeps an unsent draft docked through expansion and attachments a
     await expect(editor).toBeFocused();
     await editor.fill("unsent draft");
     const originalEditor = await editor.elementHandle();
+    await input.getByRole("button", { name: "添加上下文", exact: true }).click();
+    await page.getByRole("option", { name: "附件", exact: true }).click();
+    const attachment = input.locator(".image-chip");
+    await expect(attachment).toBeVisible();
     await page.getByTestId("right-sidebar-toggle").click();
     await page.getByRole("button", { name: "进入完整视图", exact: true }).click();
-    await expect(editor).toBeHidden();
-    await page.getByRole("button", { name: "展开编辑器", exact: true }).click();
-    await expect(page.locator(".draft-composer-header")).toBeHidden();
-    await expect(input).toHaveCSS("height", "46px");
-    const expectBottomDock = async () => {
-      await expect
-        .poll(() =>
-          input.evaluate((element) => {
-            const body = element.closest(".task-body");
-            if (!body) throw Error("Missing floating conversation body");
-            return Math.abs(body.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom);
-          }),
-        )
-        .toBeLessThanOrEqual(1);
-    };
-    for (const size of [
+    for (const [width, height] of [
       [1200, 800],
       [900, 640],
     ]) {
       await app.evaluate(
         ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(size[0], size[1]),
-        size,
+        [width, height],
       );
-      await editor.focus();
-      await page.getByRole("button", { name: "展开消息", exact: true }).click();
-      await expectBottomDock();
-      await expect(page.locator(".main .draft-greeting")).toBeInViewport();
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+      await expect(page.locator("main")).toBeHidden();
+      await page.locator(".pane-conversation-tab").click();
+      await expect(editor).toBeInViewport();
       await expect(editor).toHaveText("unsent draft");
-      await page.screenshot({ path: testInfo.outputPath(`full-view-empty-expanded-${size[0]}.png`) });
-      await page.getByRole("button", { name: "收起消息", exact: true }).click();
-      await expect(input).toHaveCSS("height", "46px");
-      await expectBottomDock();
+      await expect(attachment).toBeVisible();
+      const content = await page.locator(".right-pane-content").boundingBox();
+      const header = await page.locator(".pane-header").boundingBox();
+      if (!content || !header) throw Error("Missing full-view pane");
+      expect(await page.locator("main").boundingBox()).toEqual({
+        x: content.x,
+        y: header.y + header.height,
+        width: content.width,
+        height: content.height - header.height,
+      });
+      await page.getByRole("tab", { name: "新标签页", exact: true }).click();
     }
-    await input.getByRole("button", { name: "添加上下文", exact: true }).click();
-    await page.getByRole("option", { name: "附件", exact: true }).click();
-    const attachment = input.locator(".image-chip");
-    await expect(attachment).toBeVisible();
-    await expect(input).toHaveCSS("height", "102px");
-    // Read both rectangles in one frame: the floating host reanchors as attachments change its height.
-    const attachmentGap = await input.evaluate((element) => {
-      const attachment = element.querySelector(".image-chip");
-      const editor = element.querySelector(".mention-editor");
-      if (!attachment || !editor) throw Error("Missing attachment or editor");
-      return editor.getBoundingClientRect().top - attachment.getBoundingClientRect().bottom;
-    });
-    expect(attachmentGap).toBeGreaterThan(0);
-    await editor.focus();
-    await page.getByRole("button", { name: "展开消息", exact: true }).click();
-    await expectBottomDock();
-    await page.getByRole("button", { name: "收起消息", exact: true }).click();
-    await page.screenshot({ path: testInfo.outputPath("full-view-draft-attachment.png") });
-    await page.getByRole("button", { name: "最小化编辑器", exact: true }).click();
-    await page.getByRole("button", { name: "展开编辑器", exact: true }).click();
-    await expect(attachment).toBeVisible();
-    await page.getByRole("button", { name: "移除 sample.png", exact: true }).click();
-    await expect(input).toHaveCSS("height", "46px");
     await page.getByRole("button", { name: "退出完整视图", exact: true }).click();
     await expect(page.locator(".draft-composer-header")).toBeVisible();
     await expect(editor).toHaveText("unsent draft");
     expect(await editor.evaluate((element, original) => element === original, originalEditor)).toBe(true);
+    await expect(attachment).toBeVisible();
     expect(server.requests).toHaveLength(0);
   } finally {
     await runCleanup([
