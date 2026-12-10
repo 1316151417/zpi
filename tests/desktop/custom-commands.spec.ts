@@ -30,7 +30,10 @@ test("commands settings create, search, persist switches, edit conflicts, and co
     await page.getByLabel("参数提示（可选）", { exact: true }).fill("<file>");
     await page.getByRole("textbox", { name: "提示词", exact: true }).fill("Review $ARGUMENTS");
     await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.locator(".command-search")).toHaveCSS("height", "36px");
+    await expect(page.getByRole("button", { name: "命令范围" })).toHaveCSS("border-radius", "999px");
     const row = page.locator(".command-row").filter({ hasText: "/review" });
+    await expect(row.locator(".command-edit")).toHaveCSS("padding-top", "12px");
     await expect(row).toBeVisible();
     expect(
       await row.locator(".command-avatar").evaluate((element) => element.getBoundingClientRect().width),

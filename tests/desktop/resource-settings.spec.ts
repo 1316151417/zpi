@@ -153,6 +153,8 @@ test("read-only resource settings, skill defaults, file changes and compaction u
       }),
     ).toBe(true);
     await page.getByRole("button", { name: "技能", exact: true }).click();
+    await expect(page.locator(".skill-resource-list")).toHaveCSS("border-top-width", "0px");
+    await expect(page.locator(".skill-resource-row").first()).toHaveCSS("padding-top", "12px");
     await expect(page.getByRole("checkbox", { name: "启用技能 review user" })).toBeChecked();
     await page.getByRole("checkbox", { name: "启用技能 review user" }).click();
     await expect(page.getByRole("checkbox", { name: "启用技能 review user" })).not.toBeChecked();

@@ -227,7 +227,7 @@ export function CommandSettings() {
             </p>
           )}
           <div className="command-installed-header">
-            <h2 className="settings-section-title">
+            <h2 className="command-installed-title">
               已安装 <small>{filtered.length}</small>
             </h2>
             <div className="command-header-actions">
@@ -290,7 +290,7 @@ export function CommandSettings() {
               加载中...
             </div>
           ) : filtered.length ? (
-            <div className="settings-group command-list">
+            <div className="command-list">
               {filtered.map((command) => (
                 <div className="command-row" key={command.id}>
                   <button

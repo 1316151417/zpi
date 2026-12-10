@@ -155,6 +155,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "插件", exact: true }).click();
       const installed = page.getByRole("region", { name: "已安装插件", exact: true });
       await expect(installed.getByRole("heading")).toHaveText("已安装 0");
+      await expect(installed).toHaveCSS("row-gap", "16px");
+      await expect(page.locator(".capability-settings .settings-row").first()).toHaveCSS(
+        "padding-top",
+        "12px",
+      );
       await expect(installed.getByText("尚未安装插件", { exact: true })).toBeVisible();
       await expect(page.getByText("插件市场", { exact: false })).toHaveCount(0);
       for (const width of [1280, 800, 640]) {

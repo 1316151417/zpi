@@ -36,6 +36,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       await openHooks(page);
       const installed = () => page.getByRole("region", { name: "已安装钩子", exact: true });
       await expect(installed().getByRole("heading")).toHaveText("已安装 0");
+      await expect(page.locator(".hooks-search")).toHaveCSS("height", "40px");
+      await expect(page.locator(".hooks-scope .settings-select-trigger")).toHaveCSS("border-radius", "999px");
       await expect(installed().getByText("尚未安装钩子", { exact: true })).toBeVisible();
       await expect(page.getByRole("region", { name: "会话标题钩子", exact: true })).toContainText(
         "InputAccepted",

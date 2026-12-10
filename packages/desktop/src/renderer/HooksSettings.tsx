@@ -46,7 +46,7 @@ function HookRow({
     </>
   );
   return (
-    <div className="settings-list-row hook-row">
+    <div className="hook-row">
       <span className="hook-icon" aria-hidden="true">
         <Anchor size={18} />
       </span>

@@ -1171,13 +1171,13 @@
 }
 .settings-font-size {
   position: relative;
-  width: var(--settings-control-width);
+  width: 112px;
   flex-shrink: 0;
   max-width: 50%;
 }
 .settings-font-size input {
   width: 100%;
-  height: var(--settings-control-height);
+  height: 28px;
   padding: 2px 32px 2px 8px;
   border: 1px solid var(--color-border);
   border-radius: var(--settings-control-radius);
@@ -1219,6 +1219,9 @@
   max-width: 896px;
   padding: 0 32px 40px;
 }
+.settings-content:has(.command-form, .hook-form) {
+  padding-top: 32px;
+}
 .settings-content h1 {
   font-size: 30px;
   font-weight: 600;
@@ -1238,7 +1241,7 @@
 :is(.interface-settings, .general-settings, .resource-settings) > h2 {
   margin: 32px 0 4px;
 }
-.settings-content .resource-settings,
+.settings-content .resource-settings:not([data-page="skills"]),
 .settings-content .interface-settings {
   padding: 0;
 }
@@ -1328,6 +1331,21 @@
   border-radius: 50%;
   background: var(--color-on-primary);
   transition: transform 150ms;
+}
+:where(.plugin-settings, .command-row, .skill-resource-row) .settings-switch {
+  width: 36px;
+  height: 22px;
+}
+:where(.plugin-settings, .command-row, .skill-resource-row) .settings-switch > span {
+  border-radius: var(--radius-panel);
+  background: var(--color-border);
+}
+:where(.plugin-settings, .command-row, .skill-resource-row) .settings-switch > span::after {
+  width: 18px;
+  height: 18px;
+  margin: 2px;
+  background: var(--color-bg);
+  box-shadow: 0 1px 3px #0002;
 }
 .settings-switch input:checked + span {
   background: var(--color-primary);
@@ -1437,6 +1455,14 @@
   gap: 6px;
   margin: 0;
 }
+.resource-settings[data-page="skills"] .resource-group-heading {
+  margin: 16px 0;
+}
+.resource-settings[data-page="skills"] .resource-group-heading h2 {
+  font-size: var(--text-body);
+  font-weight: 500;
+  line-height: inherit;
+}
 .resource-group-heading h2 > span:not(.settings-label) {
   font-size: var(--text-small);
   font-weight: 400;
@@ -1445,18 +1471,27 @@
 .resource-icon-button {
   display: grid;
   place-items: center;
-  width: var(--settings-control-height);
-  height: var(--settings-control-height);
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--settings-control-radius);
   color: var(--color-text-subtle);
+}
+.skill-resource-list {
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-muted);
 }
 .skill-resource-row {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
+  padding: 12px 16px;
+}
+.skill-resource-row + .skill-resource-row {
+  border-top: 1px solid color-mix(in oklab, var(--color-border) 50%, transparent);
 }
 .skill-resource-row:hover {
   background: color-mix(in oklab, var(--color-foreground) 4%, transparent);

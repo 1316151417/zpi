@@ -214,7 +214,6 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     const initialRow = await settings.locator(".settings-row").first().boundingBox();
     const fontSize = settings.getByRole("spinbutton", { name: "界面字号", exact: true });
     await expect(fontSize).toHaveValue("14");
-    await expect(fontSize).toHaveCSS("height", "32px");
     await expect(fontSize).toHaveCSS("border-top-width", "1px");
     await expect(settings.locator(".settings-breadcrumb")).toHaveCount(0);
     await expect(settings.locator(".settings-main")).toHaveCSS("border-radius", "12px");
@@ -264,7 +263,7 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
   }
 });
 
-test("settings categories share General's typography, panel width, row and control sizes", async () => {
+test("settings categories keep shared page titles and their own list and control sizes", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-settings-layout-"));
   let app: ElectronApplication | undefined;
   try {
@@ -286,6 +285,10 @@ test("settings categories share General's typography, panel width, row and contr
       const sizeInput = content.getByRole("spinbutton", { name: "界面字号" });
       await sizeInput.fill(String(size));
       await sizeInput.press("Enter");
+      for (const input of [sizeInput, content.getByRole("spinbutton", { name: "代码字号" })]) {
+        await expect(input).toHaveCSS("width", "112px");
+        await expect(input).toHaveCSS("height", "28px");
+      }
       await nav.getByRole("button", { name: "常规", exact: true }).click();
       await expect(content.locator(".settings-label strong").first()).toHaveCSS("font-size", `${size}px`);
       const metrics = (selector: string) =>
@@ -324,25 +327,30 @@ test("settings categories share General's typography, panel width, row and contr
           left: title.left,
           height: title.height,
         });
+        const resourcePage = ["技能", "命令", "插件", "钩子"].includes(category);
         for (const section of await content.locator("h2:visible, .settings-section-title:visible").all()) {
+          if (resourcePage) {
+            await expect(section).toHaveCSS("font-size", `${size}px`);
+            continue;
+          }
           await expect(section).toHaveCSS("font-size", heading.size);
           await expect(section).toHaveCSS("line-height", heading.line);
           await expect(section).toHaveCSS("font-weight", heading.weight);
         }
         for (const toggle of await content.locator(".settings-switch:visible").all()) {
-          await expect(toggle).toHaveCSS("width", "32px");
-          await expect(toggle).toHaveCSS("height", "18px");
+          await expect(toggle).toHaveCSS("width", resourcePage ? "36px" : "32px");
+          await expect(toggle).toHaveCSS("height", resourcePage ? "22px" : "18px");
         }
         for (const button of await content
           .locator(
-            ".settings-action-button, .plugin-add, .shortcut-reset, .auto-archive-run, .command-new, .subagent-create, .model-settings-toolbar .primary",
+            ".settings-action-button, .plugin-add, .shortcut-reset, .auto-archive-run, .subagent-create, .model-settings-toolbar .primary",
           )
           .all()) {
           await expect(button).toHaveCSS("height", `${control.height}px`);
           await expect(button).toHaveCSS("font-size", control.size);
           await expect(button).toHaveCSS("border-radius", control.radius);
         }
-        if (["常规", "界面设置", "记忆", "已归档任务", "工具", "技能", "快捷键"].includes(category)) {
+        if (["常规", "界面设置", "记忆", "已归档任务", "工具", "快捷键"].includes(category)) {
           expect(await metrics(".settings-group"), category).toMatchObject({
             left: panel.left,
             width: panel.width,
@@ -355,9 +363,7 @@ test("settings categories share General's typography, panel width, row and contr
           for (const item of await content.locator(".settings-row").all()) {
             await expect(item).toHaveCSS("height", `${row.height}px`);
           }
-          for (const field of await content
-            .locator(".settings-row .settings-select-trigger, .settings-font-size input")
-            .all()) {
+          for (const field of await content.locator(".settings-row .settings-select-trigger").all()) {
             await expect(field).toHaveCSS("width", `${control.width}px`);
             await expect(field).toHaveCSS("height", `${control.height}px`);
           }

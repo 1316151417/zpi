@@ -6,7 +6,7 @@
 .plugin-section {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 16px;
   min-width: 0;
 }
 .plugin-section-heading,
@@ -17,7 +17,18 @@
   gap: 8px;
 }
 .plugin-settings .plugin-section-heading h2 {
+  display: block;
   margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+.capability-settings .settings-row {
+  min-height: 0;
+  padding: 12px 16px;
+}
+.capability-settings .settings-row-copy small {
+  font-size: var(--text-body);
+  line-height: 24px;
 }
 .plugin-section-heading h2 span {
   margin-left: 4px;

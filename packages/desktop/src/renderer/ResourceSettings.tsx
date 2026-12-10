@@ -104,7 +104,7 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
     useStore.setState({ settings: value });
   };
   return (
-    <div className="resource-settings">
+    <div className="resource-settings" data-page={page}>
       {error && (
         <div className="run-error" role="alert">
           {error}
@@ -241,9 +241,9 @@ export function ResourceSettings({ page }: { page: "prompt" | "tools" | "skills"
               {d.path}: {userErrorMessage(d.message)}
             </p>
           ))}
-          <div className="settings-group skill-resource-list">
+          <div className="skill-resource-list">
             {skills?.skills.map((s) => (
-              <div className="settings-list-row skill-resource-row" key={s.path}>
+              <div className="skill-resource-row" key={s.path}>
                 <div className="resource-avatar" aria-hidden="true">
                   <WandSparkles size={16} />
                 </div>
