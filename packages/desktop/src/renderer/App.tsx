@@ -100,7 +100,6 @@ import { useTaskFind } from "./use-task-find.ts";
 import { useWorkspace } from "./use-workspace.ts";
 import { userErrorMessage } from "./user-error.ts";
 import { WindowChrome } from "./WindowChrome.tsx";
-import { WorkspaceEditorButton } from "./WorkspaceEditorButton.tsx";
 import { WorktreeSettings } from "./WorktreeSettings.tsx";
 
 interface ActionDialog {
@@ -469,8 +468,7 @@ export function App() {
       else if (command === "find") {
         if (find.open) find.close();
         else find.show();
-      } else if (command === "task-menu" && record && !record.draft && !usePane.getState().fullView)
-        setTaskMenuOpen(true);
+      } else if (command === "task-menu" && record && !usePane.getState().fullView) setTaskMenuOpen(true);
       else if (command === "focus-composer" || command === "toggle-window") {
         const id = useStore.getState().selected;
         if (id) focusComposer(id, { onlyIfFocusLost: command === "toggle-window" });
@@ -503,7 +501,6 @@ export function App() {
     find.open,
     find.close,
     record?.id,
-    record?.draft,
   ]);
   const unpinned = records.filter((r) => r.pinnedAt == null && r.archivedAt == null).sort(compareTasks);
   const projectIds = new Set(state.projects.map((p) => p.id));
@@ -903,7 +900,7 @@ export function App() {
               <Folder size={16} />
               <span>{taskTitle}</span>
             </div>
-            {record && !record.draft && (
+            {record && (
               <TaskMenu
                 key={record.id}
                 record={record}
@@ -913,7 +910,6 @@ export function App() {
               />
             )}
             <div className="topbar-drag-space" aria-hidden="true" />
-            {selected && <WorkspaceEditorButton sessionId={selected} />}
           </header>
           {state.settings?.providers.some((p) => p.hasApiKey || p.chatgptAccount?.connected) &&
             !state.settings.credentialsPersisted && (

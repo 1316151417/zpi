@@ -6,6 +6,7 @@ import { DirectoryMenuItems } from "./DirectoryMenuItems.tsx";
 import { taskRowActivity } from "./sidebar-task-model.ts";
 import { archiveSession, refresh, report, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
+import { WorkspaceEditorSubmenu } from "./WorkspaceEditorSubmenu.tsx";
 
 export function TaskMenuItems({
   record,
@@ -22,6 +23,15 @@ export function TaskMenuItems({
   const pinned = record.pinnedAt != null;
   const { archiveDisabled, archiveHint } = taskRowActivity(record);
   const task = (work: () => Promise<unknown>) => void work().catch(report);
+  const directoryItems = (
+    <DirectoryMenuItems
+      Item={Item}
+      getPath={async () => unwrap(await window.zpi.getWorkspaceInfo(record.id)).cwd}
+    >
+      <WorkspaceEditorSubmenu sessionId={record.id} />
+    </DirectoryMenuItems>
+  );
+  if (record.draft) return directoryItems;
   return (
     <>
       <Item
@@ -52,10 +62,7 @@ export function TaskMenuItems({
         {archiveHint && <small>{archiveHint}</small>}
       </Item>
       <Separator className="menu-separator" />
-      <DirectoryMenuItems
-        Item={Item}
-        getPath={async () => unwrap(await window.zpi.getWorkspaceInfo(record.id)).cwd}
-      />
+      {directoryItems}
       <Item
         className="menu-item"
         onSelect={() =>

@@ -56,6 +56,13 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
     });
     await page.getByLabel("添加项目", { exact: true }).first().click();
     await expect(editor(page)).toBeFocused();
+    await openMenu(page);
+    await expect(page.getByRole("menuitem")).toHaveText(["Finder", "用其他应用打开", "复制路径"]);
+    await expect(page.getByRole("menuitem", { name: "用其他应用打开" })).toBeDisabled();
+    await page.getByRole("menuitem", { name: "复制路径" }).click();
+    await expect
+      .poll(() => app?.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe(await realpath(project));
     await editor(page).fill("运行任务");
     await editor(page).press("Enter");
     await expect(page.locator(".answer")).toHaveText("live response");
@@ -114,7 +121,7 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
     expect(iconOffset.x).toBeLessThan(1);
     expect(iconOffset.y).toBeLessThan(1);
     await openMenu(page);
-    await expect(page.getByRole("menuitem")).toHaveCount(6);
+    await expect(page.getByRole("menuitem")).toHaveCount(7);
     await expect(page.getByRole("separator")).toHaveCSS("height", "1px");
     await expect(page.getByRole("menuitem", { name: /^归档任务/ })).toHaveAttribute("aria-disabled", "true");
     await expect(page.getByLabel("任务菜单", { exact: true })).toHaveCSS("-webkit-app-region", "no-drag");
@@ -155,6 +162,7 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
       "重命名任务",
       "归档任务请先停止运行",
       "Finder",
+      "用其他应用打开",
       "复制路径",
       "复制会话路径",
     ]);

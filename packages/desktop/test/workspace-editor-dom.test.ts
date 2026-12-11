@@ -1,8 +1,9 @@
+import * as Menu from "@radix-ui/react-dropdown-menu";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PreviewEditorButton } from "../src/renderer/PreviewEditorButton.tsx";
-import { WorkspaceEditorButton } from "../src/renderer/WorkspaceEditorButton.tsx";
+import { WorkspaceEditorSubmenu } from "../src/renderer/WorkspaceEditorSubmenu.tsx";
 import type { Result } from "../src/shared/bridge.ts";
 import type { EditorInfo } from "../src/shared/editors.ts";
 
@@ -23,7 +24,8 @@ function query<T extends Element>(selector: string): T {
   expect(element, selector).not.toBeNull();
   return element as T;
 }
-const trigger = () => query<HTMLButtonElement>(".workspace-editor-select");
+const taskMenu = () => query<HTMLButtonElement>("button[aria-label=任务菜单]");
+const trigger = () => query<HTMLElement>('[role="menuitem"][aria-haspopup="menu"]');
 const items = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
 const click = async (element: HTMLElement) => {
   await act(async () => element.click());
@@ -43,12 +45,28 @@ async function render(path = "README.md") {
       createElement(
         "div",
         null,
-        createElement(WorkspaceEditorButton, { sessionId: "workspace-session" }),
+        createElement(
+          Menu.Root,
+          null,
+          createElement(Menu.Trigger, { "aria-label": "任务菜单" }, "任务菜单"),
+          createElement(
+            Menu.Content,
+            null,
+            createElement(WorkspaceEditorSubmenu, { sessionId: "workspace-session" }),
+          ),
+        ),
         createElement(PreviewEditorButton, { sessionId: "preview-session", path }),
       ),
     );
   });
+}
+async function openTaskMenu() {
+  await key(taskMenu(), "ArrowDown");
   await act(async () => window.dispatchEvent(new Event("storage")));
+}
+async function openApps() {
+  await openTaskMenu();
+  await key(trigger(), "ArrowRight");
 }
 
 beforeEach(() => {
@@ -72,53 +90,39 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-test("keeps the split trigger independent and uses the shared left-icon, right-check radio layout", async () => {
+test("lists other installed apps in a task submenu and returns focus to its trigger", async () => {
   await render();
-  expect(query(".workspace-editor-group").getAttribute("data-platform")).toBe("darwin");
-  expect(query(".workspace-editor-open").getAttribute("aria-label")).toBe("在 Finder 中打开");
-  await act(async () => {
-    trigger().dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
-  });
-  expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  await openApps();
+  expect(trigger().textContent).toBe("用其他应用打开");
+  expect(items().map((item) => item.textContent)).toEqual(["VS Code", "IntelliJ IDEA"]);
+  for (const item of items()) expect(item.firstElementChild?.tagName).toBe("IMG");
   expect(openInEditor).not.toHaveBeenCalled();
-  const menu = query(".workspace-editor-menu");
-  expect(menu.classList.contains("parity-menu")).toBe(true);
-  expect(menu.classList.contains("selection-menu")).toBe(false);
-  expect(menu.querySelector(".parity-menu-group")).not.toBeNull();
-  expect(items().map((item) => item.textContent)).toEqual(["Finder", "VS Code", "IntelliJ IDEA"]);
-  for (const item of items()) {
-    expect(item.classList.contains("parity-menu-radio")).toBe(true);
-    expect(item.classList.contains("menu-item")).toBe(false);
-    expect(item.firstElementChild?.tagName).toBe("IMG");
-  }
-  const checked = query('[role="menuitemradio"][aria-checked="true"]');
-  expect(checked.textContent).toBe("Finder");
-  expect(checked.lastElementChild?.classList.contains("parity-menu-indicator")).toBe(true);
-  expect(checked.querySelector("svg")?.getAttribute("width")).toBe("16");
-  await key(menu, "Escape");
-  expect(document.querySelector('[role="menu"]')).toBeNull();
-  expect(trigger().getAttribute("aria-expanded")).toBe("false");
+  await key(items()[0], "ArrowLeft");
+  expect(items()).toHaveLength(0);
   expect(document.activeElement).toBe(trigger());
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
 });
 
-test("project editor selection persists while preview opening follows the system default", async () => {
+test("opens the task workspace with the selected app and remembers it when the menu reopens", async () => {
   await render();
-  await key(trigger(), "ArrowDown");
-  await click(items()[2]);
+  await openApps();
+  await click(items()[1]);
   expect(openInEditor).toHaveBeenCalledExactlyOnceWith("workspace-session", ".", "idea");
   expect(window.localStorage.getItem("zpi-last-editor-id")).toBe("idea");
   expect(document.querySelector('[role="menu"]')).toBeNull();
-  expect(query(".workspace-editor-open").getAttribute("aria-label")).toBe("在 IntelliJ IDEA 中打开");
-  await click(query(".workspace-editor-open"));
-  expect(openInEditor).toHaveBeenLastCalledWith("workspace-session", ".", "idea");
   await click(query('button[aria-label="使用默认程序打开"]'));
   expect(fileAction).toHaveBeenCalledExactlyOnceWith("preview-session", "README.md", "open");
-  expect(openInEditor).toHaveBeenCalledTimes(2);
-  await key(trigger(), "ArrowDown");
+  await openApps();
   expect(query('[role="menuitemradio"][aria-checked="true"]').textContent).toBe("IntelliJ IDEA");
-  await click(items()[0]);
-  expect(openInEditor).toHaveBeenLastCalledWith("workspace-session", ".", "finder");
-  expect(openInEditor).toHaveBeenCalledTimes(3);
+  await click(items()[1]);
+  expect(openInEditor).toHaveBeenCalledTimes(2);
+});
+
+test("disables the submenu when Finder is the only installed app", async () => {
+  getInstalledEditors.mockResolvedValue({ ok: true, value: editors.filter((app) => app.id === "finder") });
+  await render();
+  await openTaskMenu();
+  expect(trigger().getAttribute("aria-disabled")).toBe("true");
 });
 
 test.each(["README.md", "src/订单 #1.java"])(
@@ -168,13 +172,11 @@ test("default preview opening failures reach the existing error log", async () =
 
 test("keyboard navigation selects with Enter and outside dismissal never opens an application", async () => {
   await render();
-  await key(trigger(), "ArrowDown");
+  await openApps();
   expect(document.activeElement).toBe(items()[0]);
-  await key(items()[0], "ArrowDown");
-  expect(document.activeElement).toBe(items()[1]);
-  await key(items()[1], "Enter");
+  await key(items()[0], "Enter");
   expect(openInEditor).toHaveBeenCalledExactlyOnceWith("workspace-session", ".", "vscode");
-  await key(trigger(), "ArrowDown");
+  await openApps();
   // Radix installs its outside pointer listener on the next task.
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   await act(async () => {
@@ -189,9 +191,11 @@ test("asynchronous discovery preserves the stored preference without opening any
   getInstalledEditors.mockReturnValue(new Promise((done) => (resolve = done)));
   window.localStorage.setItem("zpi-last-editor-id", "idea");
   await render();
-  expect(document.querySelector(".workspace-editor-group")).toBeNull();
+  await openTaskMenu();
+  expect(trigger().getAttribute("aria-disabled")).toBe("true");
   await act(async () => resolve({ ok: true, value: editors }));
-  expect(query(".workspace-editor-open").getAttribute("aria-label")).toBe("在 IntelliJ IDEA 中打开");
+  await key(trigger(), "ArrowRight");
+  expect(query('[role="menuitemradio"][aria-checked="true"]').textContent).toBe("IntelliJ IDEA");
   expect(openInEditor).not.toHaveBeenCalled();
 });
 
@@ -202,9 +206,10 @@ test("an unavailable preference falls back without overwriting it and open error
     error: { code: "configuration", message: "Editor unavailable" },
   });
   await render();
-  expect(query(".workspace-editor-open").getAttribute("aria-label")).toBe("在 Finder 中打开");
+  await openApps();
+  expect(document.querySelector('[role="menuitemradio"][aria-checked="true"]')).toBeNull();
   expect(window.localStorage.getItem("zpi-last-editor-id")).toBe("missing-editor");
-  await click(query(".workspace-editor-open"));
+  await click(items()[0]);
   expect(logError).toHaveBeenCalledWith(
     expect.objectContaining({
       source: "open-in-editor",

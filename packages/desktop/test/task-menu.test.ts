@@ -16,13 +16,24 @@ vi.mock("../src/renderer/store.ts", () => ({
   archiveSession: state.archive,
   report: vi.fn(),
 }));
-vi.mock("@radix-ui/react-dropdown-menu", () => ({
-  Item: (props: { children: ReactNode; disabled?: boolean; onSelect?: () => void }) => {
+vi.mock("../src/renderer/editor-preference.ts", () => ({
+  usePreferredEditor: () => ({ editors: [] }),
+}));
+vi.mock("@radix-ui/react-dropdown-menu", () => {
+  const item = (props: { children: ReactNode; disabled?: boolean; onSelect?: () => void }) => {
     state.items.push(props);
     return createElement("button", { disabled: props.disabled }, props.children);
-  },
-  Separator: () => createElement("hr"),
-}));
+  };
+  return {
+    Item: item,
+    Separator: () => createElement("hr"),
+    Sub: ({ children }: { children: ReactNode }) => children,
+    SubTrigger: item,
+    Portal: () => null,
+    SubContent: () => null,
+    RadioGroup: () => null,
+  };
+});
 const record = {
   id: "task",
   title: "Task",
@@ -48,7 +59,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("shared task menu actions", () => {
   it("keeps header ordering, icons and labels without obsolete actions", () => {
     const html = render();
-    const labels = ["置顶", "重命名任务", "归档任务", "Finder", "复制路径", "复制会话路径"];
+    const labels = ["置顶", "重命名任务", "归档任务", "Finder", "用其他应用打开", "复制路径", "复制会话路径"];
     let previous = -1;
     for (const label of labels) {
       const index = html.indexOf(label);
@@ -56,7 +67,7 @@ describe("shared task menu actions", () => {
       previous = index;
     }
     expect(state.items).toHaveLength(labels.length);
-    expect(html.match(/<svg/g)).toHaveLength(5);
+    expect(html.match(/<svg/g)).toHaveLength(7);
     expect(html).toContain("<img");
     expect(html).not.toContain("标记未读");
     expect(html).not.toContain("复制会话 ID");
