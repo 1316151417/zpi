@@ -7,7 +7,7 @@ import { assembleSession, type SessionContributions, validatePluginSnapshot } fr
 import type { HookRegistration } from "../plugins/hooks.ts";
 import { withPluginResources } from "../plugins/resources.ts";
 import { AgentSession } from "./agent-session.ts";
-import type { CompactionOptions } from "./compaction.ts";
+import type { CompactionOptions } from "./compact-policy.ts";
 import type { ModelPerformanceTotals } from "./model-performance.ts";
 import { ModelRuntime } from "./model-runtime.ts";
 import { FileResourceLoader } from "./resources.ts";
@@ -25,6 +25,7 @@ export interface CreateAgentSessionOptions extends SessionContributions {
   /** Build tool definitions and selection once the shared resource catalog is loaded. */
   prepareTools?: (loader: ResourceLoader) => Pick<SessionContributions, "customTools" | "tools">;
   modelRequestOptions?: () => import("@zpi-dev/ai").SimpleStreamOptions;
+  compactReminders?: (toolNames: readonly string[]) => string[];
   onCompaction?: (
     phase: "before" | "after",
     context: { manual: boolean; instructions: string },
@@ -71,6 +72,7 @@ export async function createAgentSession(
       "systemPrompt",
       "modelRequestOptions",
       "onCompaction",
+      "compactReminders",
       "agentDir",
       "modelRuntime",
       "model",
@@ -260,14 +262,12 @@ export async function createAgentSession(
       beforeModelRequest: options.beforeModelRequest,
       modelRequestOptions: options.modelRequestOptions,
       onCompaction: options.onCompaction,
+      compactReminders: options.compactReminders,
+      fileReadState: active.some((t) => t.name === "read" && builtin.includes(t)) ? fileReadState : undefined,
     },
   );
   session.subscribe((event) => {
-    if (
-      (event.type === "compaction" && event.status === "completed") ||
-      (event.type === "entry_appended" && event.entry.type === "microcompact")
-    )
-      fileReadState.clear();
+    if (event.type === "entry_appended" && event.entry.type === "microcompact") fileReadState.clear();
   });
   return { session, sessionManager: manager };
 }

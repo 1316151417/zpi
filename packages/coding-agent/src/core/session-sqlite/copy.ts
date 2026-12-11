@@ -157,7 +157,7 @@ function transcriptPlan(db: DatabaseSync, parent: string, snapshot: TranscriptSn
 function partMetadata(db: DatabaseSync, parent: string, owners: string) {
   return db
     .prepare(`select p.id,message_id,sequence,data->>'$.type' as kind,data->>'$.operationId' as operation,
-    data->>'$.summaryMessageId' as summary,data->>'$.boundaryId' as boundary,data->>'$.compactBoundary.boundaryId' as compactBoundary,
+    data->>'$.summaryMessageId' as summary,data->>'$.boundaryId' as boundary,data->>'$.compactBoundary.boundaryId' as compactBoundary,data->>'$.zpi.details.failedAttemptEntryId' as failedAttempt,
     data->'$.compactBoundary.summaryMessageIds' as summaryIds,
     case when json_type(data,'$.state.attachments')='array' then json_array_length(data,'$.state.attachments') end as attachmentCount,
     data->>'$.tail_start_id' as tail,data->>'$.compactBoundary.lastSummarizedMessageId' as lastSummary,
@@ -292,6 +292,8 @@ function copyParts(
     if (p.boundary) set["$.boundaryId"] = required(entryIds, String(p.boundary));
     if (p.compactBoundary) {
       set["$.compactBoundary.boundaryId"] = required(entryIds, String(p.compactBoundary));
+      if (p.failedAttempt)
+        set["$.zpi.details.failedAttemptEntryId"] = required(entryIds, String(p.failedAttempt));
       if (p.summaryIds)
         set["$.compactBoundary.summaryMessageIds"] = (JSON.parse(String(p.summaryIds)) as string[]).map(
           (id) => required(messageIds, id),

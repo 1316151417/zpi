@@ -27,6 +27,14 @@ export class SessionHooks {
     this.context = context;
     this.runner = new HookRunner(hooks, observe);
   }
+  async compactStart(signal?: AbortSignal) {
+    const result = await this.runner.run(
+      { ...this.context, event: "SessionStart", source: "compact" },
+      signal,
+    );
+    return result.additionalContexts;
+  }
+
   beginRun(): void {
     this.pending.clear();
     this.callOrder.clear();

@@ -327,7 +327,9 @@ it("compacted Responses history keeps valid boundaries through edit, fork and pr
   await f.host.editUserMessage(f.task.id, last.runId, { text: "post compact replacement" });
   await f.host.activeRuns.get(f.task.id)?.done;
   expectPairs(f.requests[beforeEdit]);
-  expect(JSON.stringify(f.requests[beforeEdit].body.input)).toContain("Summary of earlier conversation:");
+  expect(JSON.stringify(f.requests[beforeEdit].body.input)).toContain(
+    "The summary below covers the earlier portion",
+  );
   expect(JSON.stringify(f.requests[beforeEdit].body.input)).not.toContain("post compact discard");
   const turn = f.host.getSessionSnapshot(f.task.id).view.runs.at(-1);
   if (!turn) throw new Error("missing edited turn");
@@ -337,6 +339,8 @@ it("compacted Responses history keeps valid boundaries through edit, fork and pr
   const beforeChild = f.requests.length;
   await f.run(restored, child.id, "continue compacted fork");
   expectPairs(f.requests[beforeChild]);
-  expect(JSON.stringify(f.requests[beforeChild].body.input)).toContain("Summary of earlier conversation:");
+  expect(JSON.stringify(f.requests[beforeChild].body.input)).toContain(
+    "The summary below covers the earlier portion",
+  );
   expect(JSON.stringify(f.requests[beforeChild].body.input)).toContain("post compact replacement");
 });

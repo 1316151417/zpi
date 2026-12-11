@@ -37,12 +37,17 @@ export function buildBaseOptions(
   return {
     temperature: options?.temperature,
     samplingParams,
-    maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
+    // Summary retries reselect the conversation. Historical usage is an invalid ceiling for that request.
+    maxTokens:
+      options?.compactTransport && options.maxTokens !== undefined
+        ? Math.max(1, Math.min(model.maxTokens || Infinity, options.maxTokens))
+        : clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
     signal: options?.signal,
     apiKey: apiKey || options?.apiKey,
     fetch: options?.fetch,
     cacheRetention: options?.cacheRetention,
     skipCacheWrite: options?.skipCacheWrite,
+    compactTransport: options?.compactTransport,
     sessionId: options?.sessionId,
     headers: options?.headers,
     onPayload: options?.onPayload,

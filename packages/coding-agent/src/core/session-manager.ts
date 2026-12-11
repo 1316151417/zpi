@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import type { ThinkingLevel } from "@zpi-dev/agent";
 import type { JsonValue, Message, Model, SystemMessage, Usage } from "@zpi-dev/ai";
 import { assertSupportedOptions, getCurrentTools, isJsonObject } from "@zpi-dev/ai";
+import type { CompactDetails } from "./compact-active.ts";
+import { buildCompactSummaryMessage } from "./compact-prompt.ts";
 import { importLegacyTranscript, openLegacyTranscript } from "./legacy-sessions.ts";
 import { applyMicrocompactBoundary, microcompactClearedIds } from "./microcompact.ts";
 import { isSessionEntry, maxSessionEntryBytes, validateMessage } from "./record-validation.ts";
@@ -49,7 +51,7 @@ export type SessionEntry = EntryBase &
         summary: string;
         firstKeptEntryId: string;
         tokensBefore?: number;
-        details?: { readFiles: string[]; modifiedFiles: string[] };
+        details?: CompactDetails;
         usage?: Usage;
         systemMessage?: SystemMessage;
         contextMessage?: SystemMessage;
@@ -230,8 +232,8 @@ export class SessionManager {
       : `session.${createHash("sha256").update(id).digest("hex")}`;
     return join(agentDir, "tool-output", key);
   }
-  async beginCompaction(id: string, trigger: "auto" | "manual") {
-    await this.store?.beginCompaction?.(id, trigger);
+  async beginCompaction(id: string, trigger: "auto" | "manual" | "reactive", midTurn?: boolean) {
+    await this.store?.beginCompaction?.(id, trigger, midTurn);
   }
   async failCompaction(id: string, reason: string) {
     await this.store?.failCompaction?.(id, reason);
@@ -407,12 +409,16 @@ export class SessionManager {
       const boundary = this.store.readEntryById(entry.firstKeptEntryId, view);
       if (!boundary || boundary.seq !== plan.firstKeptSeq || boundary.seq >= compaction.seq)
         throw new Error("Invalid compaction boundary");
-      if (boundary.entry.type === "message" && boundary.entry.message.role === "toolResult")
+      if (
+        entry.details?.keptMessageCount !== 0 &&
+        boundary.entry.type === "message" &&
+        boundary.entry.message.role === "toolResult"
+      )
         throw new Error("Compaction boundary splits a tool turn");
       const summary: Message = {
         role: "user",
         synthetic: true,
-        content: `Summary of earlier conversation:\n${entry.summary}`,
+        content: compactSummaryContent(entry),
         timestamp: Date.parse(entry.timestamp),
       };
       setMessageProvenance(entry.systemMessage, {
@@ -421,18 +427,22 @@ export class SessionManager {
         kind: "compaction-system",
       });
       setMessageProvenance(summary, { entryId: entry.id, seq: compaction.seq, kind: "compaction-summary" });
-      messages.push(entry.systemMessage, summary);
-      start = boundary.seq;
+      messages.push(entry.systemMessage, ...(entry.details?.prefixUsers ?? []), summary);
+      start = boundary.seq + (entry.details?.keptMessageCount === 0 ? 1 : 0);
     }
     const retainedCalls = new Set<string>();
     let contextRestored = false;
+    const restore = () => {
+      if (compaction?.entry.type !== "compaction") return;
+      messages.push(...compactReminders(compaction.entry));
+      if (compaction.entry.contextMessage) messages.push(compaction.entry.contextMessage);
+    };
     const contextEntries =
       this.store.readContextRange?.(start, view) ??
       this.store.readRange(start, view.endSeq, view, ["message", "microcompact"]);
     for (const { seq, entry } of contextEntries) {
       if (compaction && seq >= compaction.seq && !contextRestored) {
-        if (compaction.entry.type === "compaction" && compaction.entry.contextMessage)
-          messages.push(compaction.entry.contextMessage);
+        restore();
         contextRestored = true;
       }
       if (entry.type !== "message") {
@@ -440,7 +450,14 @@ export class SessionManager {
         messages.splice(0, messages.length, ...projected);
         continue;
       }
-      if (compaction && seq < compaction.seq && entry.message.role === "system") continue;
+      if (
+        compaction &&
+        seq < compaction.seq &&
+        (entry.message.role === "system" ||
+          (compaction.entry.type === "compaction" &&
+            compaction.entry.details?.failedAttemptEntryId === entry.id))
+      )
+        continue;
       if (compaction) {
         if (entry.message.role === "assistant") {
           retainedCalls.clear();
@@ -452,13 +469,7 @@ export class SessionManager {
       setMessageProvenance(entry.message, { entryId: entry.id, seq, kind: "message" });
       messages.push(entry.message);
     }
-    if (
-      compaction &&
-      !contextRestored &&
-      compaction.entry.type === "compaction" &&
-      compaction.entry.contextMessage
-    )
-      messages.push(compaction.entry.contextMessage);
+    if (!contextRestored) restore();
     const context = {
       messages,
       model: state.model,
@@ -506,7 +517,7 @@ export class SessionManager {
     summary: string,
     firstKeptEntryId: string,
     tokensBefore?: number,
-    details?: { readFiles: string[]; modifiedFiles: string[] },
+    details?: CompactDetails,
     usage?: Usage,
   ): string {
     return this.append(this.compactionInput(summary, firstKeptEntryId, tokensBefore, details, usage));
@@ -518,7 +529,7 @@ export class SessionManager {
     summary: string,
     firstKeptEntryId: string,
     tokensBefore?: number,
-    details?: { readFiles: string[]; modifiedFiles: string[] },
+    details?: CompactDetails,
     usage?: Usage,
   ): Extract<SessionEntryInput, { type: "compaction" }> {
     if (!summary.trim() || !this.readEntryById(firstKeptEntryId))
@@ -567,11 +578,27 @@ export class SessionManager {
 }
 
 export type CompactionEntry = Extract<SessionEntry, { type: "compaction" }>;
+export function compactSummaryContent(entry: Pick<CompactionEntry, "summary" | "details">): string {
+  return entry.details?.protocol === "zcode"
+    ? buildCompactSummaryMessage(entry.summary, {
+        preservedMessagesKept: Boolean(entry.details.keptMessageCount),
+        suppressFollowup: true,
+      })
+    : `Summary of earlier conversation:\n${entry.summary}`;
+}
+function compactReminders(entry: CompactionEntry): Message[] {
+  return (entry.details?.reminders ?? []).map((content) => ({
+    role: "user",
+    synthetic: true,
+    content,
+    timestamp: Date.parse(entry.timestamp),
+  }));
+}
 /** Entries are append-only. Like Pi, context projection shares immutable message records. */
 export function sessionEntryToContextMessages(entry: SessionEntry): Message[] {
   return entry.type === "message" ? [entry.message] : [];
 }
-function systemSnapshot(
+export function systemSnapshot(
   messages: Message[],
   timestamp: number,
 ): {
@@ -640,16 +667,19 @@ export function buildSessionContext(entries: SessionEntry[]): SessionContext {
     : systemSnapshot(entries.slice(0, compactionIndex).flatMap(sessionEntryToContextMessages), timestamp);
   context.messages = [
     snapshot.systemMessage,
+    ...(compaction.details?.prefixUsers ?? []),
     {
       role: "user",
       synthetic: true,
-      content: `Summary of earlier conversation:\n${compaction.summary}`,
+      content: compactSummaryContent(compaction),
       timestamp,
     },
     ...entries
-      .slice(keepIndex, compactionIndex)
+      .slice(keepIndex + (compaction.details?.keptMessageCount === 0 ? 1 : 0), compactionIndex)
+      .filter((entry) => entry.id !== compaction.details?.failedAttemptEntryId)
       .flatMap(sessionEntryToContextMessages)
       .filter((m) => m.role !== "system"),
+    ...compactReminders(compaction),
     ...(snapshot.contextMessage ? [snapshot.contextMessage] : []),
     ...entries.slice(compactionIndex + 1).flatMap(sessionEntryToContextMessages),
   ];
@@ -686,6 +716,8 @@ export function* remapSessionEntries(source: Iterable<SessionEntry>): Iterable<S
       const boundary = ids.get(next.firstKeptEntryId);
       if (!boundary) throw new Error("Invalid compaction boundary");
       next.firstKeptEntryId = boundary;
+      if (next.details?.failedAttemptEntryId)
+        next.details.failedAttemptEntryId = ids.get(next.details.failedAttemptEntryId);
     }
     ids.set(entry.id, next.id);
     if (

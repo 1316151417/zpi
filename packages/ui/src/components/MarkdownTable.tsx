@@ -138,11 +138,7 @@ export function MarkdownTable({ children, node: _node, ...props }: ComponentProp
         )}
       </div>
       {preview && (
-        <MarkdownPreview
-          title="表格预览"
-          description="在更大的可滚动视图中查看表格。"
-          onClose={() => setPreview(false)}
-        >
+        <MarkdownPreview title="表格预览" onClose={() => setPreview(false)}>
           <div className="markdown-table-preview-scroll">
             <table {...tableProps} data-streamdown="table-preview" />
           </div>

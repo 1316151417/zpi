@@ -134,6 +134,9 @@ export class ModelRuntime {
     this.providers.set(id, { ...old, ...config, headers: config.headers ?? old?.headers });
     if (config.apiKey !== undefined) this.keys.set(id, config.apiKey);
   }
+  supportsCompactJson(model: Model): boolean {
+    return model.auth !== "chatgpt" && !this.providers.get(model.provider)?.streamSimple;
+  }
   getModel(provider: string, id: string): Model | undefined {
     const p = this.providers.get(provider);
     const model = p?.models?.find((m) => m.id === id);

@@ -17,7 +17,7 @@ test("automatic overflow compaction uses the same divider and stays visible afte
   let recovered = false;
   const server = await fakeServer(async (body, response) => {
     const messages = body.messages as unknown as { role: string; content: string }[];
-    if (JSON.stringify(messages).includes("ONLY output the structured summary")) {
+    if (JSON.stringify(messages).includes("CRITICAL: Respond with TEXT ONLY")) {
       await release.promise;
       send(response, chunk({ content: "Earlier work summary" }));
       recovered = true;
@@ -35,9 +35,12 @@ test("automatic overflow compaction uses the same divider and stays visible afte
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
-    await page.getByLabel("消息", { exact: true }).fill("first");
-    await page.getByLabel("发送", { exact: true }).click();
-    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    for (const [index, text] of ["first", "second"].entries()) {
+      await page.getByLabel("消息", { exact: true }).fill(text);
+      await page.getByLabel("发送", { exact: true }).click();
+      await expect(page.getByTestId("run")).toHaveCount(index + 1);
+      await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
+    }
     await page.getByLabel("消息", { exact: true }).fill("overflow");
     await page.getByLabel("发送", { exact: true }).click();
     const marker = page.getByTestId("compaction-divider");
@@ -52,7 +55,7 @@ test("automatic overflow compaction uses the same divider and stays visible afte
     await expect(page.getByTestId("process")).toHaveCount(0);
     await page.reload();
     await expect(marker).toHaveText("上下文已自动压缩");
-    await expect(page.locator(".user-message-text")).toHaveText(["first", "overflow"]);
+    await expect(page.locator(".user-message-text")).toHaveText(["first", "second", "overflow"]);
   } finally {
     release.resolve();
     await runCleanup([
@@ -71,7 +74,7 @@ for (const outcome of ["completed", "error", "aborted"] as const) {
     await writeFile(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 0 } }));
     const release = deferred();
     const server = await fakeServer(async (body, response) => {
-      const compacting = JSON.stringify(body.messages).includes("ONLY output the structured summary");
+      const compacting = JSON.stringify(body.messages).includes("CRITICAL: Respond with TEXT ONLY");
       if (compacting) {
         await release.promise;
         if (outcome === "error") {
@@ -148,11 +151,11 @@ for (const outcome of ["completed", "error", "aborted"] as const) {
         outcome === "completed" ? ["first", "second", "queued follow-up"] : ["first", "second"],
       );
       const summaryRequests = server.requests.filter((body) =>
-        JSON.stringify(body.messages).includes("ONLY output the structured summary"),
+        JSON.stringify(body.messages).includes("CRITICAL: Respond with TEXT ONLY"),
       );
       expect(summaryRequests.length).toBeGreaterThan(0);
       if (outcome === "completed") {
-        expect(summaryRequests).toHaveLength(2);
+        expect(summaryRequests).toHaveLength(1);
         const request = JSON.stringify(server.requests.at(-1)?.messages);
         expect(request).toContain("Earlier work summary");
         expect(request).not.toContain('"content":"first"');

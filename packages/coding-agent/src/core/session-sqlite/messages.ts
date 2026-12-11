@@ -12,6 +12,7 @@ import type {
   Usage,
 } from "@zpi-dev/ai";
 import type { CompactionEntry, SessionEntry } from "../session-manager.ts";
+import { compactSummaryContent } from "../session-manager.ts";
 
 import { entryKey, statement, withTransaction } from "./database.ts";
 
@@ -691,7 +692,8 @@ export function beginCompaction(
   db: DatabaseSync,
   sessionId: string,
   operationId: string,
-  trigger: "manual" | "auto",
+  trigger: "manual" | "auto" | "reactive",
+  midTurn = false,
 ) {
   return withTransaction(db, () => {
     const started = Date.now();
@@ -721,8 +723,20 @@ export function beginCompaction(
         transcriptVisibility: "visible",
       },
     });
-    const phase = trigger === "manual" ? "standalone_turn" : "pre_request";
-    const compactReason = trigger === "manual" ? "user_requested" : "context_limit";
+    const phase =
+      trigger === "manual"
+        ? "standalone_turn"
+        : trigger === "reactive"
+          ? "reactive"
+          : midTurn
+            ? "mid_turn"
+            : "pre_request";
+    const compactReason =
+      trigger === "manual"
+        ? "user_requested"
+        : trigger === "reactive"
+          ? "provider_overflow"
+          : "context_limit";
     const common = { operationId, trigger, phase, compactReason, time: { start: started } };
     const timelineId = insertPart(db, sessionId, messageId, started, {
       ...common,
@@ -734,7 +748,7 @@ export function beginCompaction(
     const partId = insertPart(db, sessionId, messageId, started, {
       ...common,
       type: "compaction",
-      auto: trigger === "auto",
+      auto: trigger !== "manual",
       timelineStatus: "started",
       timelineDisplay: "separator",
     });
@@ -848,7 +862,7 @@ export function writeCompaction(db: DatabaseSync, sessionId: string, entry: Comp
     db,
     `select json_extract(data,'$.messageId') as id from session_entry
     where session_id=? and rowid<? and json_extract(data,'$.messageId') is not null order by rowid desc limit 1`,
-  ).get(owner, firstKept.rowid);
+  ).get(owner, Number(firstKept.rowid) + (entry.details?.keptMessageCount === 0 ? 1 : 0));
   const messageId = insertMessage(db, sessionId, time, {
     ...userInfo(db, sessionId, time),
     summary: { title: "Compact summary", body: summary, diffs: [] },
@@ -856,13 +870,13 @@ export function writeCompaction(db: DatabaseSync, sessionId: string, entry: Comp
   });
   insertPart(db, sessionId, messageId, time, {
     type: "text",
-    text: `Summary of earlier conversation:\n${summary}`,
+    text: compactSummaryContent(entry),
     synthetic: true,
     time: { start: time, end: time },
   });
   insertPart(db, sessionId, messageId, time, {
     type: "compaction",
-    auto: operation.trigger === "auto",
+    auto: operation.trigger !== "manual",
     trigger: operation.trigger,
     phase: operation.phase,
     compactReason: operation.compactReason,
@@ -870,11 +884,17 @@ export function writeCompaction(db: DatabaseSync, sessionId: string, entry: Comp
     tail_start_id: previous?.id,
     compactBoundary: {
       boundaryId: id,
-      trigger: operation.trigger,
+      trigger: entry.details?.trigger ?? operation.trigger,
       phase: operation.phase,
       compactReason: operation.compactReason,
       summarySource: "model",
       preCompactTokenCount: tokensBefore,
+      postCompactTokenCount: entry.details?.postCompactTokenCount,
+      truePostCompactTokenCount: entry.details?.truePostCompactTokenCount,
+      autoCompactThreshold: entry.details?.threshold,
+      willRetriggerNextTurn: entry.details?.willRetriggerNextTurn,
+      keptMessageCount: entry.details?.keptMessageCount,
+      summarizedMessageCount: entry.details?.summarizedMessageCount,
       lastSummarizedMessageId: previous?.id,
       summaryMessageIds: [messageId],
     },

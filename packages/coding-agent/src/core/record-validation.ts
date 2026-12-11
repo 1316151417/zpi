@@ -38,14 +38,15 @@ const systemMessage = Type.Object({
   toolsAdded: Type.Optional(Type.Array(tool)),
   toolsRemoved: Type.Optional(Type.Array(Type.Object({ name: Type.String() }))),
 });
+const userMessage = Type.Object({
+  role: Type.Literal("user"),
+  content: Type.Union([Type.String(), Type.Array(Type.Union([text, image]))]),
+  timestamp: Type.Number(),
+  inputId: Type.Optional(Type.String()),
+});
 const message = Type.Union([
   systemMessage,
-  Type.Object({
-    role: Type.Literal("user"),
-    content: Type.Union([Type.String(), Type.Array(Type.Union([text, image]))]),
-    timestamp: Type.Number(),
-    inputId: Type.Optional(Type.String()),
-  }),
+  userMessage,
   Type.Object({
     role: Type.Literal("assistant"),
     content: Type.Array(Type.Union([text, thinking, call])),
@@ -111,7 +112,23 @@ const entry = Type.Intersect([
       firstKeptEntryId: Type.String(),
       tokensBefore: Type.Optional(Type.Number()),
       details: Type.Optional(
-        Type.Object({ readFiles: Type.Array(Type.String()), modifiedFiles: Type.Array(Type.String()) }),
+        Type.Object({
+          readFiles: Type.Array(Type.String()),
+          modifiedFiles: Type.Array(Type.String()),
+          protocol: Type.Optional(Type.Literal("zcode")),
+          keptMessageCount: Type.Optional(Type.Integer({ minimum: 0 })),
+          summarizedMessageCount: Type.Optional(Type.Integer({ minimum: 0 })),
+          postCompactTokenCount: Type.Optional(Type.Number({ minimum: 0 })),
+          truePostCompactTokenCount: Type.Optional(Type.Integer({ minimum: 0 })),
+          willRetriggerNextTurn: Type.Optional(Type.Boolean()),
+          threshold: Type.Optional(Type.Integer({ minimum: 0 })),
+          trigger: Type.Optional(
+            Type.Union([Type.Literal("manual"), Type.Literal("auto"), Type.Literal("reactive")]),
+          ),
+          prefixUsers: Type.Optional(Type.Array(userMessage)),
+          failedAttemptEntryId: Type.Optional(Type.String()),
+          reminders: Type.Optional(Type.Array(Type.String())),
+        }),
       ),
       usage: Type.Optional(usage),
       systemMessage: Type.Optional(systemMessage),

@@ -2,6 +2,7 @@
 // Copyright (c) 2025 Mario Zechner. MIT: licenses/third-party-notices.txt.
 import Anthropic from "@anthropic-ai/sdk";
 import type {
+  BetaMessage,
   BetaStopReason,
   BetaThinkingDroppedInputTransformation,
   BetaTool,
@@ -494,13 +495,33 @@ async function* iterateSseMessages(
 async function* iterateAnthropicEvents(
   response: Response,
   signal?: AbortSignal,
+  compactTransport?: StreamOptions["compactTransport"],
 ): AsyncGenerator<RawMessageStreamEvent> {
+  if (compactTransport === "json") {
+    const message: BetaMessage = await response.json();
+    if (message.type !== "message" || !Array.isArray(message.content) || !message.stop_reason)
+      throw new Error("Invalid Anthropic compact response");
+    yield { type: "message_start", message };
+    for (const [index, content_block] of message.content.entries()) {
+      yield { type: "content_block_start", index, content_block } as RawMessageStreamEvent;
+      yield { type: "content_block_stop", index };
+    }
+    yield {
+      type: "message_delta",
+      delta: message,
+      usage: message.usage,
+      context_management: message.context_management,
+    } as RawMessageStreamEvent;
+    yield { type: "message_stop" };
+    return;
+  }
   if (!response.body) {
     throw new Error("Attempted to iterate over an Anthropic response with no body");
   }
 
   let sawMessageStart = false;
   let sawMessageEnd = false;
+  const blockTypes = new Map<number, string>();
 
   for await (const sse of iterateSseMessages(response.body, signal)) {
     if (sse.event === "error") {
@@ -517,6 +538,24 @@ async function* iterateAnthropicEvents(
         sawMessageStart = true;
       } else if (event.type === "message_stop") {
         sawMessageEnd = true;
+      }
+      if (compactTransport === "stream") {
+        if (event.type === "content_block_start") blockTypes.set(event.index, event.content_block.type);
+        if (event.type === "content_block_delta") {
+          const block = blockTypes.get(event.index);
+          const allowed: Record<string, string[]> = {
+            text_delta: ["text"],
+            input_json_delta: ["tool_use", "server_tool_use"],
+            thinking_delta: ["thinking", "redacted_thinking"],
+            signature_delta: ["thinking"],
+          };
+          if (!block || (allowed[event.delta.type] && !allowed[event.delta.type].includes(block)))
+            throw new Error("Invalid compact provider content block delta");
+        }
+        if (event.type === "content_block_stop" && (!sawMessageStart || !blockTypes.delete(event.index)))
+          throw new Error("Invalid compact provider content block stop");
+        if (event.type === "message_stop" && !sawMessageStart)
+          throw new Error("Missing compact provider message_start");
       }
       yield event;
     } catch (error) {
@@ -621,6 +660,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
       const response = await retryProviderRequest(
         () => {
           stream.startRequest();
+          if (options?.compactTransport === "json")
+            return client.beta.messages.create({ ...params, stream: false }, requestOptions).asResponse();
           return client.beta.messages.create(params, requestOptions).asResponse();
         },
         {
@@ -639,7 +680,11 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
       type Block = (ThinkingContent | TextContent | (ToolCall & { partialJson: string })) & { index: number };
       const blocks = output.content as Block[];
 
-      for await (const event of iterateAnthropicEvents(response, options?.signal)) {
+      for await (const event of iterateAnthropicEvents(
+        response,
+        options?.signal,
+        options?.compactTransport,
+      )) {
         stream.received();
         if (event.type === "message_start") {
           output.responseId = event.message.id;
@@ -1002,7 +1047,9 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
     options.thinkingBudgets,
   );
 
-  const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
+  const maxTokens = options.compactTransport
+    ? (base.maxTokens ?? adjusted.maxTokens)
+    : clampMaxTokensToContext(model, context, adjusted.maxTokens);
 
   return stream(model, context, {
     ...base,

@@ -16,12 +16,15 @@ import {
   assertSupportedOptions,
   assistantRetryPlan,
   CHATGPT_OVERLOAD_RECOVERY_LIMIT_MESSAGE,
+  calculateContextTokens,
   clampThinkingLevel,
   createAssistantMessageEventStream,
   emptyAssistant,
   isContextOverflowMessage,
-  isRecoverableLength,
+  isModelContextExceededError,
+  isModelMediaTooLargeError,
   ModelRequestRetryError,
+  retryAssistantCall,
 } from "@zpi-dev/ai";
 import { ResponsesSession } from "@zpi-dev/ai/api/responses-session";
 import { expandPluginCommand } from "../plugins/assembly.ts";
@@ -31,12 +34,13 @@ import type { PluginCommand } from "../plugins/types.ts";
 import type { ParsedInput } from "./commands.ts";
 import { listCommands, parseInput } from "./commands.ts";
 import {
-  calculateContextTokens,
-  compact as compactContext,
-  estimateContextTokens,
-  prepareCompaction,
-  shouldCompact,
-} from "./compaction.ts";
+  type CompactTrigger,
+  compactGroups,
+  compactUsage,
+  localCompactTokens,
+  summarizeActive,
+} from "./compact-active.ts";
+import { compactThreshold } from "./compact-policy.ts";
 import { contextUpdate } from "./dynamic-context.ts";
 import { withHttpIdleTimeout } from "./http-idle-timeout.ts";
 import { buildDefaultMicrocompactThreshold, maybeMicrocompact } from "./microcompact.ts";
@@ -48,11 +52,13 @@ import {
 import type { ModelRuntime } from "./model-runtime.ts";
 import type { LoadedSkill, SkillList } from "./resources.ts";
 import type { SessionEntry, SessionManager } from "./session-manager.ts";
+import { compactSummaryContent, systemSnapshot } from "./session-manager.ts";
 import type { ContextUsage } from "./session-state.ts";
 import { contextUsage } from "./session-state.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import { StreamingToolJournal } from "./streaming-tool-journal.ts";
 import type { SystemContext } from "./system-prompt.ts";
+import type { FileReadState } from "./tools/pi/file-read-state.ts";
 import type { ResourceDiagnostic, ResourceLoader } from "./types.ts";
 export interface InputContext {
   /** Client identity for this input; persisted on the user message entry and echoed by message events. */
@@ -133,6 +139,13 @@ export class AgentSession {
   };
   private compactController?: AbortController;
   readonly settingsManager: SettingsManager;
+  private fileReadState?: FileReadState;
+  private compactReminders?: (toolNames: readonly string[]) => string[];
+  private compactFailures = 0;
+  private rapidRefills = 0;
+  private stepsSinceCompact = Infinity;
+  private stepsInTurn = 0;
+  private compactedDuringStep = false;
   private overflowRecoveryAttempted = false;
   private retryAttempt = 0;
   private recovery?: { startedAt: number; deadlineMs?: number };
@@ -159,6 +172,8 @@ export class AgentSession {
     },
     performanceTotals?: ModelPerformanceTotals,
     extensions: {
+      compactReminders?: (toolNames: readonly string[]) => string[];
+      fileReadState?: FileReadState;
       modelRequestOptions?: () => SimpleStreamOptions;
       onCompaction?: (
         phase: "before" | "after",
@@ -171,6 +186,8 @@ export class AgentSession {
     } = {},
   ) {
     this.modelRequestOptions = extensions.modelRequestOptions;
+    this.compactReminders = extensions.compactReminders;
+    this.fileReadState = extensions.fileReadState;
     this.onCompaction = extensions.onCompaction;
     this.pluginCommands = structuredClone(extensions.commands ?? []);
     this.hooks = new SessionHooks(
@@ -217,7 +234,7 @@ export class AgentSession {
         await this.manager.beginAssistantStep(emptyAssistant(m));
         return this.streamWithRecovery(m, c, o);
       },
-      transformContext: async (messages) => {
+      transformContext: async (messages, signal) => {
         const config = this.settingsManager.getMicrocompactSettings();
         const settings = this.settingsManager.getCompactionSettings(this.model);
         const projected = messages.map((message) => this.microcompactProjection.get(message) ?? message);
@@ -227,7 +244,7 @@ export class AgentSession {
             ...config,
             thresholdTokens:
               config.thresholdTokens ??
-              buildDefaultMicrocompactThreshold(this.model.contextWindow - settings.reserveTokens),
+              buildDefaultMicrocompactThreshold(compactThreshold(this.model.contextWindow, settings)),
           },
           lastAssistantCompletedAtMs: this.lastAssistantCompletedAtMs,
         });
@@ -238,19 +255,29 @@ export class AgentSession {
           await this.manager.appendEntryAsync({ type: "microcompact", data: result.boundary });
           this.notifyLastEntry();
         }
+        const threshold = compactThreshold(this.model.contextWindow, settings);
+        if (
+          settings.enabled &&
+          this.model.contextWindow > 0 &&
+          this.contextSize(result.messages).tokens >= threshold &&
+          (await this.tryAutoCompact(signal))
+        ) {
+          const replay = this.manager.buildSessionContext().messages;
+          this.state.messages.splice(0, this.state.messages.length, ...replay);
+          this.compactedDuringStep = true;
+          return replay;
+        }
         return result.messages;
       },
-      prepareNextTurnWithContext: async (turn, signal) => {
-        const updated = await this.syncContext();
-        const settings = this.settingsManager.getCompactionSettings(this.model);
-        if (
-          this.model.contextWindow > 0 &&
-          shouldCompact(this.estimateTokens(turn.context.messages), this.model.contextWindow, settings)
-        ) {
-          if (await this.tryAutoCompact(signal))
-            return { context: { ...turn.context, messages: this.manager.buildSessionContext().messages } };
+      prepareNextTurnWithContext: async (turn) => {
+        if (turn.toolResults.length) {
+          this.stepsSinceCompact++;
+          this.stepsInTurn++;
         }
-        return updated
+        const updated = await this.syncContext();
+        const replace = this.compactedDuringStep || updated;
+        this.compactedDuringStep = false;
+        return replace
           ? { context: { ...turn.context, messages: this.manager.buildSessionContext().messages } }
           : undefined;
       },
@@ -394,16 +421,16 @@ export class AgentSession {
   }
   getContextUsage(): ContextUsage {
     const entries = this.manager.getContextEntries();
-    const estimate = estimateContextTokens(this.messages);
+    const estimate = this.contextSize(this.messages);
     const settings = this.settingsManager.getCompactionSettings(this.model);
     return {
       ...contextUsage(entries, this.model),
-      estimatedTokens: this.estimateTokens(this.messages, estimate),
-      estimateSource: estimate.lastUsageIndex === null ? "local" : "server usage + local",
+      estimatedTokens: estimate.tokens,
+      estimateSource: estimate.anchored ? "server usage + local" : "local",
       compaction: {
         enabled: settings.enabled,
         reserveTokens: settings.reserveTokens,
-        threshold: this.model.contextWindow - settings.reserveTokens,
+        threshold: compactThreshold(this.model.contextWindow, settings),
         compacted: entries.some((entry) => entry.type === "compaction"),
       },
     };
@@ -434,7 +461,6 @@ export class AgentSession {
           text: expandPluginCommand(command, invocation?.[2]?.trim() ?? "", this.manager.getCwd()),
         };
     }
-    if (parsed.kind === "compact" && !this.alreadyCompacted()) this.compactionBoundary();
     return parsed;
   }
   listCommands(): { name: string; description: string }[] {
@@ -469,73 +495,44 @@ export class AgentSession {
 
     if (await this.syncContext()) this.agent.state.messages = this.manager.buildSessionContext().messages;
   }
-  private compactionBoundary() {
-    const preparation = prepareCompaction(
-      this.manager.getContextEntries(),
-      this.settingsManager.getCompactionSettings(this.model),
-    );
-    if (!preparation) throw new Error("invalid_input: 没有可压缩的完整对话内容");
-    return preparation;
+  private contextSize(messages: Message[]) {
+    return compactUsage(messages, (message) => this.manager.precedesCompaction(message));
   }
-  private estimateTokens(
-    messages: AgentState["messages"],
-    estimate = estimateContextTokens(messages),
-  ): number {
-    const source = estimate.lastUsageIndex === null ? undefined : messages[estimate.lastUsageIndex];
-    if (source?.role === "assistant" && this.precedesCompaction(source)) return 0;
-    return estimate.tokens;
-  }
-  private precedesCompaction(message: AgentState["messages"][number]): boolean {
-    return this.manager.precedesCompaction(message);
-  }
-  private async tryAutoCompact(signal?: AbortSignal): Promise<boolean> {
-    if (
-      !prepareCompaction(
-        this.manager.getContextEntries(),
-        this.settingsManager.getCompactionSettings(this.model),
-      )
-    )
-      return false;
+  private async tryAutoCompact(signal?: AbortSignal, overflow?: string): Promise<boolean> {
+    const trigger = overflow === undefined ? "auto" : "reactive";
+    if (trigger === "auto" && this.compactFailures >= 3) return false;
+    if (!compactGroups(this.manager.buildSessionContext().messages, trigger)) return false;
+    const rapid = this.stepsSinceCompact < 3 ? this.rapidRefills + 1 : 0;
+    if (rapid >= 3) throw new Error("上下文压缩后连续快速填满");
     try {
-      await this.summarize(false, "", signal);
+      await this.summarize(trigger, "", signal, overflow);
+      this.compactFailures = 0;
+      this.stepsSinceCompact = 0;
+      this.rapidRefills = rapid;
       return true;
     } catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || trigger === "reactive") throw error;
+      this.compactFailures++;
       return false;
     }
   }
-  private async checkCompaction(signal?: AbortSignal, includeAborted = false): Promise<boolean> {
-    const message = this.messages.findLast((message) => message.role === "assistant");
-    const settings = this.settingsManager.getCompactionSettings(this.model);
+  private async checkCompaction(signal?: AbortSignal): Promise<boolean> {
+    const message = this.messages.findLast((m) => m.role === "assistant");
     if (
-      !settings.enabled ||
+      !this.settingsManager.getCompactionSettings(this.model).enabled ||
       !message ||
-      message.role !== "assistant" ||
-      (!includeAborted && message.stopReason === "aborted")
+      this.overflowRecoveryAttempted ||
+      message.provider !== this.model.provider ||
+      message.model !== this.model.id ||
+      message.stopReason !== "error" ||
+      !isContextOverflowMessage(message, this.model.contextWindow)
     )
       return false;
-    if (this.precedesCompaction(message)) return false;
-    const sameModel = message.provider === this.model.provider && message.model === this.model.id;
-    const overflow =
-      sameModel &&
-      (isContextOverflowMessage(message, this.model.contextWindow) ||
-        isRecoverableLength(message, this.model.maxTokens));
-    if (overflow) {
-      const retry = message.stopReason !== "stop";
-      if (retry && this.overflowRecoveryAttempted) return false;
-      if (retry) {
-        this.overflowRecoveryAttempted = true;
-      }
-      if (!(await this.tryAutoCompact(signal))) return false;
-      this.state.messages = this.manager.buildSessionContext().messages;
-      if (retry) this.dropFailedAssistant();
-      return retry;
-    }
-    const direct = message.stopReason === "error" ? 0 : calculateContextTokens(message.usage);
-    const tokens = direct || this.estimateTokens(this.messages);
-    if (shouldCompact(tokens, this.model.contextWindow, settings) && (await this.tryAutoCompact(signal)))
-      this.state.messages = this.manager.buildSessionContext().messages;
-    return false;
+    this.overflowRecoveryAttempted = true;
+    if (!(await this.tryAutoCompact(signal, message.errorMessage ?? ""))) return false;
+    this.state.messages = this.manager.buildSessionContext().messages;
+    this.dropFailedAssistant();
+    return true;
   }
   private dropFailedAssistant(): void {
     const index = this.messages.findLastIndex((message) => message.role !== "system");
@@ -658,16 +655,20 @@ export class AgentSession {
     const state = this.manager.getStateAt();
     return state.lastCompactionSeq > 0 && state.lastMessageSeq < state.lastCompactionSeq;
   }
-  private async summarize(manual: boolean, instructions: string, signal?: AbortSignal): Promise<void> {
+  private async summarize(
+    trigger: CompactTrigger,
+    instructions: string,
+    signal?: AbortSignal,
+    initialOverflow?: string,
+  ): Promise<void> {
+    const manual = trigger === "manual";
     const id = randomUUID();
     const origin = manual ? "manual" : "auto";
-    await this.manager.beginCompaction(id, origin);
+    await this.manager.beginCompaction(id, trigger, this.stepsInTurn > 0);
     this.notify({ type: "compaction", id, status: "running", origin });
     try {
       await this.onCompaction?.("before", { manual, instructions }, signal);
-      await this.summarizeContext(manual, instructions, signal);
-      await this.onCompaction?.("after", { manual, instructions }, signal);
-      this.notify({ type: "compaction", id, status: "completed", origin });
+      await this.summarizeContext(trigger, instructions, signal, initialOverflow);
     } catch (error) {
       await this.manager.failCompaction(id, error instanceof Error ? error.message : String(error));
       this.notify({
@@ -679,56 +680,164 @@ export class AgentSession {
       });
       throw error;
     }
+    this.notify({ type: "compaction", id, status: "completed", origin });
+    try {
+      await this.onCompaction?.("after", { manual, instructions }, signal);
+    } catch (error) {
+      this.notify({
+        type: "command_result",
+        message: `压缩已完成，PostCompact 钩子执行失败：${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
   }
-  private async summarizeContext(manual: boolean, instructions: string, signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    const preparation = this.compactionBoundary();
-    const result = await compactContext(
-      preparation,
-      this.model,
-      undefined,
-      undefined,
-      instructions || undefined,
+  private async summarizeContext(
+    trigger: CompactTrigger,
+    instructions: string,
+    signal?: AbortSignal,
+    initialOverflow?: string,
+  ) {
+    const messages = this.manager.buildSessionContext().messages;
+    const selection = compactGroups(messages, trigger);
+    const lastEntryId = this.manager.getLastEntry()?.id;
+    if (!selection || !lastEntryId) throw new Error("没有可压缩的完整对话内容");
+    const settings = this.settingsManager.getCompactionSettings(this.model);
+    const options = this.requestOptions({
+      sessionId: this.sessionId,
       signal,
-      this.thinkingLevel,
-      (model, context, options) => this.measuredStream(model, context, this.requestOptions(options)),
-      this.settingsManager.getRetrySettings(this.model),
-      {
-        onRetryScheduled: (attempt, maxRetries, retryDelayMs, _errorMessage, origin, serverRetryAt) => {
-          this.notify({
-            type: "model_retry",
-            status: {
-              origin,
-              attempt,
-              maxRetries,
-              retryDelayMs,
-              errorStatus: null,
-              ...(serverRetryAt !== undefined ? { serverRetryAt } : {}),
-            },
-          });
-        },
-        onRetryFinished: () => this.notify({ type: "model_retry", status: null }),
-        waitBeforeRetry: (delay, signal, serverRetryAt) =>
-          this.waitForRetryDelay(delay, signal, serverRetryAt),
-      },
-      randomUUID(),
-      this.runtime.mediaProjectionObserver(this.model, this.sessionId),
-    );
-    signal?.throwIfAborted();
-    await this.manager.appendCompactionAsync(
-      result.summary,
-      result.firstKeptEntryId,
-      result.tokensBefore,
-      result.details as { readFiles: string[]; modifiedFiles: string[] },
-      result.usage,
-    );
+      reasoning: this.thinkingLevel === "off" ? undefined : this.thinkingLevel,
+      skipCacheWrite: true,
+      maxTokens: Math.max(1, Math.min(this.model.maxTokens || Infinity, settings.reserveTokens)),
+      onMediaProjection: this.runtime.mediaProjectionObserver(this.model, this.sessionId),
+    });
+    let attempt = 0;
+    for (;;) {
+      signal?.throwIfAborted();
+      let result: Awaited<ReturnType<typeof summarizeActive>>;
+      try {
+        result = await summarizeActive({
+          model: this.model,
+          options,
+          instructions,
+          trigger,
+          initialOverflow,
+          tokensBefore: localCompactTokens(messages),
+          lastEntryId,
+          selection,
+          request: (ctx, opts) =>
+            retryAssistantCall(
+              (deadline) =>
+                this.requestCompactSummary(ctx, {
+                  ...opts,
+                  streamDeadlineMs: deadline ?? opts.streamDeadlineMs,
+                }),
+              this.settingsManager.getRetrySettings(this.model),
+              signal,
+              {
+                onRetryScheduled: (attempt, maxRetries, retryDelayMs, _message, origin, serverRetryAt) =>
+                  this.notify({
+                    type: "model_retry",
+                    status: { attempt, maxRetries, retryDelayMs, origin, errorStatus: null, serverRetryAt },
+                  }),
+                onRetryFinished: () => this.notify({ type: "model_retry", status: null }),
+                waitBeforeRetry: (delay, signal, serverRetryAt) =>
+                  this.waitForRetryDelay(delay, signal, serverRetryAt),
+              },
+            ),
+        });
+      } catch (error) {
+        if (
+          trigger === "auto" &&
+          !signal?.aborted &&
+          ++attempt < 3 &&
+          error instanceof Error &&
+          !isModelContextExceededError(error) &&
+          !isModelMediaTooLargeError(error) &&
+          (!("retryable" in error) || error.retryable !== false)
+        )
+          continue;
+        throw error;
+      }
+      signal?.throwIfAborted();
+      const canRead = this.state.tools.some((t) => t.name === "read") && !this.hooks.runner.hasToolHooks;
+      const files = canRead
+        ? await this.fileReadState?.compactFiles(this.manager.getCwd(), result.tail, signal)
+        : undefined;
+      const reminders = [
+        ...(files?.reminders ?? []),
+        ...(this.compactReminders?.(this.state.tools.map((t) => t.name)) ?? []),
+        ...(await this.hooks.compactStart(signal)),
+      ];
+      if (reminders.length) result.details.reminders = reminders;
+      result.details.trigger = trigger;
+      result.details.postCompactTokenCount = calculateContextTokens(result.usage);
+      if (this.resources?.buildContext) {
+        await this.resources.loader.reload?.();
+        await this.syncContext();
+      }
+      const snapshot = systemSnapshot(this.manager.buildSessionContext().messages, Date.now());
+      result.details.truePostCompactTokenCount = localCompactTokens([
+        snapshot.systemMessage,
+        ...(result.details.prefixUsers ?? []),
+        { role: "user", content: compactSummaryContent(result), timestamp: Date.now() },
+        ...result.tail.filter((m) => m.role !== "system"),
+        ...(snapshot.contextMessage ? [snapshot.contextMessage] : []),
+        ...reminders.map((content) => ({ role: "user" as const, content, timestamp: Date.now() })),
+      ]);
+      if (trigger === "auto") {
+        result.details.threshold = compactThreshold(this.model.contextWindow, settings);
+        result.details.willRetriggerNextTurn =
+          result.details.truePostCompactTokenCount >= result.details.threshold;
+      }
+      signal?.throwIfAborted();
+      await this.manager.appendCompactionAsync(
+        result.summary,
+        result.firstKeptEntryId,
+        result.tokensBefore,
+        result.details,
+        result.usage,
+      );
+      if (files) files.commit();
+      else this.fileReadState?.clear();
+      break;
+    }
     this.notifyLastEntry();
     this.notify({
       type: "command_result",
-      message: manual
-        ? "上下文已压缩；完整历史保留，下一次请求使用摘要和最近回合。"
-        : "上下文接近容量，已自动压缩。",
+      message: trigger === "manual" ? "上下文已压缩，完整历史已保留。" : "上下文接近容量，已自动压缩。",
     });
+  }
+  private async requestCompactSummary(context: TranscriptContext, options: SimpleStreamOptions) {
+    const stream = this.measuredStream(this.model, context, { ...options, compactTransport: "stream" });
+    let started = false;
+    let committed = false;
+    const textBlocks = new Set<number>();
+    for await (const event of stream) {
+      if (event.type === "start") started = true;
+      if (event.type === "text_end") textBlocks.add(event.contentIndex);
+      if (event.type === "text_end" || event.type === "thinking_end" || event.type === "toolcall_end")
+        committed = true;
+    }
+    const response = await stream.result();
+    if (response.stopReason !== "error") {
+      if (started && this.runtime.supportsCompactJson(this.model))
+        return {
+          ...response,
+          content: response.content.filter((p, i) => p.type !== "text" || textBlocks.has(i)),
+        };
+      return response;
+    }
+    const failure = Object.assign(new Error(response.errorMessage), response.errorDetails);
+    if (committed) throw Object.assign(failure, { retryable: false });
+    if (
+      options.signal?.aborted ||
+      isModelContextExceededError(failure) ||
+      isModelMediaTooLargeError(failure) ||
+      response.errorDetails?.code === "MODEL_REQUEST_RETRY" ||
+      !this.runtime.supportsCompactJson(this.model) ||
+      (!started && response.errorDetails?.status !== 404)
+    )
+      return response;
+    return this.measuredStream(this.model, context, { ...options, compactTransport: "json" }).result();
   }
   private streamWithRecovery(model: Model, context: TranscriptContext, options: SimpleStreamOptions = {}) {
     // If input is already ready, generate directly instead of queueing a late warmup behind it.
@@ -828,12 +937,11 @@ export class AgentSession {
   compact(instructions = ""): Promise<void> {
     try {
       this.idleCheck();
-      if (this.alreadyCompacted()) {
+      if (this.alreadyCompacted() || !compactGroups(this.manager.buildSessionContext().messages, "manual")) {
         this.notify({ type: "compaction", id: randomUUID(), status: "noop", origin: "manual" });
         this.notify({ type: "command_result", message: "上下文已是最新，无需压缩" });
         return Promise.resolve();
       }
-      this.compactionBoundary();
     } catch (error) {
       return Promise.reject(error);
     }
@@ -846,7 +954,7 @@ export class AgentSession {
     this.compactController = controller;
     this.running = (async () => {
       await this.resources?.loader.reload?.();
-      await this.summarize(true, instructions, controller.signal);
+      await this.summarize("manual", instructions, controller.signal);
       this.state.messages = this.manager.buildSessionContext().messages;
     })().finally(() => {
       this.performance.settle();
@@ -923,7 +1031,10 @@ export class AgentSession {
         if (signal?.aborted) return;
         await this.refreshInstructions();
         if (signal?.aborted) return;
-        await this.checkCompaction(signal, true);
+        this.stepsInTurn = 0;
+        this.rapidRefills = 0;
+        this.stepsSinceCompact = Infinity;
+        this.compactedDuringStep = false;
         if (signal?.aborted) return;
         await this.agent.prompt([...hookMessages, input]);
         while (!signal?.aborted) {

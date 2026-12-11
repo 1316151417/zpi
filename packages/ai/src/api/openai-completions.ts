@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type {
+  ChatCompletionChunk,
   ChatCompletionCreateParamsStreaming,
   ChatCompletionMessageParam,
 } from "openai/resources/chat/completions";
@@ -40,6 +41,7 @@ const commonOptions = [
   "sessionId",
   "cacheRetention",
   "skipCacheWrite",
+  "compactTransport",
   "apiKey",
   "fetch",
   "headers",
@@ -228,9 +230,37 @@ export function stream(model: Model, context: TranscriptContext, options: OpenAI
     if (!isJsonObject(payload) || payload.stream !== true)
       throw new Error("Payload must be a streaming request object");
     output.contextBreakdown = measureContextBreakdown(payload);
-    const { data: chunks, response } = await retryProviderRequest(
+    const { data: chunks, response } = await retryProviderRequest<{
+      data: Iterable<ChatCompletionChunk> | AsyncIterable<ChatCompletionChunk>;
+      response: Response;
+    }>(
       () => {
         events.startRequest();
+        if (options.compactTransport === "json") {
+          const params = {
+            ...(payload as unknown as ChatCompletionCreateParamsStreaming),
+            stream: false as const,
+          };
+          delete params.stream_options;
+          return client.chat.completions
+            .create(params, { signal: options.signal })
+            .withResponse()
+            .then(({ data, response }) => {
+              const choices = data.choices.map(({ index, finish_reason, message }) => ({
+                index,
+                finish_reason,
+                logprobs: null,
+                delta: {
+                  ...message,
+                  tool_calls: message.tool_calls?.map((call, index) => ({ ...call, index })),
+                },
+              }));
+              return {
+                data: [{ ...data, object: "chat.completion.chunk", choices } as ChatCompletionChunk],
+                response,
+              };
+            });
+        }
         return client.chat.completions
           .create(payload as unknown as ChatCompletionCreateParamsStreaming, { signal: options.signal })
           .withResponse();
@@ -353,6 +383,7 @@ export function stream(model: Model, context: TranscriptContext, options: OpenAI
       }
       if (chunk.usage) events.recordUsage(chunk.usage.completion_tokens);
     }
+    if (!finish && options.compactTransport) throw new Error("Stream ended without finish_reason");
     closeCurrent();
     if (options.signal?.aborted) throw new Error("Request aborted");
     if (!finish) throw new Error("Stream ended without finish_reason");

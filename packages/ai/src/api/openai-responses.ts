@@ -3,6 +3,7 @@ import type {
   ResponseCreateParamsStreaming,
   ResponseInput,
   ResponseOutputItem,
+  ResponseStreamEvent,
 } from "openai/resources/responses/responses";
 import type { Model, SimpleStreamOptions, ThinkingContent, ToolCall, TranscriptContext } from "../types.ts";
 import { measureContextBreakdown } from "../utils/context-breakdown.ts";
@@ -116,6 +117,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       "responsesWarmup",
       "cacheRetention",
       "skipCacheWrite",
+      "compactTransport",
       "apiKey",
       "fetch",
       "headers",
@@ -269,9 +271,22 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
     }
     output.contextBreakdown = measureContextBreakdown(payload);
     async function http() {
-      const { data: chunks, response } = await retryProviderRequest(
+      const { data: chunks, response } = await retryProviderRequest<{
+        data: readonly ResponseStreamEvent[] | AsyncIterable<ResponseStreamEvent>;
+        response: Response;
+      }>(
         () => {
           events.startRequest();
+          if (options.compactTransport === "json") {
+            const params = {
+              ...(payload as unknown as ResponseCreateParamsStreaming),
+              stream: false as const,
+            };
+            return client.responses
+              .create(params, { signal: options.signal })
+              .asResponse()
+              .then((response) => ({ data: [], response }));
+          }
           return client.responses
             .create(payload as unknown as ResponseCreateParamsStreaming, { signal: options.signal })
             .withResponse();

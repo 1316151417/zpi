@@ -18,7 +18,7 @@ test("pages and searches a single long turn, then preserves it through cancellat
   let summaries = 0,
     replies = 0;
   const server = await fakeServer(async (body, response) => {
-    if (JSON.stringify(body.messages).includes("ONLY output the structured summary")) {
+    if (JSON.stringify(body.messages).includes("CRITICAL: Respond with TEXT ONLY")) {
       summaries++;
       send(response, chunk({ content: "Earlier long-turn work summary" }));
       done(response);
@@ -35,7 +35,7 @@ test("pages and searches a single long turn, then preserves it through cancellat
     let page = await app.firstWindow();
     await expect(page.getByTestId("run")).toHaveCount(1);
     await expect(page.getByTestId("run")).toHaveAttribute("data-run-id", "run-0");
-    await expect(page.locator(".load-history")).toHaveCount(1);
+    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+f`);
     const find = page.getByRole("dialog", { name: "在任务中查找" });
     for (const ordinal of [0, 80, 159]) {

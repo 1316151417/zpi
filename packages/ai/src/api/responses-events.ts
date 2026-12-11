@@ -3,7 +3,7 @@ import { isJsonObject } from "../utils/transcript.ts";
 
 /** Some Responses-compatible gateways ignore stream:true and return a complete JSON response. */
 export async function* responsesEvents(
-  stream: AsyncIterable<ResponseStreamEvent>,
+  stream: AsyncIterable<ResponseStreamEvent> | readonly ResponseStreamEvent[],
   response: Response,
 ): AsyncIterable<ResponseStreamEvent> {
   const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();

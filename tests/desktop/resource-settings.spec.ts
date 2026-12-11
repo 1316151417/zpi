@@ -43,7 +43,7 @@ test("read-only resource settings, skill defaults, file changes and compaction u
   let recovered = false;
   const server = await fakeServer((body, r) => {
     const messages = body.messages as unknown as { role: string; content: unknown }[];
-    if (JSON.stringify(messages).includes("ONLY output the structured summary")) {
+    if (JSON.stringify(messages).includes("CRITICAL: Respond with TEXT ONLY")) {
       recovered = true;
       send(r, chunk({ content: "## Goal\nContinue file work\n## Progress\nUpdated existing.txt" }));
       done(r);

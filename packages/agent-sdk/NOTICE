@@ -1193,3 +1193,5 @@ ZPI selects the tables used by its runtime and maintains its own checksummed mig
 SDK, and maps its message and transcript APIs onto the session schema. Apache License 2.0 applies.
 
 Follow-up delivery, mid-turn guidance presentation, and foreground subagent handoff on immediate send follow ZCode commit a4b4445141eb7d3b3e99eada9292775383bfc44e, including turn-guide-drain.ts, incoming-message.ts, subagent/runner.ts, and composer/followupModeSettings.ts. Apache License 2.0 applies.
+
+Context compaction prompt, assistant-round grouping, selection, retry, window budgeting and continuation behavior are adapted from ZCode a4b44451 in apps/zcode-cli/packages/core/src/{compact,runtime}. The ZCode Apache-2.0 attribution and license above apply.

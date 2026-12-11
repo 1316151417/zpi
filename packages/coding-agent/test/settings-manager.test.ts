@@ -187,8 +187,8 @@ it("applies provider timeout/retry settings to both normal and summary requests"
     expect(requests).toHaveLength(2);
     for (const options of requests)
       expect(options).toMatchObject({ timeoutMs: 1234, maxRetries: 1, maxRetryDelayMs: 2000 });
-    expect(requests[1].cacheRetention).toBe("none");
-    expect(requests[1].sessionId).not.toBe(requests[0].sessionId);
+    expect(requests[1].skipCacheWrite).toBe(true);
+    expect(requests[1].sessionId).toBe(requests[0].sessionId);
   } finally {
     session.dispose();
   }

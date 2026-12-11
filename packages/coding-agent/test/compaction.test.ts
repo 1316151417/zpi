@@ -104,9 +104,8 @@ it("auto compacts before requests and after tools, writes replayable summaries; 
   let repeatOverflow = false;
   const server = await fakeServer((body, response) => {
     const text = JSON.stringify(body.messages);
-    if (text.includes("ONLY output the structured summary")) {
-      expect(body.tools).toBeUndefined();
-      expect(text).toMatch(/## Constraints & Preferences|## Original Request/);
+    if (text.includes("CRITICAL: Respond with TEXT ONLY")) {
+      expect(text).toContain("All user messages");
       send(response, chunk({ content: "## Goal\nContinue task\n## Progress\nRead x" }));
       done(response);
     } else if (overflow) {
@@ -117,7 +116,7 @@ it("auto compacts before requests and after tools, writes replayable summaries; 
           error: { message: "maximum context length is 2000 tokens", type: "invalid_request_error" },
         }),
       );
-    } else if (!text.includes("Summary of earlier conversation")) {
+    } else if (!text.includes("The summary below covers the earlier portion")) {
       send(
         response,
         chunk({
@@ -149,6 +148,10 @@ it("auto compacts before requests and after tools, writes replayable summaries; 
     ...emptyAssistant(fakeModel(server.url)),
     stopReason: "stop",
     content: [{ type: "text", text: "old answer" }],
+  });
+  manager.appendMessage({
+    ...emptyAssistant(fakeModel(server.url)),
+    content: [{ type: "text", text: "Recent answer" }],
   });
   const { session } = await createAgentSession({
     modelRuntime: runtime,
@@ -182,6 +185,11 @@ it("auto compacts before requests and after tools, writes replayable summaries; 
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, "x"), "tool result ".repeat(2000));
   const toolManager = SessionManager.inMemory(dir);
+  toolManager.appendMessage({ role: "user", content: "prior question", timestamp: 0 });
+  toolManager.appendMessage({
+    ...emptyAssistant(fakeModel(server.url)),
+    content: [{ type: "text", text: "Prior answer" }],
+  });
   const toolSession = (
     await createAgentSession({
       cwd: dir,
@@ -217,7 +225,7 @@ it("auto compacts before requests and after tools, writes replayable summaries; 
 
 it("compaction keeps full history, pairs tools, invalidates usage and survives reopen", async () => {
   const f = await fixture((body, r) => {
-    const compacting = JSON.stringify(body.messages).includes("ONLY output the structured summary");
+    const compacting = JSON.stringify(body.messages).includes("CRITICAL: Respond with TEXT ONLY");
     send(r, chunk({ content: compacting ? "Earlier work summary" : `answer ${"long text ".repeat(100)}` }));
     send(r, {
       ...chunk({}),
@@ -231,7 +239,7 @@ it("compaction keeps full history, pairs tools, invalidates usage and survives r
     });
     done(r);
   });
-  await expect(f.session.compact()).rejects.toThrow("完整对话");
+  await expect(f.session.compact()).resolves.toBeUndefined();
   f.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 200 } });
   await f.session.prompt("old task");
   await f.session.prompt("recent task");
@@ -250,8 +258,9 @@ it("compaction keeps full history, pairs tools, invalidates usage and survives r
   });
   await f.session.compact("keep decisions");
   expect((await read.execute("read-after-compact", { path: "note.md" })).content).toEqual([
-    { type: "text", text: "File context before compaction" },
+    { type: "text", text: expect.stringContaining("File unchanged") },
   ]);
+  expect(JSON.stringify(f.session.messages)).toContain("File context before compaction");
   expect(compactions).toMatchObject([
     { type: "compaction", status: "running", origin: "manual" },
     { type: "compaction", status: "completed", origin: "manual" },
@@ -261,7 +270,7 @@ it("compaction keeps full history, pairs tools, invalidates usage and survives r
   expect(f.session.getContextUsage().inputTokens).toBeNull();
   expect(f.session.messages.some((m) => m.role === "user" && m.content === "old task")).toBe(false);
   expect(JSON.stringify(f.session.messages)).toContain("Earlier work summary");
-  expect(f.server.requests.at(-1)?.tools).toBeUndefined();
+  expect(f.server.requests.at(-1)?.tools).toEqual(expect.arrayContaining([expect.any(Object)]));
   expect(f.server.requests.some((request) => JSON.stringify(request).includes("keep decisions"))).toBe(true);
   const reopened = SessionManager.open(f.manager.getSessionFile() as string);
   expect(reopened.buildSessionContext()).toEqual(f.manager.buildSessionContext());

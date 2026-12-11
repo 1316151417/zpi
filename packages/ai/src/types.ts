@@ -329,6 +329,8 @@ export interface StreamOptions {
   onMediaProjection?: (stats: import("./utils/media-policy.ts").MediaBudgetStats) => void;
   /** Move the tail cache breakpoint before the final request-local prompt on protocols with explicit boundaries. */
   skipCacheWrite?: boolean;
+  /** Private summary requests can replace an incomplete stream with one JSON request. */
+  compactTransport?: "stream" | "json";
   /** Transient measurements from actual provider attempts; an empty sample starts a fresh attempt. */
   onPerformance?: (sample: ModelPerformanceSample) => void;
   /** Best available provider retention. Legacy OpenAI automatic caching cannot be disabled with "none". */

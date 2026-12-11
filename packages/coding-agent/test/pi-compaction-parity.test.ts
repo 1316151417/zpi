@@ -1,11 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  createAssistantMessageEventStream,
-  emptyAssistant,
-  getCurrentSystemPrompt,
-  type SimpleStreamOptions,
-} from "@zpi-dev/ai";
+import { createAssistantMessageEventStream, emptyAssistant, type SimpleStreamOptions } from "@zpi-dev/ai";
 import {
   createAgentSession,
   ModelRuntime,
@@ -133,9 +128,7 @@ it("compacts repeatedly between tool turns within one user request and keeps eac
   runtime.registerProvider("fake", {
     models: [{ ...fakeConfig(""), contextWindow: 10000 }],
     streamSimple(model, context) {
-      const summary = getCurrentSystemPrompt(context.messages).startsWith(
-        "You are a context summarization assistant.",
-      );
+      const summary = JSON.stringify(context.messages.at(-1)).includes("CRITICAL: Respond with TEXT ONLY");
       const events = createAssistantMessageEventStream();
       const output = emptyAssistant(model);
       if (summary) output.content = [{ type: "text", text: "checkpoint" }];
@@ -157,6 +150,11 @@ it("compacts repeatedly between tool turns within one user request and keeps eac
     },
   });
   const manager = SessionManager.inMemory(cwd);
+  manager.appendMessage({ role: "user", content: "previous question", timestamp: 0 });
+  manager.appendMessage({
+    ...emptyAssistant(fakeModel("")),
+    content: [{ type: "text", text: "previous answer" }],
+  });
   const { session } = await createAgentSession({
     cwd,
     agentDir: join(cwd, "agent"),
@@ -170,13 +168,13 @@ it("compacts repeatedly between tool turns within one user request and keeps eac
     await session.prompt("read three times then answer");
     expect(turns).toBe(4);
     expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(3);
-    expect(contexts.slice(1).every((context) => context.includes("Summary of earlier conversation:"))).toBe(
-      true,
-    );
+    expect(
+      contexts.slice(1).every((context) => context.includes("The summary below covers the earlier portion")),
+    ).toBe(true);
     expect(contexts[3]).not.toContain('"id":"read1"');
     expect(session.messages).toEqual(manager.buildSessionContext().messages);
     expect(manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
-      details: { readFiles: ["x"], modifiedFiles: [] },
+      details: { protocol: "zcode", keptMessageCount: 2 },
     });
   } finally {
     session.dispose();
@@ -223,9 +221,7 @@ it.each(["overflow", "length", "successful overflow"])(
       models: [{ ...fakeConfig(""), contextWindow: 10000 }],
       streamSimple(m, context) {
         const message = emptyAssistant(m);
-        if (
-          getCurrentSystemPrompt(context.messages).startsWith("You are a context summarization assistant.")
-        ) {
+        if (JSON.stringify(context.messages.at(-1)).includes("CRITICAL: Respond with TEXT ONLY")) {
           summaries++;
           message.content = [{ type: "text", text: "summary" }];
         } else {
@@ -249,6 +245,13 @@ it.each(["overflow", "length", "successful overflow"])(
       },
     });
     const manager = SessionManager.inMemory(cwd);
+    manager.appendMessage({ role: "user", content: "previous question", timestamp: 0 });
+    manager.appendMessage({
+      ...emptyAssistant(fakeModel("")),
+      content: [{ type: "text", text: "previous answer" }],
+    });
+    manager.appendMessage({ role: "user", content: "more context", timestamp: 1 });
+    manager.appendMessage({ ...emptyAssistant(model), content: [{ type: "text", text: "more work" }] });
     const { session } = await createAgentSession({
       cwd,
       agentDir: join(cwd, "agent"),
@@ -257,19 +260,21 @@ it.each(["overflow", "length", "successful overflow"])(
       sessionManager: manager,
       noTools: "all",
       resourceLoader: new StaticResourceLoader(),
-      compaction: { keepRecentTokens: 0 },
+      compaction: { reserveTokens: 100, keepRecentTokens: 0 },
     });
     try {
       await session.prompt("request");
-      expect(summaries).toBe(1);
-      expect(requests).toBe(kind === "successful overflow" ? 1 : 2);
-      expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
-      if (kind !== "successful overflow")
+      expect(summaries).toBe(kind === "overflow" ? 1 : 0);
+      expect(requests).toBe(kind === "overflow" ? 2 : 1);
+      expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(
+        kind === "overflow" ? 1 : 0,
+      );
+      if (kind === "overflow")
         expect(
           manager
             .getEntries()
             .filter((entry) => entry.type === "message" && entry.message.role === "assistant"),
-        ).toHaveLength(2);
+        ).toHaveLength(4);
     } finally {
       session.dispose();
     }

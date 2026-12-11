@@ -1,4 +1,5 @@
-import { estimateMessageTokens, type Message } from "@zpi-dev/ai";
+import type { Message } from "@zpi-dev/ai";
+import { localCompactTokens } from "./compact-active.ts";
 import { getMessageProvenance, setMessageProvenance } from "./transcript-store.ts";
 
 export const MICROCOMPACT_CLEARED_TOOL_RESULT_MESSAGE = "[Old tool result content cleared]";
@@ -84,7 +85,7 @@ export function maybeMicrocompact(input: {
   const config = input.config ?? {};
   // Runtime defaults OFF; opting in is required even though the upstream pure function defaults on.
   if (config.enabled !== true) return { messages };
-  const pre = messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+  const pre = localCompactTokens(messages);
   const idle = nonnegative(config.idleThresholdMinutes, DEFAULT_MICROCOMPACT_IDLE_THRESHOLD_MINUTES);
   const trigger =
     input.lastAssistantCompletedAtMs !== undefined &&
@@ -135,7 +136,7 @@ export function maybeMicrocompact(input: {
   const clearedToolCallIds = candidates.slice(0, split).flat();
   if (!clearedToolCallIds.length) return { messages };
   const projected = applyMicrocompactBoundary(messages, clearedToolCallIds);
-  const post = projected.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+  const post = localCompactTokens(projected);
   const tokensSaved = Math.max(0, pre - post);
   if (tokensSaved < nonnegative(config.minTokenSavings, DEFAULT_MICROCOMPACT_MIN_TOKEN_SAVINGS))
     return { messages };

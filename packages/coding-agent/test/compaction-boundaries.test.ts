@@ -1,9 +1,4 @@
-import {
-  type AssistantMessage,
-  createAssistantMessageEventStream,
-  emptyAssistant,
-  getCurrentSystemPrompt,
-} from "@zpi-dev/ai";
+import { type AssistantMessage, createAssistantMessageEventStream, emptyAssistant } from "@zpi-dev/ai";
 import {
   createAgentSession,
   ModelRuntime,
@@ -67,11 +62,11 @@ it.each([
       streamSimple(model) {
         calls++;
         const stream = createAssistantMessageEventStream();
-        const badSummary = !split || calls === 2;
+
         stream.end({
           ...emptyAssistant(model),
-          content: badSummary ? content : [{ type: "text", text: "Valid history checkpoint" }],
-          stopReason: badSummary ? stopReason : "stop",
+          content,
+          stopReason,
         });
         return stream;
       },
@@ -88,8 +83,8 @@ it.each([
     });
     try {
       const before = session.messages.slice();
-      await expect(session.compact()).rejects.toThrow(/empty summary|aborted/);
-      expect(calls).toBe(split ? 2 : 1);
+      await expect(session.compact()).rejects.toThrow(/generate compact summary|aborted/i);
+      expect(calls).toBe(1);
       expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(0);
       expect(session.messages).toEqual(before);
       expect(manager.buildSessionContext().messages).toEqual(before);
@@ -106,9 +101,7 @@ it("uses transcript order for compaction when new replies have older timestamps"
   runtime.registerProvider("fake", {
     models: [{ ...fakeConfig(""), contextWindow: 10000 }],
     streamSimple(model, context) {
-      const summary = getCurrentSystemPrompt(context.messages).startsWith(
-        "You are a context summarization assistant.",
-      );
+      const summary = JSON.stringify(context.messages.at(-1)).includes("CRITICAL: Respond with TEXT ONLY");
       const output = emptyAssistant(model);
       if (summary) output.content = [{ type: "text", text: "Completed tool turns" }];
       else {
@@ -150,7 +143,7 @@ it("uses transcript order for compaction when new replies have older timestamps"
   try {
     await session.prompt("Collect three large results then answer");
     expect(turns).toBe(4);
-    expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(3);
+    expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(2);
     expect(session.messages).toEqual(manager.buildSessionContext().messages);
   } finally {
     session.dispose();
@@ -170,7 +163,7 @@ it("declines steering during manual compaction instead of leaking it into the ne
         ...emptyAssistant(model),
         content: [{ type: "text" as const, text: "Complete summary or answer" }],
       };
-      if (getCurrentSystemPrompt(context.messages).startsWith("You are a context summarization assistant.")) {
+      if (JSON.stringify(context.messages.at(-1)).includes("CRITICAL: Respond with TEXT ONLY")) {
         started.resolve();
         void release.promise.then(() => stream.end(output));
       } else {

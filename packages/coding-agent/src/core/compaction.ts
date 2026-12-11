@@ -1,5 +1,13 @@
 // Adapted from Pi cd34e17ff039502f3664d8363b3c0a23f93a2ca3.
 // Copyright (c) 2025 Mario Zechner. MIT: licenses/third-party-notices.txt.
+import type { CompactionSettings } from "./compact-policy.ts";
+
+export {
+  type CompactionOptions,
+  type CompactionSettings,
+  DEFAULT_COMPACTION_SETTINGS,
+} from "./compact-policy.ts";
+
 import { randomUUID } from "node:crypto";
 /**
  * Context compaction for long sessions.
@@ -138,18 +146,6 @@ function combineUsage(first: Usage, second: Usage): Usage {
 // ============================================================================
 // Types
 // ============================================================================
-
-export interface CompactionSettings {
-  enabled: boolean;
-  reserveTokens: number;
-  keepRecentTokens: number;
-}
-
-export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
-  enabled: true,
-  reserveTokens: 16384,
-  keepRecentTokens: 20000,
-};
 
 // ============================================================================
 // Token calculation
@@ -1022,12 +1018,4 @@ async function generateTurnPrefixSummary(
     text: contentText(response.content),
     usage: response.usage,
   };
-}
-
-export interface CompactionOptions {
-  microcompact?: import("./microcompact.ts").MicrocompactConfig;
-  enabled?: boolean;
-  reserveTokens?: number;
-  keepRecentTokens?: number;
-  modelOverrides?: Record<string, { reserveTokens?: number; keepRecentTokens?: number }>;
 }

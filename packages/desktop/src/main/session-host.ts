@@ -83,6 +83,7 @@ import { buildTaskSearchSnippets } from "../shared/task-search.ts";
 import type { WorkspaceFileSearchInput } from "../shared/workspace-files.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { CommandImportService } from "./command-import.ts";
+import { compactTaskReminders } from "./compact-task-reminders.ts";
 import {
   expandCustomCommandPromptWithShell,
   parseCustomCommandInvocation,
@@ -3132,6 +3133,7 @@ export class SessionHost {
               model: runModel,
               sessionManager: manager,
               modelPerformanceTotals: this.performanceTotals(id),
+              compactReminders: (tools) => compactTaskReminders(this.plugins.view(id), tools),
               ...this.sessionContributions(id, configuration),
             })
           ).session;

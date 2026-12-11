@@ -13,8 +13,9 @@ import {
 import {
   type CompactionOptions,
   type CompactionSettings,
+  compactOutputReserve,
   DEFAULT_COMPACTION_SETTINGS,
-} from "./compaction.ts";
+} from "./compact-policy.ts";
 
 export interface ProviderRetrySettings {
   timeoutMs?: number;
@@ -79,23 +80,34 @@ export class SettingsManager {
   getModelThinkingLevel(provider: string, id: string): ThinkingLevel | undefined {
     return this.settings.modelThinkingLevels?.[`${provider}/${id}`];
   }
-  getCompactionSettings(model?: Pick<Model, "provider" | "id">): CompactionSettings {
+  getCompactionSettings(
+    model?: Pick<Model, "provider" | "id"> & Partial<Pick<Model, "contextWindow" | "maxTokens">>,
+  ): CompactionSettings {
     const config = this.settings.compaction;
     const key = model ? `${model.provider}/${model.id}` : undefined;
     const override = key === undefined ? undefined : config?.modelOverrides?.[key];
     if (override !== undefined && !object(override))
       throw new Error(`Invalid compaction.modelOverrides["${key}"] setting`);
-    const resolve = (field: "reserveTokens" | "keepRecentTokens") => {
+    const resolve = (field: "reserveTokens" | "keepRecentTokens" | "bufferTokens") => {
       for (const value of [config?.[field], override?.[field]])
         if (value !== undefined && (!Number.isSafeInteger(value) || value < 0))
           throw new Error(
             `Invalid compaction.${field} setting: ${String(value)}. Expected a non-negative safe integer.`,
           );
-      return override?.[field] ?? config?.[field] ?? DEFAULT_COMPACTION_SETTINGS[field];
+      return override?.[field] ?? config?.[field] ?? DEFAULT_COMPACTION_SETTINGS[field] ?? 0;
     };
+    const reserve = resolve("reserveTokens");
     return {
       enabled: config?.enabled ?? DEFAULT_COMPACTION_SETTINGS.enabled,
-      reserveTokens: resolve("reserveTokens"),
+      reserveTokens:
+        override?.reserveTokens ??
+        config?.reserveTokens ??
+        (model?.contextWindow ? compactOutputReserve(model.contextWindow, model.maxTokens) : reserve),
+      ...(override?.bufferTokens !== undefined || config?.bufferTokens !== undefined
+        ? { bufferTokens: resolve("bufferTokens") }
+        : model?.contextWindow && override?.reserveTokens === undefined && config?.reserveTokens === undefined
+          ? { bufferTokens: 13000 }
+          : {}),
       keepRecentTokens: resolve("keepRecentTokens"),
     };
   }

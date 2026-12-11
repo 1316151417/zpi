@@ -337,8 +337,8 @@ export class SqliteTranscriptStore implements TranscriptStore {
   ) {
     return promptSnapshot(this.db, this.sessionId, provider, model, system);
   }
-  beginCompaction(id: string, trigger: "auto" | "manual") {
-    beginCompaction(this.db, this.sessionId, id, trigger);
+  beginCompaction(id: string, trigger: "auto" | "manual" | "reactive", midTurn?: boolean) {
+    beginCompaction(this.db, this.sessionId, id, trigger, midTurn);
   }
   failCompaction(id: string, reason: string) {
     failCompaction(this.db, this.sessionId, id, reason);

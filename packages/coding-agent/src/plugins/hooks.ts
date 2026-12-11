@@ -22,7 +22,7 @@ export type HookInput = {
   cwd: string;
   invocationId: string;
 } & (
-  | { event: "SessionStart"; source: "startup" | "resume" }
+  | { event: "SessionStart"; source: "startup" | "resume" | "compact" }
   | { event: "UserPromptSubmit"; prompt: string }
   | {
       event: "PreToolUse" | "PostToolUse" | "PostToolUseFailure";

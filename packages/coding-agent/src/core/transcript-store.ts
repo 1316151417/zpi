@@ -43,7 +43,11 @@ export interface TranscriptStore {
     model: string,
     system: PromptSystemMessage[],
   ): PromptSystemMessage[] | Promise<PromptSystemMessage[]>;
-  beginCompaction?(id: string, trigger: "auto" | "manual"): void | Promise<void>;
+  beginCompaction?(
+    id: string,
+    trigger: "auto" | "manual" | "reactive",
+    midTurn?: boolean,
+  ): void | Promise<void>;
   failCompaction?(id: string, reason: string): void | Promise<void>;
   beginAssistantStep?(message: import("@zpi-dev/ai").AssistantMessage): void | Promise<void>;
   startAssistantTool?(call: import("@zpi-dev/ai").ToolCall, index?: number): void | Promise<void>;

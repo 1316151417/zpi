@@ -8,7 +8,7 @@ it("retains startup notifications during manual compaction until the next user i
   const summaries: string[] = [];
   const f = await fixture(async (body, response) => {
     const messages = JSON.stringify(body.messages);
-    if (messages.includes("ONLY output the structured summary")) {
+    if (messages.includes("CRITICAL: Respond with TEXT ONLY")) {
       summaries.push(messages);
       await releaseSummary.promise;
       send(response, chunk({ content: "Earlier work summary" }));

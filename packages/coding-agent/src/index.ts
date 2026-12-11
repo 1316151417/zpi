@@ -2,7 +2,7 @@ export type { AgentSessionEvent, InputContext } from "./core/agent-session.ts";
 export { AgentSession } from "./core/agent-session.ts";
 export type { ParsedInput } from "./core/commands.ts";
 export { listCommands, parseInput } from "./core/commands.ts";
-export type { CompactionOptions } from "./core/compaction.ts";
+export type { CompactionOptions } from "./core/compact-policy.ts";
 export {
   applyFileRewind,
   type FileRewindConflict,

@@ -243,8 +243,8 @@ it("continues one persisted task across all three protocols with all four tools,
     expect(JSON.stringify(reverse)).not.toContain("|fc_");
     await host.setSessionSelection(task.id, { provider: "oauth", modelId: "oauth", reasoning: "none" });
     await run("/compact");
-    expect(requests.at(-1)?.headers.get("session_id")).not.toBe(sessionId);
-    expect(requests.at(-1)?.body).not.toHaveProperty("prompt_cache_key");
+    expect(requests.at(-1)?.headers.get("session_id")).toBe(sessionId);
+    expect(requests.at(-1)?.body.prompt_cache_key).toBe(sessionId);
     await run("continue after compaction");
     expect(requests.at(-1)?.headers.get("session_id")).toBe(sessionId);
     expect(requests.at(-1)?.body.prompt_cache_key).toBe(sessionId);
