@@ -63,7 +63,8 @@ test("drafts and completed tasks retain ZCode's four corner insets with both sid
             )
             .toEqual([4, 4, 4, 4]);
           await expect(main).toHaveCSS("border-radius", `${radius}px`);
-          await expect(main).toHaveCSS("overflow", "hidden");
+          await expect(main).toHaveCSS("overflow", "visible");
+          await expect(main.locator(".task-body")).toHaveCSS("border-bottom-right-radius", `${radius}px`);
           await page.screenshot({
             path: `test-results/window-corners-${state}-${size[0]}-${colorScheme}.png`,
           });
@@ -150,10 +151,10 @@ test("workspace has independent rounded panels, transparent gutters and ZCode la
     }
     await expectBackdrop();
     await expect(page.locator(".sidebar")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(frame).toHaveCSS("overflow", "hidden");
     for (const panel of [main, frame]) {
       await expect(panel).toHaveCSS("background-color", "rgb(248, 248, 248)");
       await expect(panel).toHaveCSS("border-radius", `${panelRadius}px`);
-      await expect(panel).toHaveCSS("overflow", "hidden");
       const box = await bounds(panel);
       expect(box?.y).toBe(4);
       expect(box?.height).toBe(viewport.height - 8);

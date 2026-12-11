@@ -106,7 +106,12 @@
   border: 1px solid var(--color-border);
   border-radius: var(--workspace-panel-radius);
   background: var(--color-bg);
-  overflow: hidden;
+  /* Clip the header and body separately. Chromium can retain an empty clip on this frame after full view. */
+  overflow: visible;
+}
+.main > .topbar {
+  border-radius: var(--workspace-panel-radius) var(--workspace-panel-radius) 0 0;
+  overflow: clip;
 }
 .left-collapsed .workspace-surface > main {
   /* ZCode keeps a 4px sidebar gutter even when its sidebar is collapsed. */
@@ -2135,6 +2140,8 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  border-radius: 0 0 var(--workspace-panel-radius) var(--workspace-panel-radius);
+  overflow: clip;
 }
 .draft-main .task-body {
   overflow-x: hidden;

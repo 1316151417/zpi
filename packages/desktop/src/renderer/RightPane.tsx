@@ -135,7 +135,7 @@ export function RightPane({
       <div className="right-pane-frame">
         <div className="right-pane-content">
           <div className="pane-header">
-            <PaneTabOverview sessionId={sessionId} />
+            {state.open && <PaneTabOverview key={`overview:${sessionId ?? ""}`} sessionId={sessionId} />}
             <PaneTabs key={sessionId ?? ""} tabs={tabs} active={active}>
               {state.fullView && (
                 <button
