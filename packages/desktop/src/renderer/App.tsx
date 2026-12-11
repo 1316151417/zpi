@@ -605,7 +605,9 @@ export function App() {
                 <button aria-label="新建任务" onClick={() => task(newSession)}>
                   <MessageCirclePlus size={16} />
                   <span className="sidebar-action-label">新建任务</span>
-                  <span className="sidebar-action-shortcut">{shortcutHint("new-task")}</span>
+                  {shortcutModifierHeld && (
+                    <span className="sidebar-action-shortcut">{shortcutHint("new-task")}</span>
+                  )}
                 </button>
               </div>
               <div className="sidebar-task-list-region" data-testid="sidebar-task-list-region">
