@@ -1,6 +1,7 @@
 /* biome-ignore-all lint/style/noDescendingSpecificity: Scoped workbench rules override the shared UI stylesheet. */
 /* Workbench: ZCode-style task actions and tabbed side pane. */
 .sidebar {
+  --sidebar-row-padding-end: 4px;
   --color-sidebar: light-dark(#f0f0f0, #161616);
   /* ZCode's desktop sidebar exposes the window surface and macOS vibrancy. */
   background: transparent;
@@ -37,6 +38,7 @@
 }
 .sidebar-global > button {
   flex-shrink: 0;
+  padding-inline-end: var(--sidebar-row-padding-end);
 }
 .section-toggle {
   display: flex;
@@ -819,7 +821,7 @@
   min-height: 32px;
   border-radius: var(--radius-nested);
   margin: 0;
-  padding: 4px 4px 4px 10px;
+  padding: 4px var(--sidebar-row-padding-end) 4px 10px;
 }
 .sidebar .session-row.active,
 .sidebar .project-title:hover,
@@ -3352,10 +3354,10 @@
 .task-row-time {
   flex-shrink: 0;
   text-align: right;
-  margin-right: 2px;
 }
 .task-row-time,
 .sidebar-action-shortcut {
+  margin-inline-end: 2px;
   font-family: var(--font-body);
   font-size: var(--text-small);
   font-weight: 400;

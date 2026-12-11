@@ -56,6 +56,14 @@ test("workspace shortcuts use pinned order, ignore repeats and IME, and forward 
     const pinnedHint = pinned.first().locator(".task-row-shortcut");
     const newTaskHint = page.locator(".sidebar-action-shortcut");
     await expect(newTaskHint).toBeVisible();
+    const expectAlignedHints = async () => {
+      const right = await newTaskHint.evaluate((el) => el.getBoundingClientRect().right);
+      const pinnedEdges = await pinned
+        .locator(".task-row-shortcut")
+        .evaluateAll((hints) => hints.map((el) => el.getBoundingClientRect().right));
+      expect(pinnedEdges).toEqual([right, right]);
+    };
+    await expectAlignedHints();
     for (const property of ["font-family", "font-size", "font-weight", "line-height", "color"]) {
       const expected = await pinnedHint.evaluate(
         (el, key) => getComputedStyle(el).getPropertyValue(key),
@@ -65,8 +73,17 @@ test("workspace shortcuts use pinned order, ignore repeats and IME, and forward 
     }
     await page.keyboard.up(primary);
     await expect(pinned.locator(".task-row-shortcut")).toHaveCount(0);
+    const resizer = page.getByRole("separator", { name: "侧边栏宽度", exact: true });
+    const { x, y, width, height } = await resizer.evaluate((el) => el.getBoundingClientRect().toJSON());
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + 80, y + height / 2);
+    await page.mouse.up();
+    await expect(resizer).toHaveAttribute("aria-valuenow", String(x + 80));
     // Switching tasks used to refresh a stale memoized sidebar, leaving hints stuck after release.
     await page.keyboard.down(primary);
+    await expect(newTaskHint).toBeVisible();
+    await expectAlignedHints();
     await page.keyboard.press("1");
     await expect(pinned.first()).toHaveClass(/active/);
     await expect(pinned.locator(".task-row-shortcut")).toHaveCount(2);
