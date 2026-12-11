@@ -53,6 +53,16 @@ test("workspace shortcuts use pinned order, ignore repeats and IME, and forward 
     await expect(pinned.first().locator(".task-row-time")).toHaveText(
       process.platform === "darwin" ? "⌘1" : "Ctrl+1",
     );
+    const pinnedHint = pinned.first().locator(".task-row-shortcut");
+    const newTaskHint = page.locator(".sidebar-action-shortcut");
+    await expect(newTaskHint).toBeVisible();
+    for (const property of ["font-family", "font-size", "font-weight", "line-height", "color"]) {
+      const expected = await pinnedHint.evaluate(
+        (el, key) => getComputedStyle(el).getPropertyValue(key),
+        property,
+      );
+      await expect(newTaskHint).toHaveCSS(property, expected);
+    }
     await page.keyboard.up(primary);
     await expect(pinned.locator(".task-row-shortcut")).toHaveCount(0);
     // Switching tasks used to refresh a stale memoized sidebar, leaving hints stuck after release.

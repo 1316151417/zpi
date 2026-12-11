@@ -3353,7 +3353,12 @@
   flex-shrink: 0;
   text-align: right;
   margin-right: 2px;
+}
+.task-row-time,
+.sidebar-action-shortcut {
+  font-family: var(--font-body);
   font-size: var(--text-small);
+  font-weight: 400;
   line-height: 18px;
   color: var(--color-text-subtle);
   white-space: nowrap;
@@ -4836,11 +4841,6 @@
   flex: 1;
   min-width: 0;
   text-align: left;
-}
-.sidebar-action-shortcut {
-  color: var(--color-text-subtlest);
-  font-size: var(--text-xs);
-  white-space: nowrap;
 }
 .task-search-dialog {
   z-index: var(--layer-dialog);
