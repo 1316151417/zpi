@@ -33,6 +33,7 @@ export interface BuiltinPluginBindings {
   };
   questionTool(sessionId: string): ToolDefinition;
   webTools(): ToolDefinition[];
+  visualizationTool?(sessionId: string): ToolDefinition;
   background: {
     tool(sessionId: string, cwd: string, child: boolean): ToolDefinition;
     taskBackend(): TaskBackend;
@@ -93,6 +94,11 @@ export function resolveBuiltinPlugins(
 ): SessionContributions {
   validateBuiltinPluginSnapshots(snapshots, ports.external?.validate);
   const runtimes: Record<string, (snapshot: PluginSnapshot) => RuntimeContribution> = {
+    "desktop.visualization": (snapshot) => ({
+      plugin: ports.visualizationTool
+        ? { ...snapshot, tools: [ports.visualizationTool(context.sessionId)] }
+        : snapshot,
+    }),
     "desktop.questions": (snapshot) => ({
       plugin: { ...snapshot, tools: [ports.questionTool(context.sessionId)] },
     }),
@@ -180,6 +186,7 @@ export function pluginsForSubagent(plugins: readonly PluginSnapshot[]): PluginSn
           desktopPluginIds.coordinator,
           desktopPluginIds.title,
           desktopPluginIds.notifications,
+          desktopPluginIds.visualization,
         ].includes(plugin.id as typeof desktopPluginIds.collaboration),
     ),
     coordinatorManifest,

@@ -91,6 +91,7 @@ export const desktopPluginIds = {
   memory: "zpi.memory",
   title: "zpi.session-title",
   notifications: "zpi.notifications",
+  visualization: "zpi.visualize",
 } as const;
 export const desktopPluginManifests: readonly PluginSnapshot[] = [
   {
@@ -141,6 +142,13 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
     version: "1",
     name: "任务通知",
     description: "任务结束时按本机通知偏好发送提醒。",
+  },
+  {
+    id: desktopPluginIds.visualization,
+    runtime: "desktop.visualization",
+    version: "1",
+    name: "交互式可视化",
+    description: "在对话内逐步生成并展示可交互的图表和解释。",
   },
 ];
 export const builtinPluginCatalog: readonly PluginSnapshot[] = [...builtinPlugins, ...desktopPluginManifests];

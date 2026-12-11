@@ -1194,3 +1194,42 @@ ZPI adapts the runner for synchronous SDK access and preserves its own transcrip
 Follow-up delivery, mid-turn guidance presentation, and foreground subagent handoff on immediate send follow ZCode commit a4b4445141eb7d3b3e99eada9292775383bfc44e, including turn-guide-drain.ts, incoming-message.ts, subagent/runner.ts, and composer/followupModeSettings.ts. Apache License 2.0 applies.
 
 Context compaction prompt, assistant-round grouping, selection, retry, window budgeting and continuation behavior are adapted from ZCode a4b44451 in apps/zcode-cli/packages/core/src/{compact,runtime}. The ZCode Apache-2.0 attribution and license above apply.
+
+
+Inline visualizations
+
+The Visualize skill, default widget stylesheet, and session output directory
+layout are adapted from zai-org/ZCode at 82a618d43999f50b22115cfba5d602ec2c6b9e8b.
+The Apache License, Version 2.0 reproduced above applies. Modified for ZPI's
+show_widget tool, local resources, and Electron host.
+
+The show_widget tool contract, stream coalescing, DOM updates, and script
+initialization adapt Michaelliv/pi-generative-ui at
+d1abf2cb38fbf54c4b91d06677c700193d495887, declared MIT by its authors. Modified
+for inline Electron rendering, inert previews, and durable session artifacts.
+
+DOMPurify is distributed under the Apache License, Version 2.0. D3 7.9.0
+retains the ISC license distributed with d3-7.9.0.min.js.LICENSE.
+Morphdom is distributed under the following license.
+
+The MIT License (MIT)
+
+Copyright (c) Patrick Steele-Idem <pnidem@gmail.com> (psteeleidem.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

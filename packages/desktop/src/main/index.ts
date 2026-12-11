@@ -21,6 +21,7 @@ import {
   nativeTheme,
   net,
   powerMonitor,
+  protocol,
   safeStorage,
   screen,
   session,
@@ -39,6 +40,7 @@ import type {
 import { methods } from "../shared/bridge.ts";
 import { type ReviewSource, reviewSources } from "../shared/review.ts";
 import type { ShortcutSettings } from "../shared/shortcuts.ts";
+import { widgetScheme, widgetUrl } from "../shared/visualization.ts";
 import { createDesktopWindow, hiddenTestMode, testMode } from "./automation.ts";
 import { browserUrl } from "./browser-url.ts";
 import { ChatGPTAuth } from "./chatgpt-auth.ts";
@@ -71,6 +73,7 @@ import { SettingsStore } from "./storage.ts";
 import { openStorageGeneration } from "./storage-generation.ts";
 import { taskIndexDatabasePath } from "./task-index-store.ts";
 import { TaskNotifications } from "./task-notifications.ts";
+import { installVisualizationProtocol } from "./visualization-protocol.ts";
 import { WebSourceIcons } from "./web-source-icons.ts";
 import {
   ignoredWorkspacePaths,
@@ -80,6 +83,9 @@ import {
 } from "./workspace-directory.ts";
 import { WorktreeChangesError } from "./worktrees.ts";
 
+protocol.registerSchemesAsPrivileged([
+  { scheme: widgetScheme, privileges: { standard: true, secure: true } },
+]);
 const webSourceIcons = new WebSourceIcons();
 const dir = fileURLToPath(new URL(".", import.meta.url));
 const openFile = defaultFileOpener(
@@ -161,6 +167,7 @@ else
   });
 async function launch(): Promise<void> {
   await app.whenReady();
+  installVisualizationProtocol(protocol, join(dir, "../visualization"));
   if (!testMode) Object.assign(process.env, await shellEnvironment());
   const icon = app.isPackaged
     ? join(process.resourcesPath, "icon.png")
@@ -441,6 +448,9 @@ async function launch(): Promise<void> {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (e) => e.preventDefault());
+  window.webContents.on("will-frame-navigate", (e) => {
+    if (!e.isMainFrame && e.url !== widgetUrl) e.preventDefault();
+  });
   window.webContents.on("will-redirect", (e) => e.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_, __, cb) => cb(false));
   window.webContents.session.setPermissionCheckHandler(() => false);
@@ -574,6 +584,8 @@ async function launch(): Promise<void> {
         openInEditor: 3,
         searchFiles: 2,
         getWorkspaceInfo: 1,
+        readVisualization: 2,
+        readVisualizationDrafts: 2,
         readFilePreview: 3,
         readWorkspaceDirectory: 3,
         workspaceGitStatus: 2,
@@ -937,6 +949,12 @@ async function launch(): Promise<void> {
           break;
         case "unwatchWorkspaceDirectory":
           directoryWatchers.unwatch(string(0));
+          break;
+        case "readVisualization":
+          value = await host.readVisualization(string(0), string(1));
+          break;
+        case "readVisualizationDrafts":
+          value = await host.readVisualizationDrafts(string(0), string(1));
           break;
         case "readFilePreview":
           value = await readFilePreview(host.workspaceInfo(string(0)).cwd, string(1), args[2]);

@@ -10,7 +10,8 @@
       "!test-results",
       "!playwright-report",
       "!packages/desktop/src/renderer/public/material-icons",
-      "!packages/desktop/src/renderer/public/mention-icons"
+      "!packages/desktop/src/renderer/public/mention-icons",
+      "!packages/desktop/src/visualization/assets"
     ]
   },
   "formatter": {

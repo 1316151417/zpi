@@ -7,7 +7,14 @@ import { CustomCommandsStore } from "../src/main/custom-commands.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { type SessionResources, sessionResourceLoader } from "../src/main/session-resources.ts";
 import { SettingsStore } from "../src/main/storage.ts";
-import { cleanup, codec, fixture, run } from "./helpers/context-fixture.ts";
+import { cleanup, codec, fixture as contextFixture, run } from "./helpers/context-fixture.ts";
+
+// These scenarios track user/project skills without adding the desktop visualization resource.
+async function fixture(...args: Parameters<typeof contextFixture>) {
+  const context = await contextFixture(...args);
+  context.settings.setPluginEnabled("zpi.visualize", false);
+  return context;
+}
 
 test("keeps injected context fixed while commands and their skill dependencies read current files", async () => {
   const f = await fixture();

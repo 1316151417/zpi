@@ -29,6 +29,7 @@ test.each(
     const f = await fixture();
     f.settings.setPluginEnabled("zpi.collaboration", false);
     f.settings.setPluginEnabled("zpi.memory", false);
+    f.settings.setPluginEnabled("zpi.visualize", false);
     const basePrompt = (await f.host.previewPrompt()).basePrompt;
     f.settings.setPluginEnabled("zpi.communication-style", communicationStyle);
     f.settings.setPluginEnabled("zpi.tool-batching", toolBatching);

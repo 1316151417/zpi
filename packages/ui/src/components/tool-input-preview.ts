@@ -1,5 +1,6 @@
 // Adapted from ZCode streaming-tool-input-preview.ts and toolCallRowAdapter.ts
 // (872ad96, Apache-2.0). Pi's edit fields use oldText/newText instead of old_string/new_string.
+import { visualizationMaxBytes, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import type { ToolView } from "./tool-presentation.ts";
 
 const stringFields = [
@@ -179,4 +180,19 @@ function readPartialString(raw: string, key: string): string | undefined {
       .replace(/\\"/g, '"')
       .replace(/\\\\/g, "\\");
   }
+}
+
+export function visualizationToolPreview(block: ToolView) {
+  if (block.name !== visualizationToolName || block.argsText.length > visualizationMaxBytes * 6 + 1024)
+    return;
+  const complete = completeToolInput(block);
+  const html = complete ? complete.widget_code : readPartialString(block.argsText, "widget_code");
+  if (
+    typeof html !== "string" ||
+    !html.trim() ||
+    new TextEncoder().encode(html).length > visualizationMaxBytes
+  )
+    return;
+  const title = complete ? complete.title : readPartialString(block.argsText, "title");
+  return { title: (typeof title === "string" && title.trim().slice(0, 120)) || "可视化", html };
 }

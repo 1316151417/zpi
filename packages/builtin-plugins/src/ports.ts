@@ -1,5 +1,11 @@
 import type { ImageContent, Model } from "@zpi-dev/ai";
-import type { AgentSession, ModelRuntime, PluginSnapshot, TranscriptStore } from "@zpi-dev/coding-agent";
+import type {
+  AgentSession,
+  ModelRuntime,
+  PluginSkill,
+  PluginSnapshot,
+  TranscriptStore,
+} from "@zpi-dev/coding-agent";
 import type { SubagentProfile } from "./collaboration/types.ts";
 import type { MemoryInheritance } from "./memory/types.ts";
 import type {
@@ -10,6 +16,7 @@ import type {
   SubagentTask,
   UserQuestionRequest,
 } from "./types.ts";
+import type { VisualizationArtifact, VisualizationContent } from "./visualization.ts";
 
 export interface PluginStorage {
   getSetting<T>(key: string): T | undefined;
@@ -63,6 +70,10 @@ export interface PluginRuntimeState {
 /** Host adapters expose platform services; plugin scheduling and policy live in this package. */
 export interface BuiltinPluginPorts {
   directory: string;
+  visualization?: {
+    skill: PluginSkill;
+    publish(id: string, content: VisualizationContent, signal?: AbortSignal): Promise<VisualizationArtifact>;
+  };
   homeDirectory: string;
   storage: PluginStorage & {
     deliveredInputIds?(id: string, ids: string[]): string[];

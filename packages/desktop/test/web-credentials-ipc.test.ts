@@ -55,6 +55,7 @@ vi.mock("electron", () => ({
   net: { fetch: fake.fetch },
   safeStorage: {},
   powerMonitor: new EventEmitter(),
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
   systemPreferences: { registerDefaults: vi.fn() },
   screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1200, height: 800 } }) },
   shell: {},

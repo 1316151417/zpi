@@ -10,6 +10,7 @@ import type {
   UserQuestionResponse,
   WebToolDetails,
 } from "@zpi-dev/builtin-plugins/types";
+import type { VisualizationArtifact, VisualizationContent } from "@zpi-dev/builtin-plugins/visualization";
 import type { Attachment, ContextUsage, ModelPerformance, ResourceDiagnostic } from "@zpi-dev/coding-agent";
 import type { FileLocation } from "./link-target.ts";
 
@@ -74,6 +75,10 @@ export interface WorktreeInfo {
   sourceCwd: string;
 }
 export type FileActionHandler = (path: string, action: FileAction, location?: FileLocation) => Promise<void>;
+export interface VisualizationDraft extends VisualizationContent {
+  id: string;
+  toolCallId: string;
+}
 export type ViewBlock =
   | {
       id: string;
@@ -99,6 +104,7 @@ export type ViewBlock =
       fileChange?: FileChangeSummary;
       questionAnswers?: UserQuestionResponse;
       web?: WebToolDetails;
+      visualization?: VisualizationArtifact;
     };
 export interface RunView {
   /** This page starts inside a run; its original input is on an older page. */
@@ -209,6 +215,7 @@ export type DesktopEvent =
   | { type: "tool_start"; toolCallId: string; name: string; argsText: string }
   | {
       type: "tool_update" | "tool_end";
+      visualization?: VisualizationArtifact;
       toolCallId: string;
       output: string;
       isError?: boolean;

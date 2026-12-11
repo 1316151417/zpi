@@ -6,6 +6,7 @@ import { previewServices } from "./preview-services.ts";
 import { historyRevision, loadAllEarlier, loadEarlier, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { useWorkspace } from "./use-workspace.ts";
+import { visualizationServices } from "./visualization-services.ts";
 
 export function SessionConversation({
   view,
@@ -24,6 +25,7 @@ export function SessionConversation({
       view={view}
       workspace={workspace}
       context={inputContext}
+      visualizationServices={visualizationServices}
       previewServices={previewServices}
       onRetryModel={(runId) => window.zpi.retryModelRequest({ sessionId, runId }).then(unwrap)}
       onLink={(url, options) => paneTask(openWebLink(url, options, sessionId))}

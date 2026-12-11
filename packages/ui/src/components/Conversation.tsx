@@ -1,3 +1,4 @@
+import { visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import { buildMentionMarkdown, imageLimits, parseMentions } from "@zpi-dev/coding-agent/input";
 import {
   ArrowDown,
@@ -117,6 +118,7 @@ import { ToolGroup } from "./ToolGroup.tsx";
 import { type ProcessItem, processItems } from "./tool-presentation.ts";
 import { UserMessageBody } from "./UserMessageBody.tsx";
 import { useTextFind } from "./use-text-find.ts";
+import { VisualizationCards, type VisualizationServices } from "./VisualizationCards.tsx";
 
 export interface MessageEditInput {
   workspaceMode?: "preserve" | "rewind";
@@ -509,6 +511,7 @@ function GuideMessage({
 export const RunGroup = memo(function RunGroup({
   run,
   previewServices,
+  visualizationServices,
   previewAutoOpen,
   onLink,
   workspace,
@@ -539,6 +542,7 @@ export const RunGroup = memo(function RunGroup({
   onRetryModel?: (runId: string) => Promise<unknown>;
   run: RunView;
   previewServices?: PreviewServices;
+  visualizationServices?: VisualizationServices;
   previewAutoOpen?: ReturnType<typeof usePreviewAutoOpen>;
   sessionId?: string;
   context?: ComposerContext;
@@ -582,7 +586,11 @@ export const RunGroup = memo(function RunGroup({
   useEffect(() => {
     if (!onEdit) setEditing(false);
   }, [onEdit]);
-  const { process, answer, defaultOpen } = runPresentation(run);
+  const presentation = runPresentation(run);
+  const { answer, defaultOpen } = presentation;
+  const process = visualizationServices
+    ? presentation.process.filter((block) => block.type !== "tool" || block.name !== visualizationToolName)
+    : presentation.process;
   const answerSources = useMemo(() => collectAnswerSources(run, answer?.id), [run, answer?.id]);
   const latestText = run.orderedBlocks.findLast((block) => block.type === "text");
   const previews =
@@ -850,6 +858,9 @@ export const RunGroup = memo(function RunGroup({
           <Notice scope="turn" message={userErrorMessage(run.error)} />
         )}
         <div className="assistant-message-row">
+          {visualizationServices && sessionId && (
+            <VisualizationCards sessionId={sessionId} run={run} services={visualizationServices} />
+          )}
           {answer && (
             <div
               className="answer"
@@ -938,6 +949,7 @@ export function Conversation({
   view,
   onOpenSubagent,
   previewServices,
+  visualizationServices,
   onLink,
   workspace,
   context,
@@ -989,6 +1001,7 @@ export function Conversation({
   historyRevision?: number;
   view: SessionView;
   previewServices?: PreviewServices;
+  visualizationServices?: VisualizationServices;
   workspace?: LinkContext;
   onLink: (url: string, options?: WebOpenOptions) => void;
   context?: ComposerContext;
@@ -1619,6 +1632,7 @@ export function Conversation({
           suggestions={suggestions}
           workspace={workspace}
           run={run}
+          visualizationServices={visualizationServices}
           previewServices={previewServices}
           previewAutoOpen={previewAutoOpen}
           sessionId={sessionId}
@@ -1661,6 +1675,7 @@ export function Conversation({
       suggestions,
       workspace,
       previewServices,
+      visualizationServices,
       previewAutoOpen,
       sessionId,
       context,

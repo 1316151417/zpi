@@ -99,6 +99,7 @@ import { useStopOnEscape } from "./use-stop-on-escape.ts";
 import { useTaskFind } from "./use-task-find.ts";
 import { useWorkspace } from "./use-workspace.ts";
 import { userErrorMessage } from "./user-error.ts";
+import { visualizationServices } from "./visualization-services.ts";
 import { WindowChrome } from "./WindowChrome.tsx";
 import { WorktreeSettings } from "./WorktreeSettings.tsx";
 
@@ -940,6 +941,7 @@ export function App() {
                 }
                 suggestions={state.activeSuggestions}
                 onOpenSubagent={showSubagent}
+                visualizationServices={visualizationServices}
                 previewServices={previewServices}
                 findRequest={find.open && find.scope === "conversation" ? find.request : undefined}
                 onFindStateChange={find.update}

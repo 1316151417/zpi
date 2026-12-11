@@ -1,5 +1,6 @@
 import type { Message } from "@zpi-dev/ai";
 import { isJsonObject } from "@zpi-dev/ai";
+import { visualizationArtifact, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import type { AgentSessionEvent, Attachment, SessionEntry } from "@zpi-dev/coding-agent";
 import { patchLineCounts, projectStreamedToolJournal } from "@zpi-dev/coding-agent";
 import type {
@@ -115,6 +116,8 @@ export function projectEvent(event: AgentSessionEvent, messageId: string): Deskt
       hasFileChange: isJsonObject(event.result.details) && isJsonObject(event.result.details.fileChange),
       fileChange: fileChangeSummary(event.result.details),
       questionAnswers: questionAnswers(event.toolName, event.result.details),
+      ...(event.toolName === visualizationToolName &&
+        !event.isError && { visualization: visualizationArtifact(event.result.details) }),
       web: normalizeWebToolDetails(
         isJsonObject(event.result.details) ? event.result.details.web : undefined,
         event.toolName,
@@ -282,6 +285,10 @@ function visibleMessage(message: Message): Message {
   if (message.role === "toolResult") {
     const fileChange = fileChangeSummary(message.details);
     const answers = questionAnswers(message.toolName, message.details);
+    const artifact =
+      message.toolName === visualizationToolName && !message.isError
+        ? visualizationArtifact(message.details)
+        : undefined;
     const web = normalizeWebToolDetails(
       isJsonObject(message.details) ? message.details.web : undefined,
       message.toolName,
@@ -292,6 +299,7 @@ function visibleMessage(message: Message): Message {
         hasFileChange: isJsonObject(message.details) && isJsonObject(message.details.fileChange),
         ...(fileChange ? { fileChange: { ...fileChange } } : {}),
         ...(answers ? { questionAnswers: { answers: answers.answers } } : {}),
+        ...(artifact ? { visualization: artifact } : {}),
         ...(web ? { web: JSON.parse(JSON.stringify(web)) } : {}),
       },
       content: message.content.map((c) =>

@@ -31,6 +31,7 @@ import { UserQuestions } from "./questions.ts";
 import { SdkTaskControl } from "./tasks/sdk-control.ts";
 import { TitlePolicy } from "./title/policy.ts";
 import type { BackgroundTask, SubagentTask } from "./types.ts";
+import { createVisualizationTool } from "./visualization.ts";
 import { WebTools } from "./web/tools.ts";
 
 export { InputPreemption } from "./collaboration/runtime.ts";
@@ -206,14 +207,21 @@ export class BuiltinPluginRuntime {
   }
 
   snapshots(settings: Parameters<typeof enabledBuiltinPlugins>[0]): PluginSnapshot[] {
-    return enabledBuiltinPlugins(settings).filter((plugin) => {
-      if (plugin.id !== desktopPluginIds.web) return true;
-      try {
-        return !!this.ports.credentials("webSearch");
-      } catch {
-        return false;
-      }
-    });
+    const visualization = this.ports.visualization;
+    return enabledBuiltinPlugins(settings)
+      .flatMap((plugin) => {
+        if (plugin.id === desktopPluginIds.visualization)
+          return visualization ? [{ ...plugin, skills: [visualization.skill] }] : [];
+        return [plugin];
+      })
+      .filter((plugin) => {
+        if (plugin.id !== desktopPluginIds.web) return true;
+        try {
+          return !!this.ports.credentials("webSearch");
+        } catch {
+          return false;
+        }
+      });
   }
   validate(snapshots: readonly PluginSnapshot[], external?: (snapshot: PluginSnapshot) => void): void {
     validateBuiltinPluginSnapshots(snapshots, external);
@@ -243,6 +251,7 @@ export class BuiltinPluginRuntime {
     context: PluginContext,
     external: NonNullable<BuiltinPluginBindings["external"]> & { agents(): SubagentProfile[] },
   ) {
+    const visualization = this.ports.visualization;
     return resolveBuiltinPlugins(snapshots, context, {
       external,
       memory: {
@@ -258,6 +267,10 @@ export class BuiltinPluginRuntime {
       notifications: this.notifications,
       questionTool: (id) => (context.preview ? this.questions.tool(id) : this.questionTool(id)),
       webTools: () => this.web.tools(),
+      ...(visualization && {
+        visualizationTool: (id: string) =>
+          createVisualizationTool((content, signal) => visualization.publish(id, content, signal)),
+      }),
       background: this.background,
       collaboration: {
         tools: (id) => this.collaboration.tools(id, external.agents),

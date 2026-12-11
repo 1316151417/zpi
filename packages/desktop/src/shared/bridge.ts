@@ -383,6 +383,11 @@ export interface DesktopBridge {
     offset: number,
     length: number,
   ): Promise<Result<Uint8Array>>;
+  readVisualization(sessionId: string, artifactId: string): Promise<Result<string>>;
+  readVisualizationDrafts(
+    sessionId: string,
+    runId: string,
+  ): Promise<Result<import("@zpi-dev/ui").VisualizationDraft[]>>;
   readFilePreview(sessionId: string, path: string, location?: FileLocation): Promise<Result<FilePreview>>;
   readWorkspaceDirectory(
     sessionId: string,
@@ -570,6 +575,8 @@ export const methods = [
   "openInEditor",
   "searchFiles",
   "getWorkspaceInfo",
+  "readVisualization",
+  "readVisualizationDrafts",
   "readFilePreview",
   "readWorkspaceDirectory",
   "workspaceGitStatus",

@@ -6,7 +6,7 @@ import electron from "electron";
 import { build } from "tsup";
 import { createServer } from "vite";
 import { buildAppIcon } from "./app-icon.mjs";
-import { cleanDesktopBuild, mainBuild, preloadBuild } from "./desktop-build.mjs";
+import { cleanDesktopBuild, mainBuild, preloadBuild, visualizationBuild } from "./desktop-build.mjs";
 import { stopDesktopProcess } from "./dev-process.ts";
 import { prepareTerminal } from "./prepare-terminal.ts";
 
@@ -16,6 +16,7 @@ if (process.env.ZPI_TEST_SCOPE || process.env.ZPI_TEST_MODE || process.env.VITES
 await cleanDesktopBuild();
 await prepareTerminal();
 await buildAppIcon();
+await build({ ...visualizationBuild, watch: ["packages/desktop/src/visualization"] });
 let executable = electron;
 if (process.platform === "darwin") {
   // Match Preview's identity without modifying the installed Electron bundle.

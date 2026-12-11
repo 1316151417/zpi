@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { buildAppIcon } from "./app-icon.mjs";
-import { cleanDesktopBuild, mainBuild, preloadBuild } from "./desktop-build.mjs";
+import { cleanDesktopBuild, mainBuild, preloadBuild, visualizationBuild } from "./desktop-build.mjs";
 import { prepareTerminal } from "./prepare-terminal.ts";
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)));
@@ -13,5 +13,6 @@ await buildAppIcon();
 await Promise.all([
   build({ ...mainBuild, clean: true }),
   build({ ...preloadBuild, clean: true }),
+  build({ ...visualizationBuild, clean: true }),
   viteBuild({ configFile: "packages/desktop/vite.config.ts" }),
 ]);

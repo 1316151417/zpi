@@ -14,6 +14,7 @@ import {
 } from "@zpi-dev/builtin-plugins/runtime";
 import { sessionReferenceTranscriptReverse } from "@zpi-dev/builtin-plugins/transcripts";
 import type { PluginNotification } from "@zpi-dev/builtin-plugins/types";
+import { visualizationArtifact, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import { publicWebUrl } from "@zpi-dev/builtin-plugins/web/client";
 import {
   type AgentSession,
@@ -117,6 +118,7 @@ import type { StorageIntent, TaskState } from "./state-store.ts";
 import type { SettingsStore } from "./storage.ts";
 import { retryStorageCleanup } from "./storage-cleanup.ts";
 import { loadTaskHistories } from "./task-state.ts";
+import { VisualizationStore, visualizationSkill } from "./visualization-store.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
 import {
@@ -158,6 +160,7 @@ function validateRunInputText(input: RunInput): void {
 
 export class SessionHost {
   readonly plugins: BuiltinPluginRuntime;
+  private readonly visualizations: VisualizationStore;
   readonly localPlugins: LocalPlugins;
   readonly configuredHooks: ConfiguredHooks;
   private pluginLifetime = new AbortController();
@@ -251,6 +254,9 @@ export class SessionHost {
       join(productRoot, "cli", "db", "db.sqlite"),
     );
     this.errors = errors;
+    this.visualizations = new VisualizationStore(join(productRoot, "visualizations"), (error) =>
+      this.errors.write("visualization.draft", error),
+    );
     this.drafts = new DraftStore(settings.state);
     this.requestFetch = requestFetch;
     this.attachments = new AttachmentStore(join(dir, "agent", "attachments"));
@@ -345,6 +351,11 @@ export class SessionHost {
     this.plugins = new BuiltinPluginRuntime({
       directory: dir,
       homeDirectory: homeDir,
+      visualization: {
+        skill: visualizationSkill(),
+        publish: (id, content, signal) =>
+          this.visualizations.publish(this.visualizationDirectory(id), content, signal),
+      },
       storage: settings.state,
       files: { preview: (id, path) => readFilePreview(this.workspaceInfo(id).cwd, path) },
       fetch: requestFetch,
@@ -1111,6 +1122,7 @@ export class SessionHost {
     fork?: {
       source: TranscriptCopySource;
       attachmentIds?: string[];
+      visualizationIds?: string[];
       id: string;
       parentId: string;
       userNote?: string;
@@ -1154,7 +1166,14 @@ export class SessionHost {
       targetFile: file,
       creation: { task },
     });
+    const visualizationDirectory = this.visualizations.directory(projectId ?? cwd, id);
     try {
+      if (fork?.visualizationIds?.length)
+        await this.visualizations.copy(
+          this.visualizationDirectory(fork.parentId),
+          visualizationDirectory,
+          fork.visualizationIds,
+        );
       if (fork && options.taskType !== "selection_side_chat") {
         await relocateSnapshotPaths(
           Object.values(fork.source.artifacts),
@@ -1203,6 +1222,10 @@ export class SessionHost {
     } catch (error) {
       if (fork && !this.settings.state.db.prepare("select 1 from agent_db.session where id=?").get(id)) {
         if (fork.attachmentIds?.length) await this.attachments.deleteSession(id);
+        if (fork.visualizationIds?.length)
+          await this.visualizations
+            .remove(visualizationDirectory)
+            .catch((failure) => this.errors.write("visualization.fork", failure, { sessionId: id }));
         await rm(join(this.dir, "agent", "tool-output", id), { recursive: true, force: true });
       }
       // Leave the intent and file for deterministic recovery; never adopt an orphan by scanning.
@@ -2403,6 +2426,16 @@ export class SessionHost {
     this.emit(id, "title", { type: "session_changed", title });
     return structuredClone(record);
   }
+  private visualizationDirectory(id: string) {
+    const record = this.record(id);
+    return this.visualizations.directory(record.projectId ?? this.cwd(record), id);
+  }
+  readVisualization(id: string, artifact: string) {
+    return this.visualizations.read(this.visualizationDirectory(id), artifact);
+  }
+  readVisualizationDrafts(id: string, runId: string) {
+    return this.visualizations.readDrafts(this.visualizationDirectory(id), runId);
+  }
   async deleteSession(id: string): Promise<void> {
     if (
       this.activeRuns.has(id) ||
@@ -2412,6 +2445,7 @@ export class SessionHost {
     )
       throw new Error("busy: 请先停止运行");
     const record = this.record(id);
+    const visualizationDirectory = this.visualizationDirectory(id);
     this.deleting.add(id);
     try {
       await this.plugins.beforeDelete(id);
@@ -2462,6 +2496,7 @@ export class SessionHost {
       this.sequences.delete(id);
       this.blocked.delete(id);
       await this.retryCleanup(id);
+      await this.visualizations.remove(visualizationDirectory);
     } finally {
       this.deleting.delete(id);
     }
@@ -2493,7 +2528,30 @@ export class SessionHost {
       event,
       ...(activityAt !== undefined ? { activityAt } : {}),
     };
-    if (view) this.views.set(id, reduceSession(view, envelope));
+    if (view) {
+      const updated = reduceSession(view, envelope);
+      this.views.set(id, updated);
+      if (
+        [
+          "block_delta",
+          "tool_ready",
+          "tool_end",
+          "message_end",
+          "message_reset",
+          "message_start",
+          "settled",
+        ].includes(event.type)
+      ) {
+        const run = updated.runs.at(-1);
+        if (
+          run?.runId === runId &&
+          (event.type === "message_reset" ||
+            event.type === "settled" ||
+            run.orderedBlocks.some((block) => block.type === "tool" && block.name === visualizationToolName))
+        )
+          this.visualizations.observe(this.visualizationDirectory(id), run);
+      }
+    }
     for (const listener of this.listeners) {
       try {
         listener(structuredClone(envelope));
@@ -2709,6 +2767,18 @@ export class SessionHost {
     const childId = randomUUID();
     const { source, totals, attachmentIds } = await index.prepareForkAsync(snapshot, "fork");
     const model = inherited.model ? this.settings.getModel(inherited.model) : undefined;
+    const artifacts = new Set<string>();
+    for (const { entry } of index.readRange(1, end, snapshot, ["message"])) {
+      if (
+        entry.type !== "message" ||
+        entry.message.role !== "toolResult" ||
+        entry.message.toolName !== visualizationToolName ||
+        entry.message.isError
+      )
+        continue;
+      const artifact = visualizationArtifact(entry.message.details);
+      if (artifact) artifacts.add(artifact.id);
+    }
     return await this.createSessionState(
       parent.projectId,
       { cwd: this.cwd(parent), forkParentId: id, taskType: "fork" },
@@ -2717,6 +2787,7 @@ export class SessionHost {
         parentId: id,
         source,
         attachmentIds,
+        visualizationIds: [...artifacts],
         task: {
           modelPerformanceTotals: totals,
           title: forkSessionTitle(parent.title),
@@ -3538,6 +3609,7 @@ export class SessionHost {
     );
     for (const s of this.sessions.values()) await cleanup(() => s.dispose());
     await queueClose;
+    await cleanup(() => this.visualizations.close());
     await cleanup(() => this.historyStorage.close());
     this.indexes.clear();
     if (errors.length === 1) throw errors[0];
