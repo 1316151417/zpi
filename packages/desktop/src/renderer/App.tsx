@@ -524,6 +524,7 @@ export function App() {
     <SidebarTaskRow
       key={r.id}
       record={r}
+      showUpdateTime={prefs?.showTaskUpdateTime ?? false}
       sideChatUnread={unreadSideChatParents.has(r.id)}
       active={selected === r.id}
       pinLimitReached={pinnedCount >= taskPinLimit}

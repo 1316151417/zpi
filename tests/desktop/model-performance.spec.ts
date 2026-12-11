@@ -51,12 +51,7 @@ test("fits cumulative metrics below the composer without changing the bottom hei
       await settings.getByRole("button", { name: "界面设置", exact: true }).click();
     };
     await openAppearance();
-    const toggle = settings.getByRole("checkbox", { name: "显示模型性能与用量", exact: true });
-    await expect(toggle).toBeChecked();
-    await toggle.uncheck();
-    await settings.getByLabel("关闭设置").click();
-    await page.reload();
-    await openAppearance();
+    const toggle = settings.getByRole("checkbox", { name: "显示耗时与用量", exact: true });
     await expect(toggle).not.toBeChecked();
     await toggle.check();
     await settings.getByLabel("关闭设置").click();

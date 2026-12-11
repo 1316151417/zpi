@@ -36,25 +36,31 @@ it("isolates task/run updates and retains metrics on the next accepted send", ()
   expect(view.modelPerformance).toEqual(event.performance);
 });
 
-it("defaults new settings to on, validates and preserves an explicit opt-out", async () => {
+it("defaults chat display options to off, validates and preserves explicit choices", async () => {
   const { dir, settings } = await setup();
-  expect(settings.get().interface.showModelPerformance).toBe(true);
+  expect(settings.get().interface).toMatchObject({
+    showSendButton: false,
+    showContextUsage: false,
+    showModelPerformance: false,
+    showTaskUpdateTime: false,
+  });
   const reopened = new SettingsStore(dir, {
     isEncryptionAvailable: () => false,
     encryptString: () => Buffer.alloc(0),
     decryptString: () => "",
   });
   cleanup.push(async () => reopened.close());
-  expect(reopened.get().interface.showModelPerformance).toBe(true);
+  expect(reopened.get().interface.showModelPerformance).toBe(false);
   expect(() => reopened.updatePreferences({ showModelPerformance: "yes" as unknown as boolean })).toThrow();
-  reopened.updatePreferences({ showModelPerformance: false });
+  expect(() => reopened.updatePreferences({ showTaskUpdateTime: "yes" as unknown as boolean })).toThrow();
+  reopened.updatePreferences({ showModelPerformance: true, showTaskUpdateTime: true });
   const restored = new SettingsStore(dir, {
     isEncryptionAvailable: () => false,
     encryptString: () => Buffer.alloc(0),
     decryptString: () => "",
   });
   cleanup.push(async () => restored.close());
-  expect(restored.get().interface.showModelPerformance).toBe(false);
+  expect(restored.get().interface).toMatchObject({ showModelPerformance: true, showTaskUpdateTime: true });
 });
 
 it("reconstructs missing derived counts and continues accumulating after restart", async () => {

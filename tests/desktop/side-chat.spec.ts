@@ -195,6 +195,8 @@ test("side chats fit narrow panes, add references to their own draft and copy on
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
+    await page.evaluate(() => window.zpi.updatePreferences({ showModelPerformance: true }));
+    await page.reload();
     const main = page.locator("main");
     await main.getByLabel("消息", { exact: true }).fill("主问题");
     await main.getByLabel("发送", { exact: true }).click();

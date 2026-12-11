@@ -156,6 +156,8 @@ export class SettingsStore {
         // In older settings, "queue" meant that the modified send shortcut was immediate.
         const previousBehavior: unknown = raw.interface?.interactionBehavior;
         if (previousBehavior === "queue") raw.interface.interactionBehavior = "immediate";
+        if (isJsonObject(raw.interface) && !Object.hasOwn(raw.interface, "showTaskUpdateTime"))
+          raw.interface.showTaskUpdateTime = defaultStoredPreferences.showTaskUpdateTime;
         upgradePluginSettings(raw.plugins);
         this.validateData(raw);
         this.data = {
@@ -666,9 +668,10 @@ export class SettingsStore {
       throw new Error("configuration: 无效代码预览设置");
     if (
       [
+        prefs.showSendButton,
         prefs.showContextUsage,
         prefs.showModelPerformance,
-        prefs.showSendButton,
+        prefs.showTaskUpdateTime,
         prefs.notificationSoundEnabled,
         prefs.sidebarCollapsed,
         prefs.projectsCollapsed,

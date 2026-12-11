@@ -623,9 +623,9 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                       {(
                         [
                           [
-                            "showModelPerformance",
-                            "显示模型性能与用量",
-                            "在输入框下方显示整个任务的性能与用量，点击查看时间和 token 明细。",
+                            "showSendButton",
+                            "显示发送按钮",
+                            "在输入栏右下方显示发送按钮，运行时显示停止按钮。",
                           ],
                           [
                             "showContextUsage",
@@ -633,9 +633,14 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             "在输入栏显示当前模型的上下文容量和使用情况。",
                           ],
                           [
-                            "showSendButton",
-                            "显示发送按钮",
-                            "在输入栏右下方显示发送按钮；运行时显示停止按钮。",
+                            "showModelPerformance",
+                            "显示耗时与用量",
+                            "在输入框下方显示任务统计，点击可查看模型耗时、工具调用耗时和 Token 用量。",
+                          ],
+                          [
+                            "showTaskUpdateTime",
+                            "显示任务更新时间",
+                            "在侧栏任务名称右侧显示距上次更新的时间，例如「1分」或「4小时」。",
                           ],
                         ] as const
                       ).map(([field, label, description]) => (

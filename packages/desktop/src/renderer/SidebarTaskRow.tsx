@@ -8,6 +8,7 @@ import { unwrap } from "./unwrap.ts";
 
 export function SidebarTaskRow({
   record: r,
+  showUpdateTime,
   sideChatUnread = false,
   active,
   pinLimitReached,
@@ -17,6 +18,7 @@ export function SidebarTaskRow({
   onArchive,
 }: {
   record: SessionRecord;
+  showUpdateTime: boolean;
   sideChatUnread?: boolean;
   active: boolean;
   pinLimitReached: boolean;
@@ -49,7 +51,7 @@ export function SidebarTaskRow({
     </span>
   );
   const showShortcut = Boolean(shortcut) && !waiting;
-  const time = (
+  const metadata = (showUpdateTime || showShortcut || waiting) && (
     <span className="task-row-time" data-task-row-metadata="true">
       {showShortcut ? (
         <kbd className="task-row-shortcut" title={`切换任务 ${shortcut}`}>
@@ -130,7 +132,7 @@ export function SidebarTaskRow({
       >
         <TaskTitleOverflowText as="span">{r.title}</TaskTitleOverflowText>
       </button>
-      {time}
+      {metadata}
       {actions}
     </div>
   );

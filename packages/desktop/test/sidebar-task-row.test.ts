@@ -7,10 +7,11 @@ import { formatTaskRelativeTime } from "../src/renderer/sidebar-task-model.ts";
 import type { SessionRecord } from "../src/shared/bridge.ts";
 
 const record = { id: "pinned", title: "Pinned task", pinnedAt: 1, updatedAt: 0 } as SessionRecord;
-function row(shortcut?: string, overrides: Partial<SessionRecord> = {}) {
+function row(shortcut?: string, overrides: Partial<SessionRecord> = {}, showUpdateTime = false) {
   return renderToStaticMarkup(
     createElement(SidebarTaskRow, {
       record: { ...record, ...overrides },
+      showUpdateTime,
       active: false,
       pinLimitReached: false,
       shortcut,
@@ -22,12 +23,12 @@ function row(shortcut?: string, overrides: Partial<SessionRecord> = {}) {
 }
 
 describe("task row metadata", () => {
-  it("replaces the time in its existing slot only while a shortcut is supplied", () => {
+  it.each([false, true])("keeps shortcut hints independent of showUpdateTime=%s", (showUpdateTime) => {
     for (const shortcut of [undefined, "", "⌘1", undefined]) {
-      const html = row(shortcut);
+      const html = row(shortcut, {}, showUpdateTime);
       expect(html).toContain(`data-shortcut="${Boolean(shortcut)}"`);
       expect(html.includes("task-row-shortcut")).toBe(Boolean(shortcut));
-      expect(html.includes(formatTaskRelativeTime(record.updatedAt))).toBe(!shortcut);
+      expect(html.includes(formatTaskRelativeTime(record.updatedAt))).toBe(showUpdateTime && !shortcut);
       if (shortcut) {
         expect(html).toContain('class="task-row-time" data-task-row-metadata="true"><kbd');
         expect(html).toContain("⌘1");
@@ -56,6 +57,7 @@ function hints(node: ReactNode): Array<{ label: string; hideWhenDetached?: boole
 it.each([false, true])("hides detached archive hints when running=%s", (running) => {
   const tree = SidebarTaskRow({
     record: { ...record, running },
+    showUpdateTime: false,
     active: false,
     pinLimitReached: false,
     onSelect() {},

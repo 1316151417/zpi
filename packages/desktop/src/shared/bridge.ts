@@ -123,9 +123,10 @@ export interface InterfacePreferences {
   interactionBehavior: InteractionBehavior;
   theme: "system" | "light" | "dark";
   fontSize: number;
+  showSendButton: boolean;
   showContextUsage: boolean;
   showModelPerformance: boolean;
-  showSendButton: boolean;
+  showTaskUpdateTime: boolean;
   notificationEnabled: boolean;
   notificationSoundEnabled: boolean;
   sidebarCollapsed: boolean;

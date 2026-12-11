@@ -19,14 +19,19 @@ it("reopens settings and drafts from disk without touching legacy public files",
     const task = { id: "task", title: "Task", projectId: null, createdAt: 1, updatedAt: 1 };
     state.upsertTask(task);
     const settings = new SettingsStore(root, encryption, state);
-    settings.updatePreferences({ theme: "dark" });
+    settings.updatePreferences({ theme: "dark", showModelPerformance: true });
     const saved = state.getSetting<SettingsData>("app");
     if (!saved) throw new Error("Expected saved settings");
-    const { interactionBehavior, ...legacyPreferences } = saved.interface;
+    const { interactionBehavior, showTaskUpdateTime, ...legacyPreferences } = saved.interface;
     expect(interactionBehavior).toBe("immediate");
+    expect(showTaskUpdateTime).toBe(false);
     state.setSetting("app", { ...saved, interface: legacyPreferences });
     const restored = new SettingsStore(root, encryption, state);
-    expect(restored.get().interface.interactionBehavior).toBe("immediate");
+    expect(restored.get().interface).toMatchObject({
+      interactionBehavior: "immediate",
+      showModelPerformance: true,
+      showTaskUpdateTime: false,
+    });
     state.setSetting("app", { ...saved, interface: { ...legacyPreferences, interactionBehavior: "queue" } });
     const migrated = new SettingsStore(root, encryption, state);
     expect(migrated.get().interface.interactionBehavior).toBe("immediate");

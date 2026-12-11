@@ -508,6 +508,21 @@ test("task controls follow native hover even when React misses mouseleave, and r
     const archive = row.locator(".task-archive");
     const time = row.locator(".task-row-time");
     const editor = page.getByLabel("消息", { exact: true });
+    const settings = page.getByRole("region", { name: "设置", exact: true });
+    const openAppearance = async () => {
+      await page.getByRole("button", { name: "设置", exact: true }).click();
+      await settings.getByRole("button", { name: "界面设置", exact: true }).click();
+    };
+    const toggle = settings.getByRole("checkbox", { name: "显示任务更新时间", exact: true });
+    await expect(row).toBeVisible();
+    await expect(time).toHaveCount(0);
+    await openAppearance();
+    const labels = ["显示发送按钮", "显示上下文占用", "显示耗时与用量", "显示任务更新时间"];
+    const chatOptions = settings.locator(".settings-group").filter({ hasText: "显示任务更新时间" });
+    await expect(chatOptions.locator(".settings-label strong")).toHaveText(labels);
+    await expect(chatOptions.locator("input:checked")).toHaveCount(0);
+    await toggle.check();
+    await settings.getByLabel("关闭设置").click();
     await editor.hover();
     await expect(time).toBeVisible();
     await expect(archive).toBeHidden();
@@ -541,6 +556,10 @@ test("task controls follow native hover even when React misses mouseleave, and r
     await editor.focus();
     await expect(archive).toBeHidden();
     await expect(time).toBeVisible();
+    await openAppearance();
+    await toggle.uncheck();
+    await settings.getByLabel("关闭设置").click();
+    await expect(time).toHaveCount(0);
   } finally {
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }
