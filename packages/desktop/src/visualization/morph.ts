@@ -11,50 +11,37 @@ import morphdom from "morphdom";
  */
 
 export function applyHTML(root: HTMLElement, html: string): void {
-  const next = document.createElement(root.tagName.toLowerCase());
-  next.id = root.id;
-  // Copy attributes from root so morphdom doesn't try to remove them
-  for (const attr of Array.from(root.attributes)) {
-    if (attr.name !== "id") next.setAttribute(attr.name, attr.value);
-  }
+  const next = root.cloneNode(false) as HTMLElement;
   next.innerHTML = html;
 
   morphdom(root, next, {
-    onBeforeElUpdated(from, to) {
-      if (from.isEqualNode(to)) return false;
-      return true;
-    },
+    onBeforeElUpdated: (from, to) => !from.isEqualNode(to),
   });
 }
 
 /**
- * Execute every <script> in #root, in document order.
- *
- * Sequential awaiting matters: dynamically-inserted external scripts load
- * asynchronously, so the naive "replace them all in a loop" approach runs
- * inline scripts before their local dependencies, such as D3, finish loading.
- *
- * For each script we clone into a fresh element so the browser actually
- * executes it (innerHTML alone doesn't run scripts). External scripts: we
- * await `load`. Inline: synchronous on append.
+ * Activate scripts in document order. Wait for external dependencies such as
+ * D3 before inserting the next script. Inline modules run on the browser's
+ * module queue and do not fire a load event.
  */
 export async function runScripts(root: HTMLElement): Promise<void> {
-  const scripts = Array.from(root.querySelectorAll("script"));
-  for (const old of scripts) {
+  for (const old of root.querySelectorAll("script")) {
+    // An earlier script can remove a later one before its turn.
+    if (!root.contains(old)) continue;
     const s = document.createElement("script");
-    for (const attr of Array.from(old.attributes)) {
-      s.setAttribute(attr.name, attr.value);
+    for (const attr of old.attributes) s.setAttribute(attr.name, attr.value);
+    // Chromium skips classic nomodule fallbacks without dispatching load or error.
+    if (s.noModule && s.type.trim().toLowerCase() !== "module") continue;
+    if (!s.src) {
+      s.textContent = old.textContent;
+      old.replaceWith(s);
+      continue;
     }
-    if (!old.src) s.textContent = old.textContent ?? "";
-    if (old.src || old.type.trim().toLowerCase() === "module") {
-      const loaded = new Promise<void>((resolve, reject) => {
-        s.addEventListener("load", () => resolve(), { once: true });
-        s.addEventListener("error", () => reject(new Error(`Failed to load ${old.src}`)), { once: true });
-      });
-      old.parentNode?.replaceChild(s, old);
-      await loaded;
-    } else {
-      old.parentNode?.replaceChild(s, old);
-    }
+    const loaded = new Promise<void>((resolve, reject) => {
+      s.addEventListener("load", () => resolve(), { once: true });
+      s.addEventListener("error", () => reject(new Error(`Failed to load ${s.src}`)), { once: true });
+    });
+    old.replaceWith(s);
+    await loaded;
   }
 }

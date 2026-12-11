@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunView, ViewBlock } from "@zpi-dev/ui";
@@ -74,6 +74,28 @@ it("keeps the last checkpoint of each failed widget across an oversized update a
   expect(report).not.toHaveBeenCalled();
 });
 
+it("leaves a failed widget checkpoint untouched while unrelated text changes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "zpi-checkpoint-unchanged-"));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const store = new VisualizationStore(root, vi.fn());
+  cleanup.push(() => store.close());
+  const dir = store.directory("workspace", "session");
+  const failed: Tool = {
+    ...widget("card", "failed", "<output>草稿</output>"),
+    status: "error",
+    isError: true,
+  };
+  store.observe(dir, turn([failed]));
+  await store.close();
+  const [file] = await readdir(dir);
+  const path = join(dir, file);
+  await utimes(path, 10, 10);
+  store.observe(dir, turn([failed, { type: "text", id: "answer", messageId: "assistant", text: "继续" }]));
+  await store.close();
+  expect((await stat(path)).mtimeMs).toBe(10000);
+  expect((await store.readDrafts(dir, "run")).map(({ id }) => id)).toEqual(["card"]);
+});
+
 it("replaces an old checkpoint with current drafts that fit its UTF-8 budget", async () => {
   const root = await mkdtemp(join(tmpdir(), "zpi-checkpoint-budget-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
@@ -114,6 +136,8 @@ it("replaces an old checkpoint with current drafts that fit its UTF-8 budget", a
 
 it("repairs missing published HTML byte-for-byte from its owning run, including in a fork", async () => {
   const html = '  <p title="摄氏度">🌡️ 15 °C</p>\n<script>const s = "a\\nb";</script>\n';
+  const observe = vi.spyOn(VisualizationStore.prototype, "observe");
+  cleanup.push(async () => observe.mockRestore());
   const f = await fixture((_body, reply, index) => {
     if (index === 0) {
       send(
@@ -140,6 +164,11 @@ it("repairs missing published HTML byte-for-byte from its owning run, including 
   });
   await run(f, "展示面板");
   await run(f, "仅用文字回答");
+  expect(
+    observe.mock.calls.some(([, run]) =>
+      run.orderedBlocks.some((block) => block.type === "text" && block.streaming && block.text),
+    ),
+  ).toBe(false);
   const [original, other] = f.host.getSessionSnapshot(f.session.id).view.runs;
   const artifact = original.orderedBlocks.find((block) => block.type === "tool")?.visualization;
   if (!artifact) throw new Error("Missing published fixture artifact");

@@ -1,6 +1,6 @@
 import type { Message } from "@zpi-dev/ai";
 import { isJsonObject } from "@zpi-dev/ai";
-import { visualizationArtifact, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
+import { visualizationArtifact } from "@zpi-dev/builtin-plugins/visualization";
 import type { AgentSessionEvent, Attachment, SessionEntry } from "@zpi-dev/coding-agent";
 import { patchLineCounts, projectStreamedToolJournal } from "@zpi-dev/coding-agent";
 import type {
@@ -107,7 +107,8 @@ export function projectEvent(event: AgentSessionEvent, messageId: string): Deskt
         event.toolName,
       ),
     };
-  if (event.type === "tool_execution_end")
+  if (event.type === "tool_execution_end") {
+    const visualization = visualizationArtifact(event.result.details, event);
     return {
       type: "tool_end",
       toolCallId: event.toolCallId,
@@ -116,13 +117,13 @@ export function projectEvent(event: AgentSessionEvent, messageId: string): Deskt
       hasFileChange: isJsonObject(event.result.details) && isJsonObject(event.result.details.fileChange),
       fileChange: fileChangeSummary(event.result.details),
       questionAnswers: questionAnswers(event.toolName, event.result.details),
-      ...(event.toolName === visualizationToolName &&
-        !event.isError && { visualization: visualizationArtifact(event.result.details) }),
+      ...(visualization && { visualization }),
       web: normalizeWebToolDetails(
         isJsonObject(event.result.details) ? event.result.details.web : undefined,
         event.toolName,
       ),
     };
+  }
   return undefined;
 }
 export function restoreView(sessionId: string, title: string, entries: SessionEntry[]): SessionView {
@@ -285,10 +286,7 @@ function visibleMessage(message: Message): Message {
   if (message.role === "toolResult") {
     const fileChange = fileChangeSummary(message.details);
     const answers = questionAnswers(message.toolName, message.details);
-    const artifact =
-      message.toolName === visualizationToolName && !message.isError
-        ? visualizationArtifact(message.details)
-        : undefined;
+    const artifact = visualizationArtifact(message.details, message);
     const web = normalizeWebToolDetails(
       isJsonObject(message.details) ? message.details.web : undefined,
       message.toolName,

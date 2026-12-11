@@ -14,7 +14,6 @@ import {
 } from "@zpi-dev/builtin-plugins/runtime";
 import { sessionReferenceTranscriptReverse } from "@zpi-dev/builtin-plugins/transcripts";
 import type { PluginNotification } from "@zpi-dev/builtin-plugins/types";
-import { visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import { publicWebUrl } from "@zpi-dev/builtin-plugins/web/client";
 import {
   type AgentSession,
@@ -60,7 +59,12 @@ import type {
   SessionView,
 } from "@zpi-dev/ui";
 import { splitFileLocation } from "@zpi-dev/ui/links";
-import { normalizeWebToolDetails, reduceSession, sessionViewBytes } from "@zpi-dev/ui/projection";
+import {
+  isVisualizationBlock,
+  normalizeWebToolDetails,
+  reduceSession,
+  sessionViewBytes,
+} from "@zpi-dev/ui/projection";
 import { parseSelectionPrompt, validSelections } from "@zpi-dev/ui/selections";
 import type { AutoArchiveResult } from "../shared/auto-archive.ts";
 import type {
@@ -2561,24 +2565,24 @@ export class SessionHost {
     if (view) {
       const updated = reduceSession(view, envelope);
       this.views.set(id, updated);
-      if (
-        [
-          "block_delta",
-          "tool_ready",
-          "tool_end",
-          "message_end",
-          "message_reset",
-          "message_start",
-          "settled",
-        ].includes(event.type)
-      ) {
-        const run = updated.runs.at(-1);
+      const run = updated.runs.at(-1);
+      if (run?.runId === runId) {
         if (
-          run?.runId === runId &&
-          (event.type === "message_reset" ||
-            event.type === "settled" ||
-            run.orderedBlocks.some((block) => block.type === "tool" && block.name === visualizationToolName))
-        )
+          event.type === "block_start" ||
+          event.type === "block_delta" ||
+          event.type === "tool_ready" ||
+          event.type === "tool_start" ||
+          event.type === "tool_end"
+        ) {
+          // These events replace one block. The last block is normally the
+          // changed one, including for plain text after a published widget.
+          const before = view.runs.at(-1)?.orderedBlocks;
+          const index = run.orderedBlocks.findLastIndex((block, i) => block !== before?.[i]);
+          const block = run.orderedBlocks[index];
+          const previous = before?.[index];
+          if ((block && isVisualizationBlock(block)) || (previous && isVisualizationBlock(previous)))
+            this.visualizations.observe(this.visualizationDirectory(id), run);
+        } else if (event.type === "message_end" || event.type === "message_reset" || event.type === "settled")
           this.visualizations.observe(this.visualizationDirectory(id), run);
       }
     }

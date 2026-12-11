@@ -15,13 +15,16 @@ import {
   visualizationToolName,
 } from "@zpi-dev/builtin-plugins/visualization";
 import type { IndexedSessionEntry } from "@zpi-dev/coding-agent";
-import type { RunView, VisualizationDraft } from "@zpi-dev/ui";
-import { visualizationToolPreview } from "@zpi-dev/ui/projection";
+import { parseMarkdownFrontmatter } from "@zpi-dev/coding-agent";
+import type { RunView, ViewBlock, VisualizationDraft } from "@zpi-dev/ui";
+import { isVisualizationBlock, visualizationToolPreview } from "@zpi-dev/ui/projection";
 
 const checkpointInterval = 1000;
 const checkpointLimit = 8 * 1024 * 1024;
+type Widget = Extract<ViewBlock, { type: "tool" }>;
 interface Checkpoint {
-  run: RunView;
+  running: boolean;
+  blocks: Widget[];
   drafts: Map<string, VisualizationDraft>;
   revision: number;
   flushed: number;
@@ -37,14 +40,11 @@ export function visualizationSkill() {
   const installed = new URL("./skills/visualize/SKILL.md", import.meta.url);
   const source = new URL("../../../builtin-plugins/assets/skills/visualize/SKILL.md", import.meta.url);
   const path = fileURLToPath(existsSync(installed) ? installed : source);
-  return {
-    path,
-    baseDir: dirname(path),
-    name: "zpi-visualize",
-    description:
-      "Create interactive charts, simulations, calculators, diagrams, and interface previews in the conversation.",
-    body: readFileSync(path, "utf8"),
-  };
+  const body = readFileSync(path, "utf8");
+  const { name, description } = parseMarkdownFrontmatter(body)?.fields ?? {};
+  if (typeof name !== "string" || !name.trim() || typeof description !== "string" || !description.trim())
+    throw new Error(`Missing skill name or description in ${path}`);
+  return { path, baseDir: dirname(path), name, description, body };
 }
 
 async function atomicWrite(path: string, content: string): Promise<void> {
@@ -94,16 +94,9 @@ function isDraft(value: unknown): value is VisualizationDraft {
 
 // Sample existing calls at checkpoint time. Capture a new call's first usable frame
 // immediately so an oversized next chunk cannot erase it before the timer fires.
-function collectDrafts(run: RunView, previous: Map<string, VisualizationDraft>, sample: boolean) {
+function collectDrafts(blocks: Widget[], previous: Map<string, VisualizationDraft>, sample: boolean) {
   const drafts = new Map<string, VisualizationDraft>();
-  for (const block of run.orderedBlocks) {
-    if (
-      block.type !== "tool" ||
-      block.name !== visualizationToolName ||
-      block.visualization ||
-      block.status === "completed"
-    )
-      continue;
+  for (const block of blocks) {
     // Some providers supply the tool call ID only after the first delta.
     const blockKey = `block:${block.id}`;
     const key = block.toolCallId ? `call:${block.toolCallId}` : blockKey;
@@ -152,9 +145,8 @@ function recordedVisualization(
       );
       continue;
     }
-    if (message.role !== "toolResult" || message.toolName !== visualizationToolName || message.isError)
-      continue;
-    const artifact = visualizationArtifact(message.details);
+    if (message.role !== "toolResult") continue;
+    const artifact = visualizationArtifact(message.details, message);
     if (artifact?.id !== id) continue;
     const input = calls.find((call) => call.id === message.toolCallId)?.arguments;
     if (
@@ -221,7 +213,7 @@ export class VisualizationStore {
   async readDrafts(directory: string, runId: string): Promise<VisualizationDraft[]> {
     const path = this.draftPath(directory, runId);
     const checkpoint = this.checkpoints.get(path);
-    if (checkpoint && checkpoint.run.status !== "running") {
+    if (checkpoint && !checkpoint.running) {
       await checkpoint.writing;
       await this.flush(path, checkpoint);
     }
@@ -242,28 +234,45 @@ export class VisualizationStore {
   observe(directory: string, run: RunView): void {
     const path = this.draftPath(directory, run.runId);
     let checkpoint = this.checkpoints.get(path);
-    const drafts = collectDrafts(run, checkpoint?.drafts ?? new Map(), false);
+    const running = run.status === "running";
+    const blocks = run.orderedBlocks.filter(
+      (block): block is Widget =>
+        isVisualizationBlock(block) && !block.visualization && block.status !== "completed",
+    );
+    const previous = checkpoint?.blocks;
+    if (
+      previous &&
+      checkpoint?.running === running &&
+      blocks.length === previous.length &&
+      blocks.every((block, i) => previous[i] === block)
+    )
+      return;
+    const drafts = collectDrafts(blocks, checkpoint?.drafts ?? new Map(), false);
     if (!checkpoint) {
       if (!drafts.size) return;
-      checkpoint = { run, drafts, revision: 0, flushed: -1 };
+      checkpoint = { running, blocks, drafts, revision: 0, flushed: -1 };
       this.checkpoints.set(path, checkpoint);
     }
     checkpoint.drafts = drafts;
-    checkpoint.run = run;
+    checkpoint.blocks = blocks;
+    checkpoint.running = running;
     checkpoint.revision++;
-    if (run.status !== "running") {
+    this.schedule(path, checkpoint);
+  }
+
+  private schedule(path: string, checkpoint: Checkpoint) {
+    if (!checkpoint.running) {
       this.cancelTimer(checkpoint);
       void this.flush(path, checkpoint);
     } else if (!checkpoint.timer && !checkpoint.writing) {
-      const pending = checkpoint;
-      pending.timer = setTimeout(
+      checkpoint.timer = setTimeout(
         () => {
-          pending.timer = undefined;
-          void this.flush(path, pending);
+          checkpoint.timer = undefined;
+          void this.flush(path, checkpoint);
         },
-        pending.flushed === -1 ? 0 : checkpointInterval,
+        checkpoint.flushed === -1 ? 0 : checkpointInterval,
       );
-      pending.timer.unref();
+      checkpoint.timer.unref();
     }
   }
 
@@ -276,10 +285,9 @@ export class VisualizationStore {
     if (checkpoint.writing) return checkpoint.writing;
     if (checkpoint.flushed === checkpoint.revision) return;
     const revision = checkpoint.revision;
-    const run = checkpoint.run;
     checkpoint.flushed = revision;
     checkpoint.writing = (async () => {
-      checkpoint.drafts = collectDrafts(run, checkpoint.drafts, true);
+      checkpoint.drafts = collectDrafts(checkpoint.blocks, checkpoint.drafts, true);
       const payload = serializeDrafts(checkpoint.drafts.values());
       if (payload === undefined) {
         await rm(path, { force: true });
@@ -293,9 +301,9 @@ export class VisualizationStore {
     if (checkpoint.writing !== writing || this.checkpoints.get(path) !== checkpoint) return;
     checkpoint.writing = undefined;
     if (checkpoint.revision !== revision) {
-      if (checkpoint.run.status !== "running") await this.flush(path, checkpoint);
-      else this.observe(dirname(path), checkpoint.run);
-    } else if (run.status !== "running" || !checkpoint.drafts.size) {
+      if (!checkpoint.running) await this.flush(path, checkpoint);
+      else this.schedule(path, checkpoint);
+    } else if (!checkpoint.running || !checkpoint.drafts.size) {
       this.checkpoints.delete(path);
     }
   }

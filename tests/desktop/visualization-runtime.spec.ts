@@ -85,6 +85,28 @@ test("reports inline and asynchronous failures and reloads only the failed widge
   );
 });
 
+test("activates inline modules past skipped scripts and reports module load failures", async () => {
+  await withWidgets(
+    [
+      "<button>更新</button><output>待更新</output>" +
+        '<script nomodule src="/d3-7.9.0.min.js"></script>' +
+        '<script>document.getElementById("optional").remove()</script>' +
+        '<script id="optional" src="/optional.js"></script>' +
+        '<script type="module">document.querySelector("button").onclick=()=>document.querySelector("output").value="已更新"</script>',
+      '<p>模块加载失败</p><script type="module">import "./missing-module.js"</script>',
+    ],
+    async (page) => {
+      const widget = page.getByRole("region", { name: "组件 1" }).frameLocator("iframe");
+      await expect(widget.locator("main")).toHaveJSProperty("inert", false);
+      await widget.getByRole("button", { name: "更新" }).click();
+      await expect(widget.locator("output")).toHaveText("已更新");
+      const failed = page.getByRole("region", { name: "组件 2" });
+      await expect(failed.getByRole("alert")).toHaveText("卡片交互运行失败");
+      await expect(failed.frameLocator("iframe").locator("main")).toHaveJSProperty("inert", true);
+    },
+  );
+});
+
 test("keeps viewport-based sizing bounded, author animations intact, and appearance live", async () => {
   await withWidgets(
     [

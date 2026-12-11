@@ -1,10 +1,11 @@
 // Tool contract adapted from Michaelliv/pi-generative-ui d1abf2c (MIT).
+import type { ToolResultMessage } from "@zpi-dev/ai";
 import { Type } from "typebox";
 
 export const visualizationToolName = "show_widget";
 export const visualizationMaxBytes = 256 * 1024;
 export const visualizationSizeError = "Reduce widget_code to at most 256 KiB of UTF-8.";
-const maxTitleLength = 120;
+export const visualizationMaxTitleLength = 120;
 export interface VisualizationContent {
   title: string;
   html: string;
@@ -15,7 +16,11 @@ export type VisualizationArtifact = {
 };
 export const visualizationIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 
-export function visualizationArtifact(input: unknown): VisualizationArtifact | undefined {
+export function visualizationArtifact(
+  input: unknown,
+  result?: Pick<ToolResultMessage, "toolName" | "isError">,
+): VisualizationArtifact | undefined {
+  if (result && (result.toolName !== visualizationToolName || result.isError)) return;
   if (!input || typeof input !== "object" || !("visualization" in input)) return;
   const value = input.visualization;
   if (
@@ -26,7 +31,7 @@ export function visualizationArtifact(input: unknown): VisualizationArtifact | u
     visualizationIdPattern.test(value.id) &&
     "title" in value &&
     typeof value.title === "string" &&
-    value.title.length <= maxTitleLength
+    value.title.length <= visualizationMaxTitleLength
   )
     return { id: value.id, title: value.title };
 }
@@ -41,13 +46,21 @@ function startsWithDocument(html: string): boolean {
   return /^<(?:!doctype\b|\/?(?:html|head|body)(?=[\s/>]))/iu.test(markup);
 }
 
+export function fitsVisualizationSize(html: string): boolean {
+  // A UTF-16 code unit needs at most three UTF-8 bytes. Most streamed frames
+  // fit without allocating and encoding the entire string to measure it.
+  return (
+    html.length * 3 <= visualizationMaxBytes ||
+    (html.length <= visualizationMaxBytes && new TextEncoder().encode(html).length <= visualizationMaxBytes)
+  );
+}
+
 export function validateVisualizationContent({ title, html }: VisualizationContent): void {
   if (!title.trim()) throw new Error("Provide a non-empty widget title.");
-  if (title.length > maxTitleLength)
-    throw new Error(`Shorten the widget title to ${maxTitleLength} characters.`);
+  if (title.length > visualizationMaxTitleLength)
+    throw new Error(`Shorten the widget title to ${visualizationMaxTitleLength} characters.`);
   if (!html.trim()) throw new Error("Provide HTML or SVG content in widget_code.");
-  if (html.length > visualizationMaxBytes || new TextEncoder().encode(html).length > visualizationMaxBytes)
-    throw new Error(visualizationSizeError);
+  if (!fitsVisualizationSize(html)) throw new Error(visualizationSizeError);
   if (startsWithDocument(html))
     throw new Error(
       "Send the HTML or SVG fragment in widget_code. Remove the doctype and document wrappers.",
@@ -63,7 +76,7 @@ export function createVisualizationTool(
     description:
       "Stream an inline HTML or SVG card. Follow the zpi-visualize skill and author the fragment directly in this call once the facts are checked. Call once per independent card.",
     parameters: Type.Object({
-      title: Type.String({ minLength: 1, maxLength: maxTitleLength }),
+      title: Type.String({ minLength: 1, maxLength: visualizationMaxTitleLength }),
       widget_code: Type.String({
         minLength: 1,
         description:

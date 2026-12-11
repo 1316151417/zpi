@@ -57,5 +57,4 @@ export {
 export type { ReviewDiffData } from "./review-diff.ts";
 export { reviewFindTargets } from "./review-find.ts";
 export type * from "./types.ts";
-export type { VisualizationDraft } from "./types.ts";
 export { resultText } from "./types.ts";

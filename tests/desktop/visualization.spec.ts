@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -177,7 +177,8 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
     const files = await readdir(join(dir, "visualizations"), { recursive: true });
     const htmlPath = files.find((file) => /^[a-f0-9]{64}\/[a-f0-9-]{36}\.html$/u.test(file));
     if (!htmlPath) throw new Error("Expected a saved widget in the hashed session directory");
-    expect(await readFile(join(dir, "visualizations", htmlPath), "utf8")).toBe(first + tail);
+    const artifactFile = join(dir, "visualizations", htmlPath);
+    expect(await readFile(artifactFile, "utf8")).toBe(first + tail);
     expect(await readdir(project)).toEqual([]);
     await app.close();
     app = await launchDesktop({ dir, project, url: server.url });
@@ -191,6 +192,22 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
         return widget.locator("#value").textContent();
       })
       .toBe("3");
+    // A cold reader that cannot open the artifact may show the transcript
+    // markup. Only the successfully reread file activates its scripts.
+    const backup = `${artifactFile}.backup`;
+    await rename(artifactFile, backup);
+    await mkdir(artifactFile);
+    await page.reload();
+    await expect(card.getByRole("status")).toHaveText("可视化文件不可用");
+    await expect(widget.locator("#second")).toHaveText("第二段");
+    await expect(widget.locator("main")).toHaveJSProperty("inert", true);
+    await rm(artifactFile, { recursive: true });
+    await rename(backup, artifactFile);
+    await card.getByRole("button", { name: "重新加载" }).click();
+    await expect(widget.locator("main")).toHaveJSProperty("inert", false);
+    await widget.getByRole("button", { name: "增加" }).click();
+    await expect(widget.locator("#value")).toHaveText("3");
+    expect(server.requests).toHaveLength(2);
     await page.getByRole("button", { name: "分叉", exact: true }).click();
     await expect(page.getByText("从对话中派生", { exact: true })).toBeVisible();
     await expect(page.getByTestId("visualization-card").frameLocator("iframe").locator("#value")).toHaveText(

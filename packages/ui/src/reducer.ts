@@ -1,12 +1,12 @@
-import { visualizationArtifact, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
+import { visualizationArtifact } from "@zpi-dev/builtin-plugins/visualization";
 import { workDuration } from "./components/process-presentation.ts";
-import { visualizationToolPreview } from "./components/tool-input-preview.ts";
+import { isVisualizationBlock, visualizationToolPreview } from "./components/tool-input-preview.ts";
 import { cancelledWebTool, normalizeWebToolDetails } from "./components/web-tool-data.ts";
 import { advanceConversationRunPartition } from "./conversation-run-partition.ts";
 import type { DesktopEventEnvelope, RunView, SessionView, ViewBlock } from "./types.ts";
 import { resultText } from "./types.ts";
 
-export { visualizationToolPreview } from "./components/tool-input-preview.ts";
+export { isVisualizationBlock, visualizationToolPreview } from "./components/tool-input-preview.ts";
 export function emptySession(sessionId: string, title = "新对话"): SessionView {
   return { sessionId, title, seq: 0, runs: [] };
 }
@@ -372,8 +372,7 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
         for (const previous of oldBlocks.values()) {
           if (
             previous.messageId !== event.messageId ||
-            previous.type !== "tool" ||
-            previous.name !== visualizationToolName ||
+            !isVisualizationBlock(previous) ||
             previous.visualization ||
             !previous.argsText
           )
@@ -408,8 +407,7 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
               m.details.hasFileChange === true,
           ),
           isError: m.isError,
-          visualization:
-            m.toolName === visualizationToolName && !m.isError ? visualizationArtifact(m.details) : undefined,
+          visualization: visualizationArtifact(m.details, m),
           fileChange:
             m.details && typeof m.details === "object" && "fileChange" in m.details
               ? (m.details.fileChange as unknown as import("./types.ts").FileChangeSummary)

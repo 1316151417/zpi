@@ -34,9 +34,13 @@ function reportScriptError() {
 }
 // Exceptions in inserted inline scripts and their later event handlers are
 // dispatched on window. They do not reject runScripts().
-window.addEventListener("error", (event) => {
-  if (event instanceof ErrorEvent) reportScriptError();
-});
+window.addEventListener(
+  "error",
+  (event: Event) => {
+    if (event instanceof ErrorEvent || event.target instanceof HTMLScriptElement) reportScriptError();
+  },
+  true,
+);
 window.addEventListener("unhandledrejection", reportScriptError);
 
 function sizeCalculatorResults(container: HTMLElement, live: boolean) {
@@ -76,25 +80,22 @@ window.addEventListener("message", (event) => {
   if (event.data?.type !== "zpi:widget:update") return;
   const { html, final } = event.data;
   if (finalized || typeof html !== "string" || html.length > 256 * 1024) return;
-  if (final === true) {
-    finalized = true;
-    applyHTML(root, html);
-    sizeCalculatorResults(root, true);
-    void runScripts(root).then(() => {
-      if (!reportedError) root.inert = false;
-    }, reportScriptError);
-  } else {
-    // Morph only inert markup until the tool's durable success result arrives.
-    applyHTML(
-      root,
-      DOMPurify.sanitize(html, {
+  finalized = final === true;
+  // Morph only inert markup until the tool's durable success result arrives.
+  const markup = finalized
+    ? html
+    : DOMPurify.sanitize(html, {
         FORCE_BODY: true,
         // A template's contents live in a separate fragment that morphdom does
         // not update. Install templates from the saved HTML before scripts run.
         FORBID_TAGS: ["script", "template", "iframe", "object", "embed", "form", "base", "meta", "link"],
-      }),
-    );
-    sizeCalculatorResults(root, false);
+      });
+  applyHTML(root, markup);
+  sizeCalculatorResults(root, finalized);
+  if (finalized) {
+    void runScripts(root).then(() => {
+      if (!reportedError) root.inert = false;
+    }, reportScriptError);
   }
   measure();
 });

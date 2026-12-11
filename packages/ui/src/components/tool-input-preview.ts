@@ -1,6 +1,12 @@
 // Adapted from ZCode streaming-tool-input-preview.ts and toolCallRowAdapter.ts
 // (872ad96, Apache-2.0). Pi's edit fields use oldText/newText instead of old_string/new_string.
-import { visualizationMaxBytes, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
+import {
+  fitsVisualizationSize,
+  visualizationMaxBytes,
+  visualizationMaxTitleLength,
+  visualizationToolName,
+} from "@zpi-dev/builtin-plugins/visualization";
+import type { ViewBlock } from "../types.ts";
 import type { ToolView } from "./tool-presentation.ts";
 
 const stringFields = [
@@ -182,17 +188,21 @@ function readPartialString(raw: string, key: string): string | undefined {
   }
 }
 
+export function isVisualizationBlock(
+  block: ViewBlock,
+): block is ToolView & { name: typeof visualizationToolName } {
+  return block.type === "tool" && block.name === visualizationToolName;
+}
+
 export function visualizationToolPreview(block: ToolView) {
   if (block.name !== visualizationToolName || block.argsText.length > visualizationMaxBytes * 6 + 1024)
     return;
   const complete = completeToolInput(block);
   const html = complete ? complete.widget_code : readPartialString(block.argsText, "widget_code");
-  if (
-    typeof html !== "string" ||
-    !html.trim() ||
-    new TextEncoder().encode(html).length > visualizationMaxBytes
-  )
-    return;
+  if (typeof html !== "string" || !html.trim() || !fitsVisualizationSize(html)) return;
   const title = complete ? complete.title : readPartialString(block.argsText, "title");
-  return { title: (typeof title === "string" && title.trim().slice(0, 120)) || "可视化", html };
+  return {
+    title: (typeof title === "string" && title.trim().slice(0, visualizationMaxTitleLength)) || "可视化",
+    html,
+  };
 }

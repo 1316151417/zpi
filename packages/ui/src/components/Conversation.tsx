@@ -114,14 +114,11 @@ import { filterSessionSuggestions } from "./session-suggestions.ts";
 import { filterSkillSuggestions, filterSubagentSuggestions } from "./skill-suggestions.ts";
 import { ToolBlock } from "./ToolBlock.tsx";
 import { ToolGroup } from "./ToolGroup.tsx";
+import { isVisualizationBlock } from "./tool-input-preview.ts";
 import { type ProcessItem, processItems } from "./tool-presentation.ts";
 import { UserMessageBody } from "./UserMessageBody.tsx";
 import { useTextFind } from "./use-text-find.ts";
-import {
-  isVisualizationBlock,
-  VisualizationCards,
-  type VisualizationServices,
-} from "./VisualizationCards.tsx";
+import { VisualizationCards, type VisualizationServices } from "./VisualizationCards.tsx";
 
 export interface MessageEditInput {
   workspaceMode?: "preserve" | "rewind";
@@ -594,6 +591,7 @@ export const RunGroup = memo(function RunGroup({
   const inlineVisualizations = Boolean(
     visualizationServices && sessionId && run.orderedBlocks.some(isVisualizationBlock),
   );
+  const mayHaveDrafts = run.status !== "running" && run.status !== "completed";
   const defaultOpen = !inlineVisualizations && presentation.defaultOpen;
   const process = inlineVisualizations
     ? presentation.process.filter((block) => block.type !== "text" && !isVisualizationBlock(block))
@@ -889,7 +887,7 @@ export const RunGroup = memo(function RunGroup({
           <Notice scope="turn" message={userErrorMessage(run.error)} />
         )}
         <div className="assistant-message-row">
-          {visualizationServices && sessionId && (
+          {visualizationServices && sessionId && (inlineVisualizations || mayHaveDrafts) && (
             <VisualizationCards
               sessionId={sessionId}
               run={run}

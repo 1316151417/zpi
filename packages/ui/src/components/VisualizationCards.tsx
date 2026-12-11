@@ -1,4 +1,4 @@
-import { visualizationSizeError, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
+import { visualizationSizeError } from "@zpi-dev/builtin-plugins/visualization";
 import {
   Fragment,
   memo,
@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import type { RunView, ViewBlock, VisualizationDraft } from "../types.ts";
-import { visualizationToolPreview } from "./tool-input-preview.ts";
+import { isVisualizationBlock, visualizationToolPreview } from "./tool-input-preview.ts";
 import type { ToolView } from "./tool-presentation.ts";
 
 export interface VisualizationServices {
@@ -37,34 +37,40 @@ function hasPreviewContent(html: string) {
   return body.length > 0 && (!body.startsWith("<") || /^<[a-z][^>]*>/i.test(body));
 }
 
-export function isVisualizationBlock(block: ViewBlock): block is ToolView {
-  return block.type === "tool" && block.name === visualizationToolName;
-}
-
 // Adapted from pi-generative-ui's WidgetSession coalescing and final flush.
-function useStreamingPreview(block: ToolView | undefined) {
-  const latest = useRef(block);
+function useStreamingPreview(block: ToolView | undefined, running: boolean, readFailed: boolean) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [preview, setPreview] = useState(() => block && visualizationToolPreview(block));
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const [preview, setPreview] = useState<ReturnType<typeof visualizationToolPreview>>();
+  const flush = useEffectEvent(() => {
+    timer.current = undefined;
+    const next = block && visualizationToolPreview(block);
+    if (next) setPreview(next);
+  });
+  const args = block?.argsText;
+  const saved = Boolean(block?.visualization) && !readFailed;
+  const streaming = running && !block?.isError && !block?.visualization;
+  const schedule = useEffectEvent((live: boolean, useArtifact: boolean) => {
+    if (live) {
+      if (timer.current === undefined) timer.current = setTimeout(flush, preview ? previewInterval : 0);
+      return;
+    }
+    // Flush the last delta on a live transition. A cold completed card can
+    // read its artifact directly, and only needs tool arguments if that fails.
+    const pending = timer.current !== undefined;
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    if (!useArtifact || pending || preview) flush();
+  });
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+      timer.current = undefined;
+    },
+    [],
+  );
   useEffect(() => {
-    latest.current = block;
-    if (!block || block.visualization || timer.current) return;
-    timer.current = setTimeout(
-      () => {
-        timer.current = undefined;
-        const current = latest.current;
-        if (current && !current.visualization) {
-          const next = visualizationToolPreview(current);
-          if (next)
-            setPreview((previous) =>
-              previous?.html === next.html && previous?.title === next.title ? previous : next,
-            );
-        }
-      },
-      preview ? previewInterval : 0,
-    );
-  }, [block, preview]);
+    if (args) schedule(streaming, saved);
+  }, [args, saved, streaming]);
   return preview;
 }
 
@@ -190,9 +196,6 @@ const VisualizationCard = memo(function VisualizationCard({
 }) {
   const artifact = block?.visualization;
   const [retryState, setRetryState] = useState<"idle" | "sending" | "sent" | "error">("idle");
-  const stream = useStreamingPreview(block);
-  // A failed tool result may only contain a prefix of the last checkpoint.
-  const preview = draft && (!stream || draft.html.startsWith(stream.html)) ? draft : stream;
   const [loaded, setLoaded] = useState<{ id: string; attempt: number; html?: string }>();
   const [attempt, setAttempt] = useState(0);
   const reload = useCallback(() => setAttempt((previous) => previous + 1), []);
@@ -214,18 +217,21 @@ const VisualizationCard = memo(function VisualizationCard({
   }, [artifactId, services, sessionId, runId, attempt]);
   const result = artifact && loaded?.id === artifact.id && loaded.attempt === attempt ? loaded : undefined;
   const complete = result?.html !== undefined;
+  const readFailed = result !== undefined && !complete;
+  const stream = useStreamingPreview(block, running, readFailed);
+  // A failed tool result may only contain a prefix of the last checkpoint.
+  const preview = draft && (!stream || draft.html.startsWith(stream.html)) ? draft : stream;
   const title = artifact?.title ?? preview?.title ?? "可视化";
   const html = result?.html ?? (preview && hasPreviewContent(preview.html) ? preview.html : undefined);
   const interrupted = !artifact && (block?.isError || !running);
   if (!html && !artifact && !block?.isError && !running) return null;
-  const status =
-    result && !complete
-      ? "可视化文件不可用"
-      : artifact && !complete && !running
-        ? "正在载入可视化"
-        : interrupted
-          ? interruptedStatus(block, Boolean(html))
-          : undefined;
+  const status = readFailed
+    ? "可视化文件不可用"
+    : artifact && !complete && !running
+      ? "正在载入可视化"
+      : interrupted
+        ? interruptedStatus(block, Boolean(html))
+        : undefined;
   if (!html && !status) return null;
   return (
     <section className="visualization-card" aria-label={title} data-testid="visualization-card">
@@ -240,14 +246,12 @@ const VisualizationCard = memo(function VisualizationCard({
           onReload={reload}
         />
       )}
-      {(status || interrupted) && (
+      {status && (
         <div className="visualization-actions">
-          {status && (
-            <span className="visualization-status" role="status">
-              {status}
-            </span>
-          )}
-          {result && !complete && (
+          <span className="visualization-status" role="status">
+            {status}
+          </span>
+          {readFailed && (
             <button type="button" className="visualization-retry" onClick={reload}>
               重新加载
             </button>

@@ -42,6 +42,6 @@ export function installVisualizationProtocol(protocol: Protocol, directory: stri
       "X-Content-Type-Options": "nosniff",
     };
     if (!type) return new Response(document, { headers });
-    return new Response(new Uint8Array(await readFile(join(directory, url.pathname.slice(1)))), { headers });
+    return new Response(await readFile(join(directory, url.pathname.slice(1))), { headers });
   });
 }
