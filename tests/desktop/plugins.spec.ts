@@ -42,6 +42,7 @@ test("plugin settings manage init while existing sessions retain frozen commands
       "短记忆",
       "会话标题",
       "任务通知",
+      "交互式可视化",
     ]);
     await page.getByRole("checkbox", { name: "项目初始化", exact: true }).uncheck();
     await expect(page.getByRole("checkbox", { name: "项目初始化", exact: true })).toBeEnabled();

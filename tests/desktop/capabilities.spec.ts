@@ -388,7 +388,7 @@ test("capability settings add AskUserQuestion to a new chat, with paging, custom
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "插件", exact: true }).click();
     const settings = page.locator(".capability-settings");
-    await expect(settings.getByRole("checkbox")).toHaveCount(13);
+    await expect(settings.getByRole("checkbox")).toHaveCount(14);
     for (const row of await settings
       .locator(".settings-row")
       .filter({ has: page.getByRole("checkbox") })
@@ -417,7 +417,7 @@ test("capability settings add AskUserQuestion to a new chat, with paging, custom
           };
         }),
       );
-    expect(rows).toHaveLength(13);
+    expect(rows).toHaveLength(14);
     for (const row of rows) {
       expect(row.toggleLeft).toBeGreaterThan(row.copyRight ?? 0);
       expect(row.height).toBeLessThan(100);

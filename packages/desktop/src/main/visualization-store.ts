@@ -4,13 +4,17 @@ import { constants, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ToolCall } from "@zpi-dev/ai";
 import {
   type VisualizationArtifact,
   type VisualizationContent,
+  validateVisualizationContent,
+  visualizationArtifact,
   visualizationIdPattern,
   visualizationMaxBytes,
   visualizationToolName,
 } from "@zpi-dev/builtin-plugins/visualization";
+import type { IndexedSessionEntry } from "@zpi-dev/coding-agent";
 import type { RunView, VisualizationDraft } from "@zpi-dev/ui";
 import { visualizationToolPreview } from "@zpi-dev/ui/projection";
 
@@ -18,6 +22,7 @@ const checkpointInterval = 1000;
 const checkpointLimit = 8 * 1024 * 1024;
 interface Checkpoint {
   run: RunView;
+  drafts: Map<string, VisualizationDraft>;
   revision: number;
   flushed: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -87,6 +92,81 @@ function isDraft(value: unknown): value is VisualizationDraft {
   );
 }
 
+// Sample existing calls at checkpoint time. Capture a new call's first usable frame
+// immediately so an oversized next chunk cannot erase it before the timer fires.
+function collectDrafts(run: RunView, previous: Map<string, VisualizationDraft>, sample: boolean) {
+  const drafts = new Map<string, VisualizationDraft>();
+  for (const block of run.orderedBlocks) {
+    if (
+      block.type !== "tool" ||
+      block.name !== visualizationToolName ||
+      block.visualization ||
+      block.status === "completed"
+    )
+      continue;
+    // Some providers supply the tool call ID only after the first delta.
+    const blockKey = `block:${block.id}`;
+    const key = block.toolCallId ? `call:${block.toolCallId}` : blockKey;
+    const earlier = previous.get(key) ?? previous.get(blockKey);
+    const preview = sample || !earlier ? visualizationToolPreview(block) : undefined;
+    // A terminal error may carry a shorter prefix than the last saved frame.
+    const content =
+      block.isError && earlier && preview && earlier.html.startsWith(preview.html)
+        ? earlier
+        : (preview ?? earlier);
+    if (content)
+      drafts.set(key, {
+        id: block.id,
+        toolCallId: block.toolCallId,
+        title: content.title,
+        html: content.html,
+      });
+  }
+  return drafts;
+}
+
+function serializeDrafts(drafts: Iterable<VisualizationDraft>): string | undefined {
+  const items: string[] = [];
+  let available = checkpointLimit - 2; // JSON array brackets.
+  for (const draft of drafts) {
+    const item = JSON.stringify(draft);
+    const bytes = Buffer.byteLength(item) + (items.length ? 1 : 0);
+    if (bytes > available) continue;
+    items.push(item);
+    available -= bytes;
+  }
+  return items.length ? `[${items.join(",")}]` : undefined;
+}
+
+function recordedVisualization(
+  entries: Iterable<IndexedSessionEntry>,
+  id: string,
+): VisualizationContent | undefined {
+  let calls: ToolCall[] = [];
+  for (const { entry } of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message.role === "assistant") {
+      calls = message.content.filter(
+        (part): part is ToolCall => part.type === "toolCall" && part.name === visualizationToolName,
+      );
+      continue;
+    }
+    if (message.role !== "toolResult" || message.toolName !== visualizationToolName || message.isError)
+      continue;
+    const artifact = visualizationArtifact(message.details);
+    if (artifact?.id !== id) continue;
+    const input = calls.find((call) => call.id === message.toolCallId)?.arguments;
+    if (
+      typeof input?.title !== "string" ||
+      input.title.trim() !== artifact.title ||
+      typeof input.widget_code !== "string"
+    )
+      break;
+    return { title: artifact.title, html: input.widget_code };
+  }
+}
+
 export class VisualizationStore {
   private readonly checkpoints = new Map<string, Checkpoint>();
   private readonly root: string;
@@ -128,6 +208,16 @@ export class VisualizationStore {
     return readBounded(join(directory, `${id}.html`), visualizationMaxBytes);
   }
 
+  async restore(directory: string, id: string, entries: Iterable<IndexedSessionEntry>): Promise<string> {
+    if (!visualizationIdPattern.test(id)) throw new Error("invalid_input: 可视化标识无效");
+    const content = recordedVisualization(entries, id);
+    if (!content) throw new Error("not_found: 缺少完整的可视化生成记录");
+    validateVisualizationContent(content);
+    await this.ensure(directory);
+    await atomicWrite(join(directory, `${id}.html`), content.html);
+    return this.read(directory, id);
+  }
+
   async readDrafts(directory: string, runId: string): Promise<VisualizationDraft[]> {
     const path = this.draftPath(directory, runId);
     const checkpoint = this.checkpoints.get(path);
@@ -152,23 +242,13 @@ export class VisualizationStore {
   observe(directory: string, run: RunView): void {
     const path = this.draftPath(directory, run.runId);
     let checkpoint = this.checkpoints.get(path);
+    const drafts = collectDrafts(run, checkpoint?.drafts ?? new Map(), false);
     if (!checkpoint) {
-      // Create the checkpoint on the first usable HTML, even when the model
-      // sent the title and the fragment in different chunks.
-      if (
-        !run.orderedBlocks.some(
-          (block) =>
-            block.type === "tool" &&
-            block.name === visualizationToolName &&
-            !block.visualization &&
-            block.status !== "completed" &&
-            visualizationToolPreview(block),
-        )
-      )
-        return;
-      checkpoint = { run, revision: 0, flushed: -1 };
+      if (!drafts.size) return;
+      checkpoint = { run, drafts, revision: 0, flushed: -1 };
       this.checkpoints.set(path, checkpoint);
     }
+    checkpoint.drafts = drafts;
     checkpoint.run = run;
     checkpoint.revision++;
     if (run.status !== "running") {
@@ -199,19 +279,14 @@ export class VisualizationStore {
     const run = checkpoint.run;
     checkpoint.flushed = revision;
     checkpoint.writing = (async () => {
-      const drafts: VisualizationDraft[] = [];
-      for (const block of run.orderedBlocks) {
-        if (block.type !== "tool" || block.visualization || block.status === "completed") continue;
-        const content = visualizationToolPreview(block);
-        if (content) drafts.push({ id: block.id, toolCallId: block.toolCallId, ...content });
-      }
-      if (!drafts.length) {
+      checkpoint.drafts = collectDrafts(run, checkpoint.drafts, true);
+      const payload = serializeDrafts(checkpoint.drafts.values());
+      if (payload === undefined) {
         await rm(path, { force: true });
         return;
       }
       await this.ensure(dirname(path));
-      const payload = JSON.stringify(drafts);
-      if (Buffer.byteLength(payload) <= checkpointLimit) await atomicWrite(path, payload);
+      await atomicWrite(path, payload);
     })().catch(this.report);
     const writing = checkpoint.writing;
     await writing;
@@ -220,7 +295,7 @@ export class VisualizationStore {
     if (checkpoint.revision !== revision) {
       if (checkpoint.run.status !== "running") await this.flush(path, checkpoint);
       else this.observe(dirname(path), checkpoint.run);
-    } else if (run.status !== "running") {
+    } else if (run.status !== "running" || !checkpoint.drafts.size) {
       this.checkpoints.delete(path);
     }
   }
@@ -260,11 +335,11 @@ export class VisualizationStore {
       await checkpoint.writing;
       this.cancelTimer(checkpoint);
     }
-    if (
-      await lstat(this.root)
-        .then((info) => info.isDirectory())
-        .catch(() => false)
-    )
+    try {
+      if (!(await lstat(this.root)).isDirectory()) throw new Error("storage: 可视化目录不可用");
       await rm(directory, { recursive: true, force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
 }

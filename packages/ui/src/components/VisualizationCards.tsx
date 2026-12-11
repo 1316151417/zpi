@@ -1,18 +1,45 @@
-import { visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
-import { memo, useEffect, useRef, useState } from "react";
-import type { RunView, VisualizationDraft } from "../types.ts";
+import { visualizationSizeError, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
+import {
+  Fragment,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
+import type { RunView, ViewBlock, VisualizationDraft } from "../types.ts";
 import { visualizationToolPreview } from "./tool-input-preview.ts";
 import type { ToolView } from "./tool-presentation.ts";
 
 export interface VisualizationServices {
   url: string;
-  read(sessionId: string, artifactId: string): Promise<string>;
+  openLink(url: string): void;
+  read(sessionId: string, runId: string, artifactId: string): Promise<string>;
   drafts(sessionId: string, runId: string): Promise<VisualizationDraft[]>;
   regenerate(sessionId: string, title: string): Promise<void>;
 }
 
 const previewInterval = 150;
 const noDrafts: VisualizationDraft[] = [];
+
+// The model often starts with an unfinished tag or its stylesheet. Wait for
+// something the user can see before reserving an iframe in the conversation.
+function hasPreviewContent(html: string) {
+  let body = html.trimStart();
+  while (body.startsWith("<!--") || /^<style\b/i.test(body)) {
+    const closing = body.startsWith("<!--") ? /-->/ : /<\/style\s*>/i;
+    const end = closing.exec(body);
+    if (!end) return false;
+    body = body.slice(end.index + end[0].length).trimStart();
+  }
+  return body.length > 0 && (!body.startsWith("<") || /^<[a-z][^>]*>/i.test(body));
+}
+
+export function isVisualizationBlock(block: ViewBlock): block is ToolView {
+  return block.type === "tool" && block.name === visualizationToolName;
+}
 
 // Adapted from pi-generative-ui's WidgetSession coalescing and final flush.
 function useStreamingPreview(block: ToolView | undefined) {
@@ -29,9 +56,10 @@ function useStreamingPreview(block: ToolView | undefined) {
         const current = latest.current;
         if (current && !current.visualization) {
           const next = visualizationToolPreview(current);
-          setPreview((previous) =>
-            previous?.html === next?.html && previous?.title === next?.title ? previous : next,
-          );
+          if (next)
+            setPreview((previous) =>
+              previous?.html === next.html && previous?.title === next.title ? previous : next,
+            );
         }
       },
       preview ? previewInterval : 0,
@@ -45,20 +73,30 @@ const VisualizationFrame = memo(function VisualizationFrame({
   title,
   html,
   final,
+  onOpenLink,
+  onReload,
 }: {
   url: string;
   title: string;
   html: string;
   final: boolean;
+  onOpenLink: VisualizationServices["openLink"];
+  onReload: () => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [load, setLoad] = useState(0);
+  const [ready, setReady] = useState(false);
   const [height, setHeight] = useState(120);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<"load" | "script">();
+  const openLink = useEffectEvent(onOpenLink);
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow) return;
-      if (event.data?.type === "zpi:widget:error") setFailed(true);
+      if (!frame.current?.contentWindow || event.source !== frame.current.contentWindow) return;
+      if (event.data?.type === "zpi:widget:ready") {
+        setReady(true);
+        setFailure((previous) => (previous === "load" ? undefined : previous));
+      }
+      if (event.data?.type === "zpi:widget:error") setFailure("script");
       if (event.data?.type === "zpi:widget:height" && Number.isFinite(event.data.height))
         setHeight(Math.min(1600, Math.max(48, Math.ceil(event.data.height))));
     };
@@ -66,18 +104,41 @@ const VisualizationFrame = memo(function VisualizationFrame({
     return () => window.removeEventListener("message", onMessage);
   }, []);
   useEffect(() => {
-    if (!load) return;
+    if (ready) return;
+    if (load) frame.current?.contentWindow?.postMessage({ type: "zpi:widget:hello" }, "*");
+    const timer = setTimeout(() => setFailure("load"), 10000);
+    return () => clearTimeout(timer);
+  }, [load, ready]);
+  useEffect(() => {
+    const element = frame.current;
+    if (!ready || !element?.contentWindow) return;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = (event: MessageEvent<unknown>) => {
+      if (!element.isConnected || typeof event.data !== "string" || !/^https?:\/\//i.test(event.data)) return;
+      const link = URL.parse(event.data);
+      if (link) openLink(link.href);
+    };
+    element.contentWindow.postMessage({ type: "zpi:widget:link-channel" }, "*", [port2]);
+    return () => port1.close();
+  }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
     const host = document.documentElement;
-    const send = () =>
+    const send = () => {
+      const fontSize = Number.parseFloat(getComputedStyle(host).getPropertyValue("--ui-font-size"));
       frame.current?.contentWindow?.postMessage(
-        { type: "zpi:widget:update", html, final, theme: host.dataset.theme },
+        { type: "zpi:widget:appearance", theme: host.dataset.theme, fontSize },
         "*",
       );
+    };
     send();
     const appearance = new MutationObserver(send);
-    appearance.observe(host, { attributes: true, attributeFilter: ["data-theme"] });
+    appearance.observe(host, { attributes: true, attributeFilter: ["data-theme", "style"] });
     return () => appearance.disconnect();
-  }, [load, html, final]);
+  }, [ready]);
+  useEffect(() => {
+    if (ready) frame.current?.contentWindow?.postMessage({ type: "zpi:widget:update", html, final }, "*");
+  }, [ready, html, final]);
   return (
     <>
       <iframe
@@ -87,21 +148,41 @@ const VisualizationFrame = memo(function VisualizationFrame({
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         style={{ height }}
-        onLoad={() => setLoad((previous) => previous + 1)}
+        onLoad={() => {
+          setReady(false);
+          setLoad((previous) => previous + 1);
+        }}
       />
-      {failed && <p className="visualization-status">部分交互脚本加载失败</p>}
+      {failure && (
+        <div className="visualization-actions">
+          <span className="visualization-status" role="alert">
+            {failure === "script" ? "卡片交互运行失败" : "卡片未能载入"}
+          </span>
+          <button type="button" className="visualization-retry" onClick={onReload}>
+            重新加载
+          </button>
+        </div>
+      )}
     </>
   );
 });
 
+function interruptedStatus(block: ToolView | undefined, hasPreview: boolean) {
+  if (block?.isError && block.output === visualizationSizeError)
+    return hasPreview ? "内容超过 256 KiB，已保留上一次预览" : "内容超过 256 KiB，无法显示预览";
+  return hasPreview ? "生成已中断 · 仅预览" : "可视化生成失败";
+}
+
 const VisualizationCard = memo(function VisualizationCard({
   sessionId,
+  runId,
   services,
   block,
   draft,
   running,
 }: {
   sessionId: string;
+  runId: string;
   services: VisualizationServices;
   block?: ToolView;
   draft?: VisualizationDraft;
@@ -109,51 +190,67 @@ const VisualizationCard = memo(function VisualizationCard({
 }) {
   const artifact = block?.visualization;
   const [retryState, setRetryState] = useState<"idle" | "sending" | "sent" | "error">("idle");
-  const preview = useStreamingPreview(block) ?? draft;
-  const [loaded, setLoaded] = useState<{ id: string; html?: string }>();
+  const stream = useStreamingPreview(block);
+  // A failed tool result may only contain a prefix of the last checkpoint.
+  const preview = draft && (!stream || draft.html.startsWith(stream.html)) ? draft : stream;
+  const [loaded, setLoaded] = useState<{ id: string; attempt: number; html?: string }>();
+  const [attempt, setAttempt] = useState(0);
+  const reload = useCallback(() => setAttempt((previous) => previous + 1), []);
+  const artifactId = artifact?.id;
   useEffect(() => {
-    if (!artifact) return;
-    const id = artifact.id;
+    if (!artifactId) return;
     let current = true;
-    void services.read(sessionId, id).then(
+    void services.read(sessionId, runId, artifactId).then(
       (html) => {
-        if (current) setLoaded({ id, html });
+        if (current) setLoaded({ id: artifactId, attempt, html });
       },
       () => {
-        if (current) setLoaded({ id });
+        if (current) setLoaded({ id: artifactId, attempt });
       },
     );
     return () => {
       current = false;
     };
-  }, [artifact, services, sessionId]);
-  const result = artifact && loaded?.id === artifact.id ? loaded : undefined;
+  }, [artifactId, services, sessionId, runId, attempt]);
+  const result = artifact && loaded?.id === artifact.id && loaded.attempt === attempt ? loaded : undefined;
   const complete = result?.html !== undefined;
   const title = artifact?.title ?? preview?.title ?? "可视化";
-  const html = result?.html ?? preview?.html;
+  const html = result?.html ?? (preview && hasPreviewContent(preview.html) ? preview.html : undefined);
   const interrupted = !artifact && (block?.isError || !running);
-  if (!html && !artifact && !block?.isError) return null;
+  if (!html && !artifact && !block?.isError && !running) return null;
   const status =
     result && !complete
       ? "可视化文件不可用"
-      : artifact && !complete
+      : artifact && !complete && !running
         ? "正在载入可视化"
         : interrupted
-          ? html
-            ? "生成已中断 · 仅预览"
-            : "可视化生成失败"
-          : !complete
-            ? "正在生成"
-            : undefined;
+          ? interruptedStatus(block, Boolean(html))
+          : undefined;
+  if (!html && !status) return null;
   return (
     <section className="visualization-card" aria-label={title} data-testid="visualization-card">
-      <div className="visualization-heading">
-        <strong>{title}</strong>
+      {html && (
+        <VisualizationFrame
+          key={attempt}
+          url={services.url}
+          title={title}
+          html={html}
+          final={complete}
+          onOpenLink={services.openLink}
+          onReload={reload}
+        />
+      )}
+      {(status || interrupted) && (
         <div className="visualization-actions">
           {status && (
             <span className="visualization-status" role="status">
               {status}
             </span>
+          )}
+          {result && !complete && (
+            <button type="button" className="visualization-retry" onClick={reload}>
+              重新加载
+            </button>
           )}
           {interrupted && (
             <button
@@ -172,13 +269,12 @@ const VisualizationCard = memo(function VisualizationCard({
             </button>
           )}
         </div>
-      </div>
+      )}
       {retryState === "error" && (
         <p className="visualization-status" role="alert">
           无法开始重新生成，请检查任务状态后重试。
         </p>
       )}
-      {html && <VisualizationFrame url={services.url} title={title} html={html} final={complete} />}
     </section>
   );
 });
@@ -187,15 +283,20 @@ export function VisualizationCards({
   sessionId,
   run,
   services,
+  renderText,
 }: {
   sessionId: string;
   run: RunView;
   services: VisualizationServices;
+  renderText?: (block: Extract<ViewBlock, { text: string }>) => ReactNode;
 }) {
   const running = run.status === "running";
   const [saved, setSaved] = useState<{ runId: string; drafts: VisualizationDraft[] }>();
   const { runId } = run;
-  const recoverable = run.status !== "completed" && !running;
+  const recoverable =
+    !running &&
+    (run.status !== "completed" ||
+      run.orderedBlocks.some((block) => isVisualizationBlock(block) && block.isError));
   useEffect(() => {
     if (!recoverable) return;
     let current = true;
@@ -210,21 +311,23 @@ export function VisualizationCards({
     };
   }, [recoverable, sessionId, runId, services]);
   const drafts = recoverable && saved?.runId === runId ? saved.drafts : noDrafts;
-  const blocks = run.orderedBlocks.filter(
-    (block): block is ToolView => block.type === "tool" && block.name === visualizationToolName,
-  );
   const pending = new Map(drafts.map((draft) => [draft.id, draft]));
   const calls = new Map(drafts.filter((draft) => draft.toolCallId).map((draft) => [draft.toolCallId, draft]));
 
   return (
     <>
-      {blocks.map((block) => {
+      {run.orderedBlocks.map((block) => {
+        if (block.type === "text" && block.text.trim() && renderText)
+          return <Fragment key={block.id}>{renderText(block)}</Fragment>;
+        if (!isVisualizationBlock(block)) return null;
         const draft = pending.get(block.id) ?? calls.get(block.toolCallId);
         if (draft) pending.delete(draft.id);
-        return <VisualizationCard key={block.id} {...{ sessionId, services, block, draft, running }} />;
+        return (
+          <VisualizationCard key={block.id} {...{ sessionId, runId, services, block, draft, running }} />
+        );
       })}
       {[...pending.values()].map((draft) => (
-        <VisualizationCard key={draft.id} {...{ sessionId, services, draft, running }} />
+        <VisualizationCard key={draft.id} {...{ sessionId, runId, services, draft, running }} />
       ))}
     </>
   );

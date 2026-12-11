@@ -1,4 +1,3 @@
-import { visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import { buildMentionMarkdown, imageLimits, parseMentions } from "@zpi-dev/coding-agent/input";
 import {
   ArrowDown,
@@ -118,7 +117,11 @@ import { ToolGroup } from "./ToolGroup.tsx";
 import { type ProcessItem, processItems } from "./tool-presentation.ts";
 import { UserMessageBody } from "./UserMessageBody.tsx";
 import { useTextFind } from "./use-text-find.ts";
-import { VisualizationCards, type VisualizationServices } from "./VisualizationCards.tsx";
+import {
+  isVisualizationBlock,
+  VisualizationCards,
+  type VisualizationServices,
+} from "./VisualizationCards.tsx";
 
 export interface MessageEditInput {
   workspaceMode?: "preserve" | "rewind";
@@ -587,9 +590,13 @@ export const RunGroup = memo(function RunGroup({
     if (!onEdit) setEditing(false);
   }, [onEdit]);
   const presentation = runPresentation(run);
-  const { answer, defaultOpen } = presentation;
-  const process = visualizationServices
-    ? presentation.process.filter((block) => block.type !== "tool" || block.name !== visualizationToolName)
+  const { answer } = presentation;
+  const inlineVisualizations = Boolean(
+    visualizationServices && sessionId && run.orderedBlocks.some(isVisualizationBlock),
+  );
+  const defaultOpen = !inlineVisualizations && presentation.defaultOpen;
+  const process = inlineVisualizations
+    ? presentation.process.filter((block) => block.type !== "text" && !isVisualizationBlock(block))
     : presentation.process;
   const answerSources = useMemo(() => collectAnswerSources(run, answer?.id), [run, answer?.id]);
   const latestText = run.orderedBlocks.findLast((block) => block.type === "text");
@@ -633,6 +640,58 @@ export const RunGroup = memo(function RunGroup({
   items.push(...processItems(process.slice(offset), run.status === "running" && !compacting));
   // 对齐 ZCode 后台结果轮：直接展示过程和正文，不再套普通回复的工时折叠。
   const open = !!run.subagentNotification || defaultOpen || expanded;
+  const loading = run.status === "running" && (!compacting || modelWaiting) && (
+    <div
+      className={`chat-loading-slot${modelWaiting ? " model-wait-row" : ""}`}
+      data-stream-entrance={run.preparation ? undefined : "true"}
+    >
+      {run.preparation ? (
+        <span className="run-preparation" data-testid="run-preparation" role="status">
+          <Loader className="chat-loading-spinner" size={16} aria-hidden="true" />
+          {run.preparation}
+        </span>
+      ) : (
+        <div
+          className="chat-loading-icon"
+          role="status"
+          aria-label="加载中"
+          aria-hidden={modelWaiting || undefined}
+        >
+          <Loader className="chat-loading-spinner" size={16} aria-hidden="true" />
+        </div>
+      )}
+      {modelWaiting && (
+        <ModelWaitNotice
+          wait={run.modelWait}
+          retryStatus={run.apiRetry}
+          onRetry={onRetryModel ? () => onRetryModel(run.runId) : undefined}
+        />
+      )}
+    </div>
+  );
+  const renderAssistantText = (block: Extract<ViewBlock, { text: string }>) => {
+    const final = block === answer;
+    return (
+      <div
+        className="answer"
+        data-find-key={final ? `${run.runId}:answer` : block.id}
+        data-conversation-selectable="assistant"
+        data-selection-key={final ? `${sessionId}:${run.runId}:answer` : block.id}
+      >
+        <Markdown
+          workspace={workspace}
+          onImage={onImage}
+          onDownloadImage={context?.downloadImage}
+          text={block.text}
+          streaming={Boolean(block.streaming)}
+          onLink={onLink}
+          onCopy={onCopy}
+          onFile={onFile}
+          onFileAction={onFileAction}
+        />
+      </div>
+    );
+  };
   if (run.kind === "compact")
     return (
       <div className="compaction-run" data-run-id={run.runId}>
@@ -715,7 +774,7 @@ export const RunGroup = memo(function RunGroup({
             )}
           </div>
         )}
-        {!run.subagentNotification && (
+        {!run.subagentNotification && (!inlineVisualizations || items.length > 0) && (
           <WorkProgress
             run={run}
             expanded={open}
@@ -825,63 +884,22 @@ export const RunGroup = memo(function RunGroup({
             {run.notice}
           </div>
         )}
-        {run.status === "running" && (!compacting || modelWaiting) && (
-          <div
-            className={`chat-loading-slot${modelWaiting ? " model-wait-row" : ""}`}
-            data-stream-entrance={run.preparation ? undefined : "true"}
-          >
-            {run.preparation ? (
-              <span className="run-preparation" data-testid="run-preparation" role="status">
-                <Loader className="chat-loading-spinner" size={16} aria-hidden="true" />
-                {run.preparation}
-              </span>
-            ) : (
-              <div
-                className="chat-loading-icon"
-                role="status"
-                aria-label="加载中"
-                aria-hidden={modelWaiting || undefined}
-              >
-                <Loader className="chat-loading-spinner" size={16} aria-hidden="true" />
-              </div>
-            )}
-            {modelWaiting && (
-              <ModelWaitNotice
-                wait={run.modelWait}
-                retryStatus={run.apiRetry}
-                onRetry={onRetryModel ? () => onRetryModel(run.runId) : undefined}
-              />
-            )}
-          </div>
-        )}
+        {!inlineVisualizations && loading}
         {run.error && run.status !== "running" && (
           <Notice scope="turn" message={userErrorMessage(run.error)} />
         )}
         <div className="assistant-message-row">
           {visualizationServices && sessionId && (
-            <VisualizationCards sessionId={sessionId} run={run} services={visualizationServices} />
+            <VisualizationCards
+              sessionId={sessionId}
+              run={run}
+              services={visualizationServices}
+              renderText={inlineVisualizations ? renderAssistantText : undefined}
+            />
           )}
-          {answer && (
-            <div
-              className="answer"
-              data-find-key={`${run.runId}:answer`}
-              data-conversation-selectable="assistant"
-              data-selection-key={`${sessionId}:${run.runId}:answer`}
-            >
-              <Markdown
-                workspace={workspace}
-                onImage={onImage}
-                onDownloadImage={context?.downloadImage}
-                text={answer.text}
-                streaming={Boolean(answer.streaming)}
-                onLink={onLink}
-                onCopy={onCopy}
-                onFile={onFile}
-                onFileAction={onFileAction}
-              />
-            </div>
-          )}
-          {answer && previews}
+          {!inlineVisualizations && answer && renderAssistantText(answer)}
+          {inlineVisualizations && loading}
+          {(answer || inlineVisualizations) && previews}
           <ChangedFiles
             run={run}
             sessionId={sessionId}
@@ -1038,7 +1056,12 @@ export function Conversation({
       processedRuns.current.add(run);
       const key = `run:${view.sessionId}:${run.runId}`;
       const wasRunning = lifecycle.current.get(key);
-      if (wasRunning && run.status !== "running") runUpdates[run.runId] = false;
+      if (
+        wasRunning &&
+        run.status !== "running" &&
+        !(visualizationServices && run.orderedBlocks.some(isVisualizationBlock))
+      )
+        runUpdates[run.runId] = false;
       lifecycle.current.set(key, run.status === "running");
       for (const block of runPresentation(run).process) {
         if (block.type !== "thinking" || processedBlocks.current.has(block)) continue;
@@ -1052,7 +1075,7 @@ export function Conversation({
     }
     if (Object.keys(runUpdates).length) setExpanded((current) => ({ ...current, ...runUpdates }));
     if (Object.keys(blockUpdates).length) setBlocks((current) => ({ ...current, ...blockUpdates }));
-  }, [view.runs, view.sessionId]);
+  }, [view.runs, view.sessionId, visualizationServices]);
   const toggleBlock = useCallback(
     (blockId: string, value: boolean) => {
       manualBlocks.current.add(`${view.sessionId}:${blockId}`);
@@ -1090,12 +1113,17 @@ export function Conversation({
         const runId = match.runId ?? target?.closest<HTMLElement>("[data-run-id]")?.dataset.runId;
         if (runId) {
           following.current = false;
-          if (match.key !== `${runId}:user` && match.key !== `${runId}:answer`) {
+          const index = view.runs.findIndex((run) => run.runId === runId);
+          const run = view.runs[index];
+          const inlineText =
+            visualizationServices &&
+            run?.orderedBlocks.some(isVisualizationBlock) &&
+            run.orderedBlocks.some((block) => block.type === "text" && block.id === match.key);
+          if (!inlineText && match.key !== `${runId}:user` && match.key !== `${runId}:answer`) {
             setExpanded((current) => (current[runId] ? current : { ...current, [runId]: true }));
             setBlocks((current) => (current[match.key] ? current : { ...current, [match.key]: true }));
           }
           const row = root.querySelector<HTMLElement>(`[data-history-run="${CSS.escape(runId)}"]`);
-          const index = view.runs.findIndex((run) => run.runId === runId);
           const chunk = index < 0 ? undefined : historyChunkForRun(root, index);
           const location = row ?? chunk;
           if (location && !target)
@@ -1126,7 +1154,7 @@ export function Conversation({
         requestAnimationFrame(scroll);
       } else scroll();
     },
-    [sessionId, findQuery, view.runs],
+    [sessionId, findQuery, view.runs, visualizationServices],
   );
   const commandNames = useMemo(() => customCommandNames(suggestions ?? []), [suggestions]);
   const agentNames = useMemo(() => subagentNames(suggestions ?? []), [suggestions]);

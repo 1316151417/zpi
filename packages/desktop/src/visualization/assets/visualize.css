@@ -324,7 +324,8 @@ code:not(pre code) {
   background: transparent !important;
 }
 
-.card {
+.card,
+.viz-calculator {
   min-width: 0;
   padding: 12px;
   overflow: hidden;
@@ -1207,6 +1208,61 @@ textarea.form-control {
 .viz-carousel-controls :is(button, summary):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+
+.viz-calculator {
+  display: grid;
+  inline-size: min(100%, 18rem);
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-calculator-display {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+  min-inline-size: 0;
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--border);
+  text-align: end;
+}
+
+.viz-calculator-display .form-control {
+  --input-bg: transparent;
+  --input-border: transparent;
+  padding-inline: 6px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.viz-calculator-display output {
+  min-block-size: 1.15em;
+  padding-inline: 6px;
+  /* Size tabular digits against the display's inner width. */
+  font-size: clamp(var(--font-size-normal),
+    calc((100cqi - 12px) / var(--viz-result-columns, 1) / (1ch / 1em)),
+    calc(var(--font-size-base) * 2.5));
+  font-weight: var(--font-weight-medium);
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.viz-calculator-display output[role="alert"] {
+  font-size: var(--font-size-normal);
+  white-space: normal;
+}
+
+.viz-calculator-keys {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+:where(.viz-calculator-keys) > .btn {
+  min-height: 40px;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (pointer: coarse) {

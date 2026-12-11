@@ -145,7 +145,7 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
   },
   {
     id: desktopPluginIds.visualization,
-    runtime: "desktop.visualization",
+    // A desktop without the viewer can still resume sessions containing this declaration.
     version: "1",
     name: "交互式可视化",
     description: "在对话内逐步生成并展示可交互的图表和解释。",

@@ -7,11 +7,11 @@ const document = `<!doctype html><html><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/visualize.css">
 <style>
-html { background-color: transparent !important; }
+:root { background-color: transparent !important; }
 body { margin: 0; }
-#zpi-widget-root { display: flow-root; padding: 8px; }
-@keyframes zpiWidgetFadeIn { from { opacity: 0; } to { opacity: 1; } }
-</style></head><body><main id="zpi-widget-root"></main><script src="/runtime.global.js"></script></body></html>`;
+#zpi-widget-root { display: flow-root; padding: 2px; }
+#zpi-widget-root [hidden]:not([hidden="until-found" i]) { display: none !important; }
+</style></head><body><main inert id="zpi-widget-root"></main><script src="/runtime.global.js"></script></body></html>`;
 
 const csp = [
   "default-src 'none'",

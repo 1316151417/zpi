@@ -94,11 +94,6 @@ export function resolveBuiltinPlugins(
 ): SessionContributions {
   validateBuiltinPluginSnapshots(snapshots, ports.external?.validate);
   const runtimes: Record<string, (snapshot: PluginSnapshot) => RuntimeContribution> = {
-    "desktop.visualization": (snapshot) => ({
-      plugin: ports.visualizationTool
-        ? { ...snapshot, tools: [ports.visualizationTool(context.sessionId)] }
-        : snapshot,
-    }),
     "desktop.questions": (snapshot) => ({
       plugin: { ...snapshot, tools: [ports.questionTool(context.sessionId)] },
     }),
@@ -162,6 +157,8 @@ export function resolveBuiltinPlugins(
     }),
   };
   const resolved = snapshots.map((snapshot): RuntimeContribution => {
+    if (snapshot.id === desktopPluginIds.visualization && ports.visualizationTool)
+      return { plugin: { ...snapshot, tools: [ports.visualizationTool(context.sessionId)] } };
     if (!snapshot.runtime) return { plugin: snapshot };
     if (!runtimes[snapshot.runtime] && ports.external) return { plugin: ports.external.bind(snapshot) };
     return runtimes[snapshot.runtime](snapshot);

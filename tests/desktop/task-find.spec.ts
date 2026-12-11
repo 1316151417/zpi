@@ -288,7 +288,8 @@ test("search loads older history, preserves the active message and ignores tools
   });
   let app: ElectronApplication | undefined;
   try {
-    app = await launchDesktop({ dir, url: server.url });
+    // Keep the wide navigator from preloading older turns before the search.
+    app = await launchDesktop({ dir, url: server.url, windowWidth: 800 });
     const page = await app.firstWindow();
     await expect(page.getByTestId("run")).toHaveCount(10);
     await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+f`);

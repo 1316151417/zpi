@@ -447,7 +447,18 @@ async function launch(): Promise<void> {
     }
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (e) => e.preventDefault());
+  window.webContents.on("will-navigate", (event) => {
+    // Vite refreshes the current renderer with location.reload() on UI edits.
+    if (
+      !app.isPackaged &&
+      process.env.ZPI_DEV_URL &&
+      event.url === rendererUrl &&
+      window.webContents.getURL() === rendererUrl &&
+      event.initiator === window.webContents.mainFrame
+    )
+      return;
+    event.preventDefault();
+  });
   window.webContents.on("will-frame-navigate", (e) => {
     if (!e.isMainFrame && e.url !== widgetUrl) e.preventDefault();
   });
@@ -584,7 +595,7 @@ async function launch(): Promise<void> {
         openInEditor: 3,
         searchFiles: 2,
         getWorkspaceInfo: 1,
-        readVisualization: 2,
+        readVisualization: 3,
         readVisualizationDrafts: 2,
         readFilePreview: 3,
         readWorkspaceDirectory: 3,
@@ -951,7 +962,7 @@ async function launch(): Promise<void> {
           directoryWatchers.unwatch(string(0));
           break;
         case "readVisualization":
-          value = await host.readVisualization(string(0), string(1));
+          value = await host.readVisualization(string(0), string(1), string(2));
           break;
         case "readVisualizationDrafts":
           value = await host.readVisualizationDrafts(string(0), string(1));

@@ -7,10 +7,9 @@ description: Create interactive charts, diagrams, simulations, calculators, and 
 
 Use the smallest interactive view that helps the user explore a relationship, inspect data, or try a control. Use Mermaid for static labeled nodes and edges and Markdown tables for exact lookups.
 
-1. Call `show_widget` with a short `title` and an HTML fragment in `widget_code`. Emit styles and visible markup first, then put interaction scripts at the end. ZPI progressively displays the markup and enables scripts after the tool saves the fragment.
-2. Give the fragment a unique root ID. Use a fragment without document wrappers. Use literal HTML inside the JSON string, with normal JSON escaping.
-3. Use self-contained styles and scripts. ZPI supplies the visualization stylesheet and an offline D3 build at `zpi-widget://runtime/d3-7.9.0.min.js`. Use the browser DOM for UI controls and SVG for simple plots. Embed the data needed for interaction in the fragment. Keep the fragment under 256 KiB (UTF-8).
-4. Verify that selectors match the elements you created and that the primary interaction updates the view. Keep presentation-only interaction inside the fragment. Respond with any short explanation the user needs after the tool call.
+1. After checking the facts, write the fragment directly in `show_widget.widget_code` so the user sees it being generated. Give each independent card its own call and short `title`. A temporary HTML file delays the first preview.
+2. Start with the default view as literal HTML or SVG. Put only essential layout CSS before it. Include real values, labels, and connections in the markup so the view makes sense before any script runs.
+3. Scope styles and selectors to a unique root. Embed the data, then add secondary views and interaction scripts. Scripts run after saving. ZPI supplies the shared stylesheet and offline D3. Follow the tool with any additional information the user needs.
 
 ## Runtime styles
 
@@ -41,8 +40,32 @@ Use the smallest interactive view that helps the user explore a relationship, in
 
 ### Interactive explainer or simulation
 
-- Use compact controls or status, one compact dominant visual, and at most one single-line selected-state detail. Default to no summary cards; allow up to three only when changing metrics are central.
+- Give the selected view the available space. Show details for the selected item near the visual.
+- Use the shared `.btn`, `.form-control`, `.form-select`, and `.form-range` styles for controls. Scope fragment CSS to layout and content-specific graphics. The tool title labels the frame for accessibility. Include a visible heading in the fragment when readers need it.
+- For a self-contained converter, group its fields and live result in one content-width `.card` aligned with the reply text. The shared class supplies the surface, inset and thin border. Lay diagrams and charts directly on the conversation surface.
 - Crop empty space and fit the available inline width. For step-throughs, add only requested step controls and update one current visual; never add parameter controls, formulas, metric cards, or side-by-side steps unless asked.
+
+- For switchable views, show one selected panel from the first HTML chunk. Use native `hidden` on the other panels and toggle it when the selection changes.
+- In a module or process diagram, emit the first node, its connector, and its neighbor together near the start. Use an inline arrow between HTML nodes or an SVG line with initial coordinates. Scripts can refine the layout after saving.
+- Size each node to its grid track with `.btn.btn-block`, center arrows in the gaps, and reflow the chain vertically when its labels no longer fit. Keep the view selector buttons content-width.
+
+### Four-function calculator
+
+- Use the shared keypad layout below. The display and keys share one compact width. The editable expression sits above a larger right-aligned result. Give both accessible names, keep a value visible from the initial markup, and use the display itself for feedback. The runtime supplies spacing, type sizes, focus styles, and light/dark colors.
+
+```html
+<section id="…" class="viz-calculator" aria-label="Calculator">
+  <div class="viz-calculator-display">
+    <input class="form-control" aria-label="Expression" placeholder="0">
+    <output aria-label="Result" aria-live="polite">0</output>
+  </div>
+  <div class="viz-calculator-keys">
+    <!-- Author all four columns of native buttons here, including the first row. -->
+  </div>
+</section>
+```
+
+- Localize labels. The keypad already has a card surface. Keep the result on one line, use scientific notation for extreme values, and retain full precision for subsequent calculations. Use `.btn.btn-block` for digits, add `.btn-secondary` for operators and `.btn-primary` for equals. Keep any keyboard hint in one place. Use this layout for keypads; a loan or compound-interest calculator with sliders needs a different layout.
 
 ### Graphs and plots
 
@@ -65,11 +88,12 @@ Use the smallest interactive view that helps the user explore a relationship, in
 
 - Use semantic HTML, keyboard-accessible controls, and concise labels.
 - Use `aria-live="polite"` for dynamic results, selections, and simulator updates. Use `role="alert"` for validation errors. Do not announce every hover or animation frame.
-- Keep the top-level surface transparent and unframed, and fill the available conversation width. Fill the conversation parent and support widths down to 320px. Stack side-by-side content when it no longer fits.
+- Keep the top-level surface transparent and unframed, and design for an inline width of up to 736px. Support widths down to 320px. Stack side-by-side content when it no longer fits.
 - At every supported width, text, controls, cards, toolbars, and dynamic content must fit without overlap or clipping. Reflow by stacking or wrapping; use `.table-responsive` only when table columns cannot fit. The host sizes the frame to its content, so avoid fixed outer widths, other horizontal overflow, internal scrolling, `position: fixed`, and viewport-height layouts.
 - Size every SVG from its actual container. At narrow widths, reduce ticks, declutter annotations, and keep visible text at least 11 screen pixels; never shrink a fixed-width `viewBox`.
 - Keep native tab order; never add `tabindex`.
 - Use native `button`, `input`, `select`, and `textarea` elements with matching utilities; never recreate controls.
+- For sources and other external destinations, use `<a href="https://…">` with the verified absolute URL and a descriptive label. ZPI opens it on user activation after the card is saved. Use `#fragment` for links within the card.
 - Keep browser or utility focus styles; never override them.
 - On coarse pointers, provide non-overlapping effective targets about 44px by 44px without breaking 320px layouts; visible icons and marks may stay small. Keep fine-pointer controls compact, and let shared utilities own touch sizing and at least 16px editable-field text.
 - Keep essential content and actions available without hover.

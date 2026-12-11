@@ -383,7 +383,7 @@ export interface DesktopBridge {
     offset: number,
     length: number,
   ): Promise<Result<Uint8Array>>;
-  readVisualization(sessionId: string, artifactId: string): Promise<Result<string>>;
+  readVisualization(sessionId: string, runId: string, artifactId: string): Promise<Result<string>>;
   readVisualizationDrafts(
     sessionId: string,
     runId: string,

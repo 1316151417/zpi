@@ -1,0 +1,179 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RunView, ViewBlock } from "@zpi-dev/ui";
+import { expect, it, vi } from "vitest";
+import { chunk, done, send } from "../../../tests/fake-server.ts";
+import { VisualizationStore } from "../src/main/visualization-store.ts";
+import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
+import { sessionStoreAt } from "./helpers/history-reader.ts";
+
+type Tool = Extract<ViewBlock, { type: "tool" }>;
+function widget(id: string, toolCallId: string, html: string): Tool {
+  return {
+    id,
+    messageId: "assistant",
+    type: "tool",
+    toolCallId,
+    name: "show_widget",
+    argsText: JSON.stringify({ title: "图表", widget_code: html }),
+    status: "preparing",
+    output: "",
+  };
+}
+function turn(orderedBlocks: ViewBlock[], status: RunView["status"] = "running"): RunView {
+  return { runId: "run", status, userMessage: "", orderedBlocks, finalAnswerBlockIds: [], startedAt: 1 };
+}
+
+it("keeps the last checkpoint of each failed widget across an oversized update and removes reset or published calls", async () => {
+  const root = await mkdtemp(join(tmpdir(), "zpi-checkpoint-"));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const report = vi.fn();
+  const store = new VisualizationStore(root, report);
+  cleanup.push(() => store.close());
+  const dir = store.directory("workspace", "session");
+  const first = widget("one", "", "<p>开始</p>");
+  const second = widget("two", "published", "<p>第二张</p>");
+  const third = widget("three", "reset", "<p>撤回的调用</p>");
+  store.observe(dir, turn([first, second, third]));
+  await expect.poll(async () => (await store.readDrafts(dir, "run")).length).toBe(3);
+
+  const checkpoint = "<p>最后一帧已落盘🥭</p>";
+  const ready = widget("one", "oversized", checkpoint);
+  store.observe(dir, turn([ready, second, third]));
+  await expect
+    .poll(async () => (await store.readDrafts(dir, "run"))[0]?.html, { timeout: 5000 })
+    .toBe(checkpoint);
+
+  const fourth = widget("four", "failed", "<output>已保存</output>");
+  store.observe(dir, turn([ready, second, fourth]));
+  const rejected = {
+    ...widget("one-replayed", "oversized", "测".repeat(90_000)),
+    status: "error" as const,
+    isError: true,
+  };
+  store.observe(
+    dir,
+    turn(
+      [
+        rejected,
+        { ...second, status: "completed", visualization: { id: randomUUID(), title: "第二张" } },
+        { ...fourth, argsText: "", status: "error", isError: true },
+      ],
+      "completed",
+    ),
+  );
+  await store.close();
+
+  const reopened = new VisualizationStore(root, report);
+  expect(await reopened.readDrafts(dir, "run")).toEqual([
+    { id: "one-replayed", toolCallId: "oversized", title: "图表", html: checkpoint },
+    { id: "four", toolCallId: "failed", title: "图表", html: "<output>已保存</output>" },
+  ]);
+  expect(report).not.toHaveBeenCalled();
+});
+
+it("replaces an old checkpoint with current drafts that fit its UTF-8 budget", async () => {
+  const root = await mkdtemp(join(tmpdir(), "zpi-checkpoint-budget-"));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const report = vi.fn();
+  const store = new VisualizationStore(root, report);
+  cleanup.push(() => store.close());
+  const dir = store.directory("workspace", "session");
+  const published = widget("published", "published", "<p>已发布</p>");
+  const withdrawn = widget("withdrawn", "withdrawn", "<p>已撤回</p>");
+  store.observe(dir, turn([published, withdrawn]));
+  await expect.poll(async () => (await store.readDrafts(dir, "run")).length).toBe(2);
+
+  // Each draft fits the tool's 256 KiB limit. The serialized collection exceeds 8 MiB.
+  const html = `<p>${"测".repeat(84_000)}</p>`;
+  const large = Array.from({ length: 35 }, (_, index) => widget(`block-${index}`, `call-${index}`, html));
+  const small = widget("last", "last", "<p>仍可容纳</p>");
+  store.observe(
+    dir,
+    turn(
+      [
+        { ...published, status: "completed", visualization: { id: randomUUID(), title: "已发布" } },
+        ...large,
+        small,
+      ],
+      "interrupted",
+    ),
+  );
+  await store.close();
+
+  const restored = await new VisualizationStore(root, report).readDrafts(dir, "run");
+  expect(restored.map((draft) => draft.id)).toEqual([
+    ...large.slice(0, 33).map((block) => block.id),
+    small.id,
+  ]);
+  expect(Buffer.byteLength(JSON.stringify(restored))).toBeLessThanOrEqual(8 * 1024 * 1024);
+  expect(report).not.toHaveBeenCalled();
+});
+
+it("repairs missing published HTML byte-for-byte from its owning run, including in a fork", async () => {
+  const html = '  <p title="摄氏度">🌡️ 15 °C</p>\n<script>const s = "a\\nb";</script>\n';
+  const f = await fixture((_body, reply, index) => {
+    if (index === 0) {
+      send(
+        reply,
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "temperature-card",
+              type: "function",
+              function: {
+                name: "show_widget",
+                arguments: JSON.stringify({ title: "转换", widget_code: html }),
+              },
+            },
+          ],
+        }),
+      );
+      done(reply, "tool_calls");
+    } else {
+      send(reply, chunk({ content: "完成" }));
+      done(reply);
+    }
+  });
+  await run(f, "展示面板");
+  await run(f, "仅用文字回答");
+  const [original, other] = f.host.getSessionSnapshot(f.session.id).view.runs;
+  const artifact = original.orderedBlocks.find((block) => block.type === "tool")?.visualization;
+  if (!artifact) throw new Error("Missing published fixture artifact");
+  const store = new VisualizationStore(join(f.dir, "visualizations"), vi.fn());
+  const directory = store.directory(f.workspace, f.session.id);
+  const file = join(directory, `${artifact.id}.html`);
+  expect(await readFile(file, "utf8")).toBe(html);
+  await rm(file);
+  const transcript = sessionStoreAt(f.host.sessionPath(f.session.id));
+  const snapshot = transcript.snapshot();
+  const entries = Array.from(transcript.readRange(1, snapshot.endSeq, snapshot, ["message"]));
+  const withoutSuccessfulResult = entries.filter(
+    ({ entry }) => entry.type === "message" && entry.message.role !== "toolResult",
+  );
+  const withoutCall = entries.filter(
+    ({ entry }) => entry.type === "message" && entry.message.role !== "assistant",
+  );
+  await expect(store.restore(directory, artifact.id, withoutSuccessfulResult)).rejects.toThrow("not_found");
+  await expect(store.restore(directory, artifact.id, withoutCall)).rejects.toThrow("not_found");
+  await expect(f.host.readVisualization(f.session.id, other.runId, artifact.id)).rejects.toThrow("not_found");
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+  const fork = await f.host.forkSession(f.session.id, original.runId);
+  expect(await f.host.readVisualization(fork.id, original.runId, artifact.id)).toBe(html);
+  expect(await readFile(join(store.directory(f.workspace, fork.id), `${artifact.id}.html`), "utf8")).toBe(
+    html,
+  );
+  const simultaneous = await Promise.all(
+    [1, 2].map(() => f.host.readVisualization(f.session.id, original.runId, artifact.id)),
+  );
+  expect(simultaneous).toEqual([html, html]);
+  expect(await readFile(file, "utf8")).toBe(html);
+  await writeFile(file, Buffer.alloc(256 * 1024 + 1));
+  await expect(f.host.readVisualization(f.session.id, original.runId, artifact.id)).rejects.toThrow(
+    "无效的可视化文件",
+  );
+  expect(f.server.requests).toHaveLength(3);
+});

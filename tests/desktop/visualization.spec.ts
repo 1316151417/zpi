@@ -32,6 +32,7 @@ function addWidget(response: ServerResponse, source: string) {
 
 async function startConversation(page: Page) {
   await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+  await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
   await page.getByLabel("消息", { exact: true }).fill("展示交互式曲线");
   await page.getByLabel("发送", { exact: true }).click();
 }
@@ -40,16 +41,33 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
   const dir = await mkdtemp(join(tmpdir(), "zpi-visualization-"));
   const project = join(dir, "project");
   await mkdir(project);
+  const sendStyle = deferred();
+  const sendDiagram = deferred();
   const secondChunk = deferred();
   const finalize = deferred();
+  const style =
+    "<style>#layout [hidden]{display:none}#layout .details{display:grid;min-height:160px}</style>";
   const first =
-    '<section><p id="first">第一段</p><button id="change">增加</button><output id="value">0</output>';
+    style +
+    '<section id="layout"><svg width="160" height="36" aria-label="模块依赖">' +
+    '<text x="4" y="22">web</text><path d="M38 18H90l-6 -4m6 4l-6 4" fill="none" stroke="currentColor"/>' +
+    '<text x="96" y="22">service</text></svg>' +
+    '<aside class="details" hidden>详情</aside><p id="first">第一段</p><button id="change">增加</button><output id="value">0</output>' +
+    '<div id="source"></div><template id="snippet"><';
   const tail =
+    "code>2 &lt; 3</code></template>" +
     '<p id="second">第二段</p></section><script src="zpi-widget://runtime/d3-7.9.0.min.js"></script>' +
-    '<script>document.getElementById("change").onclick = () => document.getElementById("value").textContent = String(d3.sum([1, 2]));</script>';
+    '<script>document.getElementById("change").onclick = () => {' +
+    'document.getElementById("value").textContent = String(d3.sum([1, 2]));' +
+    'document.getElementById("source").replaceChildren(document.getElementById("snippet").content.cloneNode(true));};</script>';
   const server = await fakeServer(async (_, response, index) => {
     if (index === 0) {
-      startWidget(response, first);
+      send(response, chunk({ content: "先展示默认参数。" }));
+      startWidget(response, "<");
+      await sendStyle.promise;
+      addWidget(response, style.slice(1));
+      await sendDiagram.promise;
+      addWidget(response, JSON.stringify(first.slice(style.length)).slice(1, -1));
       await secondChunk.promise;
       addWidget(response, JSON.stringify(tail).slice(1, -1));
       await finalize.promise;
@@ -67,25 +85,95 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
     await startConversation(page);
     let card = page.getByTestId("visualization-card");
     let widget = card.frameLocator("iframe");
+    const latestDraftHtml = async () => {
+      const directory = join(dir, "visualizations");
+      const files = await readdir(directory, { recursive: true }).catch(() => []);
+      const file = files.find((name) => name.endsWith(".draft.json"));
+      return file && JSON.parse(await readFile(join(directory, file), "utf8"))[0]?.html;
+    };
+    await expect.poll(latestDraftHtml).toBe("<");
+    await expect(card).toHaveCount(0);
+    sendStyle.resolve();
+    await expect.poll(latestDraftHtml).toBe(style);
+    await expect(card).toHaveCount(0);
+    sendDiagram.resolve();
     await expect(widget.locator("#first")).toHaveText("第一段");
-    await expect(card.getByRole("status")).toHaveText("正在生成");
+    await expect(card.getByRole("status")).toHaveCount(0);
+    const diagram = widget.locator('svg[aria-label="模块依赖"]');
+    await expect(diagram.getByText("web", { exact: true })).toBeVisible();
+    await expect(diagram.locator("path")).toBeVisible();
+    await expect(diagram.getByText("service", { exact: true })).toBeVisible();
+    const run = page.getByTestId("run");
+    const details = widget.getByText("详情", { exact: true });
+    await expect(details).toBeAttached();
+    await expect(details).toBeHidden();
+    await expect(widget.locator("html")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    const row = run.locator(".assistant-message-row");
+    for (const width of [1104, 320]) {
+      await row.evaluate((element, width) => {
+        element.style.width = `${width}px`;
+      }, width);
+      await expect(card.locator("iframe")).toHaveCSS("width", `${Math.min(width, 736)}px`);
+    }
+    await row.evaluate((element) => {
+      element.style.removeProperty("width");
+    });
+    const orderedOutput = run.locator(".assistant-message-row > :is(.answer, .visualization-card)");
+    const readOrder = () =>
+      orderedOutput.evaluateAll((nodes) =>
+        nodes.map((node) => (node.matches(".visualization-card") ? "卡片" : node.textContent?.trim())),
+      );
+    await expect.poll(readOrder).toEqual(["先展示默认参数。", "卡片"]);
+    const spinner = run.getByRole("status", { name: "加载中" }).locator(".chat-loading-spinner");
+    await expect(spinner).toBeVisible();
+    await expect(spinner).toHaveCSS("animation-duration", "1s");
     expect(JSON.stringify(server.requests[0].messages)).toContain("<name>zpi-visualize</name>");
     await page.reload();
     await expect(widget.locator("#first")).toHaveText("第一段");
     expect(server.requests.length).toBe(1);
     secondChunk.resolve();
     await expect(widget.locator("#second")).toHaveText("第二段");
-    await widget.getByRole("button", { name: "增加" }).click();
+    await expect(widget.locator("main")).toHaveJSProperty("inert", true);
+    await widget.locator("#change").click({ force: true });
     await expect(widget.locator("#value")).toHaveText("0");
+    const frame = card.locator("iframe");
+    await frame.evaluate((element) => {
+      element.setAttribute("data-stream-frame", "original");
+    });
+    const cardOffset = () =>
+      card.evaluate((element) => {
+        const turn = element.closest(".assistant-turn");
+        if (!turn) throw new Error("Missing assistant turn");
+        return element.getBoundingClientRect().top - turn.getBoundingClientRect().top;
+      });
+    const beforeCompletion = await cardOffset();
     finalize.resolve();
-    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    await expect(run).toHaveAttribute("data-status", "completed");
+    await expect(spinner).toHaveCount(0);
     await expect(card.getByRole("status")).toHaveCount(0);
+    await expect.poll(readOrder).toEqual(["先展示默认参数。", "卡片", "图表完成。"]);
+    await expect(frame).toHaveAttribute("data-stream-frame", "original");
+    expect(Math.abs((await cardOffset()) - beforeCompletion)).toBeLessThan(2);
     await expect
       .poll(async () => {
         await widget.getByRole("button", { name: "增加" }).click();
         return widget.locator("#value").textContent();
       })
       .toBe("3");
+    await expect(widget.locator("#source code")).toHaveText("2 < 3");
+    await expect(details).toBeHidden();
+    await expect(card).toHaveCSS("border-top-width", "0px");
+    await expect(card).toHaveText("");
+    const collapsedHeight = (await frame.boundingBox())?.height;
+    if (collapsedHeight === undefined) throw new Error("Expected a visible widget frame");
+    await details.evaluate((element) => {
+      element.removeAttribute("hidden");
+    });
+    await expect.poll(async () => (await frame.boundingBox())?.height ?? 0).toBeGreaterThan(collapsedHeight);
+    await details.evaluate((element) => {
+      element.setAttribute("hidden", "");
+    });
+    await expect.poll(async () => (await frame.boundingBox())?.height).toBe(collapsedHeight);
     const files = await readdir(join(dir, "visualizations"), { recursive: true });
     const htmlPath = files.find((file) => /^[a-f0-9]{64}\/[a-f0-9-]{36}\.html$/u.test(file));
     if (!htmlPath) throw new Error("Expected a saved widget in the hashed session directory");
@@ -111,8 +199,127 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
     const forked = await readdir(join(dir, "visualizations"), { recursive: true });
     expect(forked.filter((path) => path.endsWith(".html"))).toHaveLength(2);
   } finally {
+    sendStyle.resolve();
+    sendDiagram.resolve();
     secondChunk.resolve();
     finalize.resolve();
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
+test("streams two cards in one turn and opens saved sources on user activation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-visualization-links-"));
+  const project = join(dir, "project");
+  await mkdir(project);
+  const finish = deferred();
+  const sources =
+    '<a href="https://example.com/first" target="_blank"><span>官方来源</span></a> ' +
+    '<a href="https://example.com/second">第二来源</a> ' +
+    '<a href="file:///tmp/example">本地文件</a>';
+  const keypad =
+    '<section class="viz-calculator"><div class="viz-calculator-display"><input class="form-control" aria-label="算式"><output>0</output></div>' +
+    '<div class="viz-calculator-keys"><button class="btn btn-block">7</button><button class="btn btn-block">8</button>' +
+    '<button class="btn btn-block">9</button><button class="btn btn-block btn-primary">=</button></div></section>';
+  const server = await fakeServer(async (_, response, index) => {
+    if (index === 0) {
+      send(
+        response,
+        chunk({
+          tool_calls: [
+            { title: "新闻海报", widget_code: sources },
+            { title: "计算器", widget_code: keypad },
+          ].map((input, index) => ({
+            index,
+            id: `widget-${index}`,
+            type: "function",
+            function: { name: "show_widget", arguments: JSON.stringify(input) },
+          })),
+        }),
+      );
+      await finish.promise;
+      done(response, "tool_calls");
+    } else done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, project, url: server.url });
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = [];
+      Object.assign(globalThis, { widgetExternalUrls: opened });
+      shell.openExternal = async (url) => {
+        opened.push(url);
+      };
+    });
+    const readOpened = () =>
+      app?.evaluate(
+        () => (globalThis as typeof globalThis & { widgetExternalUrls: string[] }).widgetExternalUrls,
+      );
+    const page = await app.firstWindow();
+    await startConversation(page);
+    const run = page.getByTestId("run");
+    const cards = run.getByTestId("visualization-card");
+    const news = cards.nth(0).frameLocator("iframe");
+    const calculator = cards.nth(1).frameLocator("iframe");
+    await expect(cards).toHaveCount(2);
+    await expect(run.locator(".chat-loading-spinner")).toHaveCount(1);
+    await expect(cards.getByRole("status")).toHaveCount(0);
+    await expect(cards.nth(0)).toHaveAccessibleName("新闻海报");
+    await expect(cards.nth(1)).toHaveAccessibleName("计算器");
+    await expect(cards.nth(1)).toHaveCSS("border-top-width", "0px");
+    await expect(calculator.locator(".viz-calculator")).toHaveCSS("border-top-width", "1px");
+    await expect(calculator.locator("button").first()).toHaveText("7");
+    const keypadLayout = await calculator.locator(".viz-calculator-keys").evaluate((keys) => {
+      const grid = keys.getBoundingClientRect();
+      const key = keys.children[0].getBoundingClientRect();
+      return {
+        columns: getComputedStyle(keys).gridTemplateColumns.split(" ").length,
+        width: grid.width,
+        keyHeight: key.height,
+        keySize: Number.parseFloat(getComputedStyle(keys.children[0]).fontSize),
+      };
+    });
+    expect(keypadLayout.columns).toBe(4);
+    expect(keypadLayout.width).toBeLessThanOrEqual(288);
+    expect(keypadLayout.keyHeight).toBeGreaterThanOrEqual(40);
+    const resultSize = await calculator
+      .locator("output")
+      .evaluate((result) => getComputedStyle(result).fontSize);
+    expect(Number.parseFloat(resultSize)).toBeGreaterThan(keypadLayout.keySize);
+    await expect(news.locator("main")).toHaveJSProperty("inert", true);
+    await news.getByText("官方来源").click({ force: true });
+    expect(await readOpened()).toEqual([]);
+
+    finish.resolve();
+    await expect(run).toHaveAttribute("data-status", "completed");
+    await expect(cards.getByRole("status")).toHaveCount(0);
+    await expect(cards).toHaveCount(2);
+    const result = calculator.locator("output");
+    await result.evaluate((element) => {
+      element.textContent = "2.666666666666667";
+    });
+    await expect
+      .poll(() =>
+        result.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          return range.getClientRects().length === 1 && element.scrollWidth <= element.clientWidth;
+        }),
+      )
+      .toBe(true);
+    await news.getByRole("link", { name: "官方来源" }).evaluate((link: HTMLAnchorElement) => link.click());
+    await news.getByRole("link", { name: "本地文件" }).click();
+    await news.getByText("官方来源").click();
+    await news.getByRole("link", { name: "第二来源" }).press("Enter");
+    await expect.poll(readOpened).toEqual(["https://example.com/first", "https://example.com/second"]);
+    await expect(news.getByText("官方来源")).toBeVisible();
+    const artifacts = await readdir(join(dir, "visualizations"), { recursive: true });
+    expect(artifacts.filter((path) => path.endsWith(".html"))).toHaveLength(2);
+  } finally {
+    finish.resolve();
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
       () => server.close(),
@@ -179,3 +386,67 @@ for (const exit of ["quit", "crash"] as const) {
     }
   });
 }
+
+test("shows why each oversized widget failed and restores its last preview after reopening", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-visualization-limit-"));
+  const project = join(dir, "project");
+  await mkdir(project);
+  const finish = deferred();
+  const server = await fakeServer(async (_, response, index) => {
+    if (index > 0) {
+      send(response, chunk({ content: "生成已结束" }));
+      done(response);
+      return;
+    }
+    startWidget(response, "<p>可恢复的预览</p>");
+    await finish.promise;
+    addWidget(response, `${"汉".repeat(90_000)}"}`);
+    send(
+      response,
+      chunk({
+        tool_calls: [
+          {
+            index: 1,
+            id: "too-large-without-preview",
+            type: "function",
+            function: {
+              name: "show_widget",
+              arguments: JSON.stringify({ title: "无草稿", widget_code: "x".repeat(256 * 1024 + 1) }),
+            },
+          },
+        ],
+      }),
+    );
+    done(response, "tool_calls");
+  });
+  let app: ElectronApplication | undefined;
+  async function checkFailure(page: Page) {
+    const cards = page.getByTestId("visualization-card");
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(0).getByRole("status")).toHaveText("内容超过 256 KiB，已保留上一次预览");
+    await expect(cards.nth(0).frameLocator("iframe").getByText("可恢复的预览")).toBeVisible();
+    await expect(cards.nth(1).getByRole("status")).toHaveText("内容超过 256 KiB，无法显示预览");
+    await expect(cards.nth(1).locator("iframe")).toHaveCount(0);
+  }
+  try {
+    app = await launchDesktop({ dir, project, url: server.url });
+    const page = await app.firstWindow();
+    await startConversation(page);
+    const card = page.getByTestId("visualization-card");
+    await expect(card.frameLocator("iframe").getByText("可恢复的预览")).toBeVisible();
+    finish.resolve();
+    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    await checkFailure(page);
+    await app.close();
+    app = await launchDesktop({ dir, project, url: server.url });
+    await checkFailure(await app.firstWindow());
+    expect(server.requests).toHaveLength(2);
+  } finally {
+    finish.resolve();
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});

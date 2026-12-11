@@ -1,7 +1,12 @@
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isJsonObject } from "@zpi-dev/ai";
-import type { AgentSessionEvent, PluginSnapshot, ResourceLoader } from "@zpi-dev/coding-agent";
+import {
+  type AgentSessionEvent,
+  type PluginSnapshot,
+  type ResourceLoader,
+  withPluginResources,
+} from "@zpi-dev/coding-agent";
 import {
   type BuiltinPluginBindings,
   collaborationEnabled,
@@ -207,21 +212,15 @@ export class BuiltinPluginRuntime {
   }
 
   snapshots(settings: Parameters<typeof enabledBuiltinPlugins>[0]): PluginSnapshot[] {
-    const visualization = this.ports.visualization;
-    return enabledBuiltinPlugins(settings)
-      .flatMap((plugin) => {
-        if (plugin.id === desktopPluginIds.visualization)
-          return visualization ? [{ ...plugin, skills: [visualization.skill] }] : [];
-        return [plugin];
-      })
-      .filter((plugin) => {
-        if (plugin.id !== desktopPluginIds.web) return true;
-        try {
-          return !!this.ports.credentials("webSearch");
-        } catch {
-          return false;
-        }
-      });
+    return enabledBuiltinPlugins(settings).filter((plugin) => {
+      if (plugin.id === desktopPluginIds.visualization) return !!this.ports.visualization;
+      if (plugin.id !== desktopPluginIds.web) return true;
+      try {
+        return !!this.ports.credentials("webSearch");
+      } catch {
+        return false;
+      }
+    });
   }
   validate(snapshots: readonly PluginSnapshot[], external?: (snapshot: PluginSnapshot) => void): void {
     validateBuiltinPluginSnapshots(snapshots, external);
@@ -327,6 +326,20 @@ export class BuiltinPluginRuntime {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return { path, content: "", exists: false };
       throw error;
     }
+  }
+  withVisualizationSkill(
+    loader: ResourceLoader & Required<Pick<ResourceLoader, "listSkills" | "loadSkill">>,
+    plugins: readonly PluginSnapshot[],
+  ) {
+    const skill = this.ports.visualization?.skill;
+    if (!skill || !plugins.some((plugin) => plugin.id === desktopPluginIds.visualization)) return loader;
+    // A bundled default must not collide with a skill the user already enabled.
+    if (
+      plugins.some((plugin) => plugin.skills?.some((entry) => entry.name === skill.name)) ||
+      loader.listSkills().skills.some((entry) => entry.name === skill.name)
+    )
+      return loader;
+    return withPluginResources(loader, [skill]);
   }
   resourceLoader(
     id: string | null,

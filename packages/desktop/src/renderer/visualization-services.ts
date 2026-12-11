@@ -1,10 +1,12 @@
 import type { VisualizationServices } from "@zpi-dev/ui";
 import { widgetUrl } from "../shared/visualization.ts";
+import { paneTask } from "./pane-store.ts";
 import { unwrap } from "./unwrap.ts";
 
 export const visualizationServices: VisualizationServices = {
   url: widgetUrl,
-  read: (sessionId, id) => window.zpi.readVisualization(sessionId, id).then(unwrap),
+  openLink: (url) => paneTask(window.zpi.openExternal(url).then(unwrap)),
+  read: (sessionId, runId, id) => window.zpi.readVisualization(sessionId, runId, id).then(unwrap),
   regenerate: async (sessionId, title) => {
     unwrap(
       await window.zpi.startRun({

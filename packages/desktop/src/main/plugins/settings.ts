@@ -9,6 +9,7 @@ import type { SubagentSummary } from "@zpi-dev/builtin-plugins/collaboration/typ
 import type { PluginConfiguration } from "@zpi-dev/builtin-plugins/ports";
 import { type PluginSnapshot, validatePluginSnapshot } from "@zpi-dev/coding-agent";
 import type { SessionResources } from "../session-resources.ts";
+import type { StateStore } from "../state-store.ts";
 
 function hasLegacyCollaborationPreset(options: unknown): boolean {
   return (
@@ -54,6 +55,25 @@ export function upgradePluginSettings(settings?: typeof defaultPluginSettings): 
     delete settings.options[memory];
   }
   if (hasLegacyCollaborationPreset(settings.options?.[collaboration])) delete settings.options[collaboration];
+}
+
+/** Early preview builds required the viewer even to continue a text conversation. */
+export function migrateVisualizationSnapshots(state: StateStore): void {
+  const receipt = "migration.visualization-optional-v1";
+  if (state.getSetting(receipt) === true) return;
+  state.transaction("plugins.migrate", receipt, () => {
+    const matches = state.db
+      .prepare(`SELECT t.id, p.fullkey FROM tasks t, json_each(t.data, '$.frozenConfiguration.plugins') p
+        WHERE t.deleted_at IS NULL AND json_type(t.data,'$.frozenConfiguration.plugins')='array'
+          AND p.type='object' AND p.value->>'id'=? AND p.value->>'version'='1'
+          AND p.value->>'runtime'='desktop.visualization'`)
+      .all(desktopPluginIds.visualization);
+    const strip = state.db.prepare(
+      "UPDATE tasks SET data=json_remove(data,?,?), revision=revision+1 WHERE id=?",
+    );
+    for (const { id, fullkey } of matches) strip.run(`${fullkey}.runtime`, `${fullkey}.skills`, id);
+    state.setSetting(receipt, true);
+  });
 }
 
 export function upgradeSessionPlugins(config: PluginConfiguration & { resources?: SessionResources }): void {

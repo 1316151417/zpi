@@ -50,6 +50,8 @@ await build({
     "packages/ai/src",
     "packages/agent/src",
     "packages/coding-agent/src",
+    "packages/builtin-plugins/src",
+    "packages/builtin-plugins/assets",
   ],
   onSuccess: async () => {
     if (shuttingDown) return;

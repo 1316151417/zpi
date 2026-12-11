@@ -1198,8 +1198,9 @@ Context compaction prompt, assistant-round grouping, selection, retry, window bu
 
 Inline visualizations
 
-The Visualize skill, default widget stylesheet, and session output directory
-layout are adapted from zai-org/ZCode at 82a618d43999f50b22115cfba5d602ec2c6b9e8b.
+The Visualize skill, default widget stylesheet, session output directory
+layout, iframe sizing, and delegated link handling are adapted from zai-org/ZCode at
+82a618d43999f50b22115cfba5d602ec2c6b9e8b.
 The Apache License, Version 2.0 reproduced above applies. Modified for ZPI's
 show_widget tool, local resources, and Electron host.
 

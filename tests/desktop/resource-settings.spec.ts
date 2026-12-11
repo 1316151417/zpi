@@ -122,7 +122,8 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     );
     await page.getByRole("button", { name: "插件", exact: true }).click();
     const capabilitySwitches = page.locator(".capability-settings input[type=checkbox]");
-    await expect(capabilitySwitches).toHaveCount(13);
+    await expect(capabilitySwitches).toHaveCount(14);
+    await expect(page.getByRole("checkbox", { name: "交互式可视化", exact: true })).toBeChecked();
     await expect(page.getByRole("checkbox", { name: "工具-提问自动继续", exact: true })).toHaveCount(0);
     for (const toggle of await capabilitySwitches.all()) await expect(toggle).toBeChecked();
     await page.screenshot({ path: "test-results/desktop-settings-capabilities.png" });
@@ -167,7 +168,8 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await page.screenshot({ path: "test-results/desktop-settings-skills.png" });
     await page.getByRole("button", { name: "工具", exact: true }).click();
     await expect(page.locator(".tool-resource-detail")).toHaveCount(0);
-    await expect(page.locator(".tool-resource-row")).toHaveCount(9);
+    await expect(page.locator(".tool-resource-row")).toHaveCount(10);
+    await expect(page.getByRole("button", { name: /show_widget 已启用/ })).toBeVisible();
     await page.screenshot({ path: "test-results/desktop-settings-tools-list.png" });
     await page.getByRole("button", { name: /read 已启用/ }).click();
     await expect(page.locator(".tool-resource-detail")).toContainText(
@@ -187,7 +189,8 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await page.getByLabel("关闭设置").click();
     await page.getByLabel("消息", { exact: true }).fill("$");
     await expect(page.getByRole("option", { name: /^review/ })).toHaveCount(0);
-    await expect(page.getByRole("listbox", { name: "技能", exact: true })).toHaveText("暂无匹配技能");
+    await expect(page.getByRole("listbox", { name: "技能", exact: true }).getByRole("option")).toHaveCount(1);
+    await expect(page.getByRole("option", { name: /zpi-visualize/ })).toBeVisible();
     await page.getByLabel("消息", { exact: true }).press("Escape");
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "技能", exact: true }).click();
@@ -240,7 +243,8 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     expect(wire).toContain("Be concise in your responses");
     expect(wire).toContain("PROJECT POLICY");
     for (const line of customInstructions.split("\n").filter(Boolean)) expect(wire).toContain(line);
-    expect(wire).not.toContain("available_skills");
+    expect(wire).toContain("<name>zpi-visualize</name>");
+    expect(wire).not.toContain("<name>review</name>");
     expect(JSON.stringify(server.requests[0].messages)).toContain("image_url");
     await expect(page.locator(".composer .image-chip")).toHaveCount(0);
     await expect(page.locator(".user-message-row .message-images .image-chip img")).toHaveCount(1);

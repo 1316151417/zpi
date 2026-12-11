@@ -5,35 +5,116 @@ const root = document.getElementById("zpi-widget-root");
 if (!root) throw new Error("Missing visualization root");
 
 let finalized = false;
-let previousHeight = 0;
+let sendLink: ((href: string) => void) | undefined;
+let previousSize: { height: number; viewport: number; width: number } | undefined;
+let reportedHeight = 0;
 const measure = () => {
+  if (!root.hasChildNodes()) return;
   const height = Math.ceil(root.getBoundingClientRect().height);
-  if (height === previousHeight) return;
-  previousHeight = height;
+  const previous = previousSize;
+  previousSize = { height, viewport: innerHeight, width: innerWidth };
+  if (previous && previous.width === innerWidth) {
+    const contentDelta = height - previous.height;
+    // A 100vh child follows the iframe resize. Feeding that delta back into
+    // the host would add any header or padding again on every frame.
+    if (contentDelta === 0 || contentDelta === innerHeight - previous.viewport) return;
+  }
+  if (height === reportedHeight) return;
+  reportedHeight = height;
   parent.postMessage({ type: "zpi:widget:height", height }, "*");
 };
 new ResizeObserver(measure).observe(root);
 
+let reportedError = false;
+function reportScriptError() {
+  if (!finalized || reportedError) return;
+  reportedError = true;
+  if (root) root.inert = true;
+  parent.postMessage({ type: "zpi:widget:error" }, "*");
+}
+// Exceptions in inserted inline scripts and their later event handlers are
+// dispatched on window. They do not reject runScripts().
+window.addEventListener("error", (event) => {
+  if (event instanceof ErrorEvent) reportScriptError();
+});
+window.addEventListener("unhandledrejection", reportScriptError);
+
+function sizeCalculatorResults(container: HTMLElement, live: boolean) {
+  for (const display of container.querySelectorAll(".viz-calculator-display")) {
+    const update = () => {
+      for (const result of display.querySelectorAll("output")) {
+        const columns = (result.textContent?.trim().length ?? 0) + 1;
+        result.style.setProperty("--viz-result-columns", String(columns));
+      }
+    };
+    update();
+    if (live)
+      new MutationObserver(update).observe(display, { childList: true, characterData: true, subtree: true });
+  }
+}
+
 window.addEventListener("message", (event) => {
-  if (event.source !== parent || event.data?.type !== "zpi:widget:update") return;
-  const { html, final, theme } = event.data;
-  document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+  if (!event.isTrusted || event.source !== parent) return;
+  if (event.data?.type === "zpi:widget:hello") {
+    parent.postMessage({ type: "zpi:widget:ready" }, "*");
+    return;
+  }
+  if (event.data?.type === "zpi:widget:appearance") {
+    const { theme, fontSize } = event.data;
+    document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+    if (Number.isFinite(fontSize) && fontSize > 0)
+      document.documentElement.style.setProperty("--font-text-md-size", `${fontSize}px`);
+    return;
+  }
+  if (event.data?.type === "zpi:widget:link-channel") {
+    // Keep the port private to the runtime so generated scripts cannot call the opener.
+    event.stopImmediatePropagation();
+    const [port] = event.ports;
+    if (port && !sendLink && !finalized) sendLink = port.postMessage.bind(port);
+    return;
+  }
+  if (event.data?.type !== "zpi:widget:update") return;
+  const { html, final } = event.data;
   if (finalized || typeof html !== "string" || html.length > 256 * 1024) return;
   if (final === true) {
     finalized = true;
     applyHTML(root, html);
-    void runScripts(root).catch(() => {
-      parent.postMessage({ type: "zpi:widget:error" }, "*");
-    });
+    sizeCalculatorResults(root, true);
+    void runScripts(root).then(() => {
+      if (!reportedError) root.inert = false;
+    }, reportScriptError);
   } else {
     // Morph only inert markup until the tool's durable success result arrives.
     applyHTML(
       root,
       DOMPurify.sanitize(html, {
         FORCE_BODY: true,
-        FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "base", "meta", "link"],
+        // A template's contents live in a separate fragment that morphdom does
+        // not update. Install templates from the saved HTML before scripts run.
+        FORBID_TAGS: ["script", "template", "iframe", "object", "embed", "form", "base", "meta", "link"],
       }),
     );
+    sizeCalculatorResults(root, false);
   }
   measure();
 });
+
+function openAnchor(event: MouseEvent) {
+  if (event.defaultPrevented || (event.button !== 0 && event.button !== 1)) return;
+  const anchor = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
+  if (!anchor) return;
+  const href = anchor.getAttribute("href")?.trim();
+  if (!href || href.startsWith("#")) return;
+  event.preventDefault();
+  if (
+    !root?.inert &&
+    finalized &&
+    event.isTrusted &&
+    navigator.userActivation.isActive &&
+    !anchor.hasAttribute("download")
+  )
+    sendLink?.(href);
+}
+
+window.addEventListener("click", openAnchor);
+window.addEventListener("auxclick", openAnchor);

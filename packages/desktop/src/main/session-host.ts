@@ -14,7 +14,7 @@ import {
 } from "@zpi-dev/builtin-plugins/runtime";
 import { sessionReferenceTranscriptReverse } from "@zpi-dev/builtin-plugins/transcripts";
 import type { PluginNotification } from "@zpi-dev/builtin-plugins/types";
-import { visualizationArtifact, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
+import { visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import { publicWebUrl } from "@zpi-dev/builtin-plugins/web/client";
 import {
   type AgentSession,
@@ -106,7 +106,7 @@ import { modelRuntimeConfig } from "./model-runtime-config.ts";
 import { ConfiguredHooks } from "./plugins/configured-hooks.ts";
 import { pluginHookGroups } from "./plugins/hook-catalog.ts";
 import { LocalPlugins } from "./plugins/local-plugins.ts";
-import { upgradeSessionPlugins } from "./plugins/settings.ts";
+import { migrateVisualizationSnapshots, upgradeSessionPlugins } from "./plugins/settings.ts";
 import { projectEvent, restoreView } from "./projection.ts";
 import { sessionActivityAt } from "./session-activity.ts";
 import {
@@ -472,7 +472,12 @@ export class SessionHost {
         .prepare("SELECT 1 FROM agent_db.session WHERE id=?")
         .get(task.id);
       if (!committed && (task.sideChatInheritance || task.fork) && /^[a-zA-Z0-9_-]+$/.test(task.id)) {
-        if (task.fork) await this.attachments.deleteSession(task.id);
+        if (task.fork) {
+          await this.attachments.deleteSession(task.id);
+          await this.visualizations.remove(
+            this.visualizations.directory(task.projectId ?? task.cwd ?? this.defaultWorkspace, task.id),
+          );
+        }
         await rm(join(this.dir, "agent", "tool-output", task.id), { recursive: true, force: true });
       }
       this.settings.state.completeIntent(intent.operationId, () => {
@@ -501,6 +506,7 @@ export class SessionHost {
     // Validate all task payloads before recovery writes or runtime restoration.
     const pendingImports = this.settings.state.pendingDesktopImports();
     const tasks = this.settings.state.listTasks("startup");
+    migrateVisualizationSnapshots(this.settings.state);
     this.settings.state.pruneAudit();
 
     // The database owns task identity and location. Unreferenced files are never adopted.
@@ -730,6 +736,9 @@ export class SessionHost {
           await rm(join(this.dir, "agent", "tool-output", owner), { recursive: true, force: true });
           await rm(join(this.dir, "agent", "session-context", owner), { recursive: true, force: true });
         }
+        await this.visualizations.remove(
+          this.visualizations.directory(task.projectId ?? task.cwd ?? this.defaultWorkspace, taskId),
+        );
         // 删除提交后再释放恢复引用；Git 故障由同一持久清理队列在下次启动重试。
         if (task.worktree && task.archivedWorktreeHead)
           await releaseArchivedWorktree(task.worktree, this.worktreeRoot, task.archivedWorktreeHead);
@@ -1265,7 +1274,10 @@ export class SessionHost {
       ? sessionResourceLoader(config.resources)
       : this.resourceLoader(id),
   ) {
-    return this.plugins.resourceLoader(id, config, loader);
+    return this.plugins.withVisualizationSkill(
+      this.plugins.resourceLoader(id, config, loader),
+      config.plugins,
+    );
   }
   private async ensureSessionResources(
     id: string,
@@ -2065,9 +2077,10 @@ export class SessionHost {
       isSkillEnabled: (path) => this.settings.isSkillEnabled(path),
     });
     await catalog.reload();
+    const { plugins } = this.configuration(id);
     return withPluginResources(
-      catalog,
-      this.configuration(id).plugins.flatMap((plugin) => [...(plugin.skills ?? [])]),
+      this.plugins.withVisualizationSkill(catalog, plugins),
+      plugins.flatMap((plugin) => [...(plugin.skills ?? [])]),
     );
   }
   async listSessionSkills(id: string) {
@@ -2430,8 +2443,27 @@ export class SessionHost {
     const record = this.record(id);
     return this.visualizations.directory(record.projectId ?? this.cwd(record), id);
   }
-  readVisualization(id: string, artifact: string) {
-    return this.visualizations.read(this.visualizationDirectory(id), artifact);
+  async readVisualization(id: string, runId: string, artifact: string) {
+    const directory = this.visualizationDirectory(id);
+    try {
+      return await this.visualizations.read(directory, artifact);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    // Recreate a missing published artifact only from the owning run's durable
+    // call and successful tool result. A renderer-provided fragment is never used.
+    return this.readWorkspace(id, async () => {
+      await this.prepareHistory(id);
+      const { index, start, end } = this.runBoundary(id, runId);
+      if (start <= (this.sideChatInheritance(id)?.hiddenEndSeq ?? 0))
+        throw new Error("not_found: 可视化不属于此会话");
+      const snapshot = index.snapshot();
+      return this.visualizations.restore(
+        directory,
+        artifact,
+        index.readRange(start, end ?? snapshot.endSeq, snapshot, ["message"]),
+      );
+    });
   }
   readVisualizationDrafts(id: string, runId: string) {
     return this.visualizations.readDrafts(this.visualizationDirectory(id), runId);
@@ -2445,7 +2477,6 @@ export class SessionHost {
     )
       throw new Error("busy: 请先停止运行");
     const record = this.record(id);
-    const visualizationDirectory = this.visualizationDirectory(id);
     this.deleting.add(id);
     try {
       await this.plugins.beforeDelete(id);
@@ -2496,7 +2527,6 @@ export class SessionHost {
       this.sequences.delete(id);
       this.blocked.delete(id);
       await this.retryCleanup(id);
-      await this.visualizations.remove(visualizationDirectory);
     } finally {
       this.deleting.delete(id);
     }
@@ -2765,20 +2795,11 @@ export class SessionHost {
     await this.ensureSessionResources(id);
     const inherited = index.getStateAt(snapshot);
     const childId = randomUUID();
-    const { source, totals, attachmentIds } = await index.prepareForkAsync(snapshot, "fork");
+    const { source, totals, attachmentIds, visualizationIds } = await index.prepareForkAsync(
+      snapshot,
+      "fork",
+    );
     const model = inherited.model ? this.settings.getModel(inherited.model) : undefined;
-    const artifacts = new Set<string>();
-    for (const { entry } of index.readRange(1, end, snapshot, ["message"])) {
-      if (
-        entry.type !== "message" ||
-        entry.message.role !== "toolResult" ||
-        entry.message.toolName !== visualizationToolName ||
-        entry.message.isError
-      )
-        continue;
-      const artifact = visualizationArtifact(entry.message.details);
-      if (artifact) artifacts.add(artifact.id);
-    }
     return await this.createSessionState(
       parent.projectId,
       { cwd: this.cwd(parent), forkParentId: id, taskType: "fork" },
@@ -2787,7 +2808,7 @@ export class SessionHost {
         parentId: id,
         source,
         attachmentIds,
-        visualizationIds: [...artifacts],
+        visualizationIds,
         task: {
           modelPerformanceTotals: totals,
           title: forkSessionTitle(parent.title),

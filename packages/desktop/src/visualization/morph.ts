@@ -10,8 +10,6 @@ import morphdom from "morphdom";
  * actually executes it. Call once on the final chunk only.
  */
 
-const FADE_IN = "zpiWidgetFadeIn 0.3s ease both";
-
 export function applyHTML(root: HTMLElement, html: string): void {
   const next = document.createElement(root.tagName.toLowerCase());
   next.id = root.id;
@@ -25,15 +23,6 @@ export function applyHTML(root: HTMLElement, html: string): void {
     onBeforeElUpdated(from, to) {
       if (from.isEqualNode(to)) return false;
       return true;
-    },
-    onNodeAdded(node) {
-      if (node.nodeType === 1) {
-        const el = node as HTMLElement;
-        if (el.tagName !== "STYLE" && el.tagName !== "SCRIPT") {
-          el.style.animation = FADE_IN;
-        }
-      }
-      return node;
     },
   });
 }
@@ -56,7 +45,8 @@ export async function runScripts(root: HTMLElement): Promise<void> {
     for (const attr of Array.from(old.attributes)) {
       s.setAttribute(attr.name, attr.value);
     }
-    if (old.src) {
+    if (!old.src) s.textContent = old.textContent ?? "";
+    if (old.src || old.type.trim().toLowerCase() === "module") {
       const loaded = new Promise<void>((resolve, reject) => {
         s.addEventListener("load", () => resolve(), { once: true });
         s.addEventListener("error", () => reject(new Error(`Failed to load ${old.src}`)), { once: true });
@@ -64,7 +54,6 @@ export async function runScripts(root: HTMLElement): Promise<void> {
       old.parentNode?.replaceChild(s, old);
       await loaded;
     } else {
-      s.textContent = old.textContent ?? "";
       old.parentNode?.replaceChild(s, old);
     }
   }
