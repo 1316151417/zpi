@@ -1,10 +1,73 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import sharp from "sharp";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
+
+for (const fullView of [false, true])
+  test(`closing the last side chat restores painted conversations across tasks (full view: ${fullView})`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zpi-pane-close-"));
+    const server = await fakeServer((_, response) => {
+      send(response, chunk({ content: "This answer should remain visible." }));
+      done(response);
+    });
+    let app: Awaited<ReturnType<typeof launchDesktop>> | undefined;
+    try {
+      app = await launchDesktop({ dir, url: server.url, windowWidth: 1512 });
+      const page = await app.firstWindow();
+      await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
+      const editor = page.locator("main").getByLabel("消息", { exact: true });
+      const expectPainted = async () => {
+        // A compositor regression can leave layout and hit testing intact while the text is invisible.
+        for (const locator of [page.locator("main .answer p").last(), editor]) {
+          await expect(locator).toBeInViewport();
+          const clip = await locator.boundingBox();
+          if (!clip) throw Error("Missing conversation text bounds");
+          const { channels } = await sharp(await page.screenshot({ clip })).stats();
+          expect(channels[0].min, locator.toString()).toBeLessThan(160);
+        }
+      };
+      const titles = ["First paint check", "Second paint check"];
+      for (const title of titles) {
+        await page.getByLabel("新建任务", { exact: true }).first().click();
+        await expect(editor).toBeFocused();
+        await editor.fill(title);
+        await editor.press("Enter");
+        await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+        await editor.fill("Keep this draft visible");
+      }
+      await expectPainted();
+      await page.getByLabel("展开右侧栏", { exact: true }).click();
+      await page.getByRole("button", { name: "辅助对话", exact: true }).click();
+      await expect(page.locator(".side-chat-pane")).toBeVisible();
+      if (fullView) {
+        await page.getByLabel("进入完整视图", { exact: true }).click();
+        await expect(editor).toBeHidden();
+      }
+      const panel = page.locator(".right-pane");
+      await page.getByRole("tab", { name: /辅助对话/ }).hover();
+      await page.getByLabel(/关闭标签 辅助对话/).click();
+      await expect(panel).toBeHidden();
+      for (const title of titles.toReversed()) {
+        const row = page.getByTestId("session-row").filter({ hasText: title });
+        await row.getByRole("button", { name: title, exact: true }).click();
+        await expect(page.locator(".topbar-title")).toHaveText(title);
+        for (const target of [row, editor]) {
+          await target.hover();
+          await expectPainted();
+        }
+      }
+    } finally {
+      await runCleanup([
+        () => rm(dir, { recursive: true, force: true }),
+        () => server.close(),
+        () => app?.close(),
+      ]);
+    }
+  });
 
 test("switching sidebar tasks restores full-view geometry without pane opening transitions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-pane-switch-"));

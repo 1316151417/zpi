@@ -53,12 +53,12 @@ export function RightPane({
   );
   const panel = useRef<HTMLElement>(null);
   const fullView = Boolean(state.fullView);
-  const previous = useRef({ open: state.open, sessionId });
+  const previous = useRef({ open: state.open, fullView, sessionId });
   useLayoutEffect(() => {
     const before = previous.current;
-    previous.current = { open: state.open, sessionId };
-    // 任务切换直接恢复布局；完整视图不能沿用普通分栏的宽度动画。
-    if (before.sessionId !== sessionId || before.open === state.open || fullView) return;
+    previous.current = { open: state.open, fullView, sessionId };
+    // Only animate within the split layout. Closing full view also restores the hidden main panel.
+    if (before.sessionId !== sessionId || before.open === state.open || before.fullView || fullView) return;
     const element = panel.current;
     if (!element || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     // 仅显式开合沿用 ZCode 的 200ms ease-out；锁住内容宽度，避免逐帧重排。
