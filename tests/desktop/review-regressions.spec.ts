@@ -139,6 +139,41 @@ test("reading position survives immediate session switching and closing before t
   }
 });
 
+test("text paste replaces the composer selection and leaves the caret after the paste", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-selection-paste-"));
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, url: "" });
+    const page = await app.firstWindow();
+    const editor = page.getByLabel("消息", { exact: true });
+    for (const pasted of ["新内容", "撒撒"]) {
+      await editor.fill("撒撒撒尾");
+      await editor.evaluate((element, pasted) => {
+        const node = element.firstChild as Text;
+        window.getSelection()?.setBaseAndExtent(node, 3, node, 1);
+        const data = new DataTransfer();
+        data.setData("text/plain", pasted);
+        element.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+        );
+      }, pasted);
+      await expect(editor).toHaveText(`撒${pasted}尾`);
+      await expect
+        .poll(() =>
+          editor.evaluate(() => {
+            const selection = window.getSelection();
+            return [selection?.isCollapsed, selection?.focusOffset];
+          }),
+        )
+        .toEqual([true, 1 + pasted.length]);
+      await editor.pressSequentially("X");
+      await expect(editor).toHaveText(`撒${pasted}X尾`);
+    }
+  } finally {
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
+  }
+});
+
 for (const selection of [
   [1, 1],
   [0, 2],

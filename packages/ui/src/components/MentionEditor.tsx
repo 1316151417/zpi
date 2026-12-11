@@ -260,8 +260,14 @@ export const MentionEditor = forwardRef<
     }, [value, compositionVersion, commandNames, subagentNames]);
     const replaceSelection = (start: number, end: number, inserted: string) => {
       const caret = start + inserted.length;
-      pendingCaret.current = [caret, caret];
       const next = value.slice(0, start) + inserted + value.slice(end);
+      // Identical replacement text does not trigger the layout effect that applies the caret.
+      if (next === value && root.current) {
+        setSelection(root.current, caret, caret);
+        pendingCaret.current = null;
+      } else {
+        pendingCaret.current = [caret, caret];
+      }
       history.record({ text: value, selection: [start, end] }, next);
       last.current = { text: next, selection: [caret, caret] };
       onChange(next, caret);
