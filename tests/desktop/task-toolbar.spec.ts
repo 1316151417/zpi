@@ -18,6 +18,14 @@ test("uses the project sidebar and preserves searchable history", async () => {
     const search = toolbar.getByRole("button", { name: "搜索", exact: true });
     const row = page.locator(`.recent-sessions [data-session-id="${session.id}"]`);
     await expect(row).toBeVisible();
+    await expect(search).toHaveCount(0);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "界面设置", exact: true }).click();
+    const toggle = page.getByRole("checkbox", { name: "显示搜索按钮", exact: true });
+    await expect(toggle).not.toBeChecked();
+    await toggle.check();
+    await page.getByLabel("关闭设置").click();
+    await expect(search).toBeVisible();
     for (const organizeBy of ["grouped", "chronological"]) {
       await page.evaluate((value) => {
         localStorage.setItem("zpi.sidebarTaskPreferences", JSON.stringify({ organizeBy: value }));
@@ -41,6 +49,14 @@ test("uses the project sidebar and preserves searchable history", async () => {
     await expect(dialog.getByRole("group", { name: "最近任务" }).getByRole("option").first()).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(search).toBeFocused();
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "界面设置", exact: true }).click();
+    await toggle.uncheck();
+    await page.getByLabel("关闭设置").click();
+    await expect(search).toHaveCount(0);
+    await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+    await expect(dialog.getByRole("combobox")).toBeFocused();
+    await page.keyboard.press("Escape");
     await row.locator(".session-name").click();
     await expect(page.getByTestId("run")).toHaveCount(1);
   } finally {

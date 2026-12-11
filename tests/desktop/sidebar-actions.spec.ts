@@ -242,7 +242,7 @@ test("sidebar headings match ZCode hover states and dimensions; project menu onl
     await menu.getByRole("menuitem", { name: "从侧栏移除", exact: true }).click();
     await expect(projectRow).toHaveCount(0);
     await expect(page.locator(".recent-sessions .session-row")).toHaveCount(0);
-    await page.getByTestId("sidebar-search-open").click();
+    await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
     const search = page.getByRole("dialog", { name: "搜索任务", exact: true });
     await search.getByRole("combobox").fill("项目任务");
     await expect(search.getByRole("option", { name: /项目任务/ }).first()).toBeVisible();
@@ -254,7 +254,10 @@ test("sidebar headings match ZCode hover states and dimensions; project menu onl
     await projectHeader.getByLabel("添加项目", { exact: true }).click();
     await expect(projectRow).toHaveCount(1);
     await expect(
-      page.locator(".projects").getByRole("button", { name: "项目任务", exact: true }),
+      page
+        .locator(".projects")
+        .getByTestId("session-row")
+        .getByRole("button", { name: "项目任务", exact: true }),
     ).toBeVisible();
     await expect(page.locator(".recent-sessions .session-row")).toHaveCount(0);
     await page.evaluate(() => window.zpi.updatePreferences({ theme: "dark", fontSize: 18 }));
@@ -341,11 +344,11 @@ test("tasks appear in one section and return to their original group after unpin
     app = await launchDesktop({ dir, project, url: server.url });
     let page = await app.firstWindow();
     const expectGroup = async (title: string, group: string) => {
-      await expect(page.locator(".sidebar").getByRole("button", { name: title, exact: true })).toHaveCount(1);
+      const taskName = (section: string) =>
+        page.locator(section).getByTestId("session-row").getByRole("button", { name: title, exact: true });
+      await expect(taskName(".sidebar")).toHaveCount(1);
       for (const section of [".projects", ".recent-sessions", ".pinned-tasks"]) {
-        await expect(page.locator(section).getByRole("button", { name: title, exact: true })).toHaveCount(
-          section === group ? 1 : 0,
-        );
+        await expect(taskName(section)).toHaveCount(section === group ? 1 : 0);
       }
     };
     await page.getByLabel("添加项目", { exact: true }).click();
@@ -517,7 +520,7 @@ test("task controls follow native hover even when React misses mouseleave, and r
     await expect(row).toBeVisible();
     await expect(time).toHaveCount(0);
     await openAppearance();
-    const labels = ["显示发送按钮", "显示上下文占用", "显示耗时与用量", "显示任务更新时间"];
+    const labels = ["显示发送按钮", "显示上下文占用", "显示耗时与用量", "显示任务更新时间", "显示搜索按钮"];
     const chatOptions = settings.locator(".settings-group").filter({ hasText: "显示任务更新时间" });
     await expect(chatOptions.locator(".settings-label strong")).toHaveText(labels);
     await expect(chatOptions.locator("input:checked")).toHaveCount(0);

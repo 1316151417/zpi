@@ -22,21 +22,25 @@ it("reopens settings and drafts from disk without touching legacy public files",
     settings.updatePreferences({ theme: "dark", showModelPerformance: true });
     const saved = state.getSetting<SettingsData>("app");
     if (!saved) throw new Error("Expected saved settings");
-    const { interactionBehavior, showTaskUpdateTime, ...legacyPreferences } = saved.interface;
+    const { interactionBehavior, showTaskUpdateTime, showSearchButton, ...legacyPreferences } =
+      saved.interface;
     expect(interactionBehavior).toBe("immediate");
     expect(showTaskUpdateTime).toBe(false);
+    expect(showSearchButton).toBe(false);
     state.setSetting("app", { ...saved, interface: legacyPreferences });
     const restored = new SettingsStore(root, encryption, state);
     expect(restored.get().interface).toMatchObject({
       interactionBehavior: "immediate",
       showModelPerformance: true,
       showTaskUpdateTime: false,
+      showSearchButton: false,
     });
     state.setSetting("app", { ...saved, interface: { ...legacyPreferences, interactionBehavior: "queue" } });
     const migrated = new SettingsStore(root, encryption, state);
     expect(migrated.get().interface.interactionBehavior).toBe("immediate");
     expect(() => migrated.updatePreferences({ interactionBehavior: "queue" as never })).toThrow();
-    migrated.updatePreferences({ interactionBehavior: "guide" });
+    expect(() => migrated.updatePreferences({ showSearchButton: "yes" as never })).toThrow();
+    migrated.updatePreferences({ interactionBehavior: "guide", showSearchButton: true });
     expect(() => restored.updatePreferences({ interactionBehavior: "unsupported" as never })).toThrow();
     const draft = {
       text: "Saved draft",
@@ -52,6 +56,7 @@ it("reopens settings and drafts from disk without touching legacy public files",
     expect(new SettingsStore(root, encryption, state).get().interface).toMatchObject({
       theme: "dark",
       interactionBehavior: "guide",
+      showSearchButton: true,
     });
     expect(new DraftStore(state).get(task.id)).toEqual(draft);
     for (const file of ["settings.json", "projects.json"])

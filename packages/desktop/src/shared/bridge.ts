@@ -127,6 +127,7 @@ export interface InterfacePreferences {
   showContextUsage: boolean;
   showModelPerformance: boolean;
   showTaskUpdateTime: boolean;
+  showSearchButton: boolean;
   notificationEnabled: boolean;
   notificationSoundEnabled: boolean;
   sidebarCollapsed: boolean;

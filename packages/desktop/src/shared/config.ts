@@ -68,6 +68,7 @@ export const defaultPreferences: InterfacePreferences = {
   showContextUsage: false,
   showModelPerformance: false,
   showTaskUpdateTime: false,
+  showSearchButton: false,
   notificationEnabled: true,
   notificationSoundEnabled: true,
   sidebarCollapsed: false,

@@ -642,6 +642,11 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                             "显示任务更新时间",
                             "在侧栏任务名称右侧显示距上次更新的时间，例如「1分」或「4小时」。",
                           ],
+                          [
+                            "showSearchButton",
+                            "显示搜索按钮",
+                            "在侧栏「任务列表」右侧显示搜索按钮。隐藏后仍可用快捷键搜索任务。",
+                          ],
                         ] as const
                       ).map(([field, label, description]) => (
                         <div className="settings-row" key={field}>

@@ -9,6 +9,7 @@ import { seedHistory } from "../history-fixture.ts";
 
 const search = (page: Page) => page.getByRole("dialog", { name: "搜索任务", exact: true });
 const input = (page: Page) => search(page).getByRole("combobox");
+const searchShortcut = `${process.platform === "darwin" ? "Meta" : "Control"}+k`;
 
 test("sidebar task search supports keyboard navigation, history and old-message jumps", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-task-search-")),
@@ -32,7 +33,8 @@ test("sidebar task search supports keyboard navigation, history and old-message 
       },
       { older: older.id, recent: recent.id, unassigned: unassigned.id },
     );
-    await page.getByRole("button", { name: "搜索", exact: true }).click();
+    const editor = page.getByLabel("消息", { exact: true });
+    await editor.press(searchShortcut);
     await expect(input(page)).toBeFocused();
     await expect(input(page)).toHaveAttribute("placeholder", "搜索任务");
     await expect(search(page).getByRole("tablist")).toHaveCount(0);
@@ -53,8 +55,8 @@ test("sidebar task search supports keyboard navigation, history and old-message 
     await expect(search(page).locator("mark").first()).toHaveText("searchable");
     await input(page).press("Escape");
     await expect(search(page)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "搜索", exact: true })).toBeFocused();
-    await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+    await expect(editor).toBeFocused();
+    await page.keyboard.press(searchShortcut);
     await input(page).fill("最终回复 0");
     await expect(search(page).getByRole("option")).toHaveCount(2);
     await page.screenshot({ path: "test-results/task-search-light.png" });
@@ -78,7 +80,7 @@ test("sidebar task search supports keyboard navigation, history and old-message 
       .toEqual(["最终回复 0"]);
     await expect(page.getByTestId("run").first()).toHaveAttribute("data-run-id", "run-0");
     await page.keyboard.press("Escape");
-    await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+    await page.keyboard.press(searchShortcut);
     await expect(input(page)).toHaveValue("");
     await expect(search(page).getByRole("option").filter({ hasText: "Other draft directory" })).toBeVisible();
     await expect(search(page).getByRole("option").filter({ hasText: "Old searchable task" })).toHaveCount(0);
@@ -94,7 +96,7 @@ test("sidebar task search supports keyboard navigation, history and old-message 
     await expect(search(page).getByText("搜索历史", { exact: true })).toHaveCount(0);
     await input(page).fill("设置");
     await expect(search(page).getByText("暂无相关结果")).toBeVisible();
-    await input(page).press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+    await input(page).press(searchShortcut);
     await expect(input(page)).toBeFocused();
     await input(page).press("Escape");
     await expect(search(page)).toHaveCount(0);
@@ -113,7 +115,7 @@ test("task search shows all matching tasks, handles literal prefixes and dismiss
   try {
     app = await launchDesktop({ dir, url: "" });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "搜索", exact: true }).click();
+    await page.getByLabel("消息", { exact: true }).press(searchShortcut);
     await input(page).fill("历史标题");
     await expect(search(page).getByRole("option")).toHaveCount(6);
     await page.evaluate((id) => window.zpi.renameSession(id, "#实时任务"), seeds[0].id);
@@ -137,7 +139,7 @@ test("task search shows all matching tasks, handles literal prefixes and dismiss
     await expect(search(page)).toBeVisible();
     await input(page).press("Escape");
     await expect(search(page)).toHaveCount(0);
-    await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);
+    await page.keyboard.press(searchShortcut);
     await input(page).fill("#实时任务");
     await expect(search(page).getByRole("option")).toHaveCount(1);
     await input(page).press("Enter");

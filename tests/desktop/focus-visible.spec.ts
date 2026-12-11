@@ -23,6 +23,8 @@ test("buttons, switches and fields use their own keyboard focus cues in both the
   try {
     app = await launchDesktop({ dir, url: "" });
     const page = await app.firstWindow();
+    await page.evaluate(() => window.zpi.updatePreferences({ showSearchButton: true }));
+    await page.reload();
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
       const ring = {

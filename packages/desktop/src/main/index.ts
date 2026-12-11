@@ -1194,6 +1194,7 @@ async function launch(): Promise<void> {
               "showContextUsage",
               "showModelPerformance",
               "showTaskUpdateTime",
+              "showSearchButton",
               "notificationEnabled",
               "notificationSoundEnabled",
               "sidebarCollapsed",

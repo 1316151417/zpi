@@ -608,7 +608,10 @@ export function App() {
                 </button>
               </div>
               <div className="sidebar-task-list-region" data-testid="sidebar-task-list-region">
-                <TaskListHeader onSearch={openSearch} searchShortcut={shortcutHint("search")} />
+                <TaskListHeader
+                  onSearch={prefs?.showSearchButton ? openSearch : undefined}
+                  searchShortcut={shortcutHint("search")}
+                />
                 <div className="sidebar-sections">
                   {pinned.length > 0 && (
                     <section className="pinned-tasks" aria-label="置顶任务">
