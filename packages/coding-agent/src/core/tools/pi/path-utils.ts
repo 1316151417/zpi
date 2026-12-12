@@ -35,15 +35,17 @@ export async function pathExists(filePath: string): Promise<boolean> {
  * Handles ~ expansion and absolute paths.
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
-  return resolvePath(filePath, cwd, { normalizeUnicodeSpaces: true, stripAtPrefix: true });
+  return resolvePath(filePath, cwd, { stripAtPrefix: true });
 }
 
 export async function resolveReadPathAsync(filePath: string, cwd: string): Promise<string> {
-  const resolved = resolveToCwd(filePath, cwd);
+  const literal = resolveToCwd(filePath, cwd);
+  if (await pathExists(literal)) return literal;
 
-  if (await pathExists(resolved)) {
-    return resolved;
-  }
+  // Space variants can name distinct files. Use the compatibility lookup only
+  // for reads after trying the exact name, never to choose a mutation target.
+  const resolved = resolvePath(filePath, cwd, { normalizeUnicodeSpaces: true, stripAtPrefix: true });
+  if (resolved !== literal && (await pathExists(resolved))) return resolved;
 
   // Try macOS AM/PM variant (narrow no-break space before AM/PM)
   const amPmVariant = tryMacOSScreenshotPath(resolved);
@@ -69,5 +71,5 @@ export async function resolveReadPathAsync(filePath: string, cwd: string): Promi
     return nfdCurlyVariant;
   }
 
-  return resolved;
+  return literal;
 }
