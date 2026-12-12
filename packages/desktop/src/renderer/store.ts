@@ -491,12 +491,18 @@ export async function refreshSuggestions(id: string, current = () => true): Prom
     if (suggestionRequests.get(id) === request) suggestionRequests.delete(id);
   }
 }
+let requestedRefresh = 0;
+let appliedRefresh = 0;
 export async function refresh(): Promise<void> {
+  const request = ++requestedRefresh;
   const [projects, recent, settings] = await Promise.all([
     window.zpi.listProjects().then(unwrap),
     window.zpi.listRecentSessions().then(unwrap),
     window.zpi.getSettings().then(unwrap),
   ]);
+  // A newer failure must not discard a usable snapshot, but a newer success supersedes it.
+  if (request < appliedRefresh) return;
+  appliedRefresh = request;
   const records = recent.filter((record) => !deletedSessionIds.has(record.id));
   const parentIds = new Set(records.map((record) => record.id));
   records.push(

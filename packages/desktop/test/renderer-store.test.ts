@@ -502,6 +502,35 @@ it("drains a full frame event budget even when animation frames have not run", a
   f.unsubscribe();
 });
 
+it.each([false, true])(
+  "keeps the latest successful task list when refreshes overlap (failure=%s)",
+  async (failure) => {
+    const f = await setup();
+    const gate = deferred();
+    f.bridge.listRecentSessions.mockImplementationOnce(async () => {
+      await gate.promise;
+      return { ok: true, value: [{ ...f.session, title: "first rename" }] };
+    });
+    const earlier = f.store.refresh();
+    if (failure) {
+      f.bridge.listRecentSessions.mockRejectedValueOnce(new Error("list unavailable"));
+      await expect(f.store.refresh()).rejects.toThrow("list unavailable");
+    } else {
+      f.bridge.listRecentSessions.mockResolvedValueOnce({
+        ok: true,
+        value: [{ ...f.session, title: "latest" }],
+      });
+      await f.store.refresh();
+    }
+    gate.resolve();
+    await earlier;
+    expect(f.store.useStore.getState().sessions.get(f.session.id)?.title).toBe(
+      failure ? "first rename" : "latest",
+    );
+    f.unsubscribe();
+  },
+);
+
 it("late list snapshots preserve newer activity and running facts while applying metadata", async () => {
   const f = await setup();
   const gate = deferred();
