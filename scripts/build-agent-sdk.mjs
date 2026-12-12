@@ -75,7 +75,7 @@ try {
             manifest = manifests.get(name);
           if (!manifest) throw new Error(`Unknown SDK type dependency: ${name}`);
           let target = manifest.exports[subpath.length ? `./${subpath.join("/")}` : "."];
-          if (typeof target !== "string") target = target.development;
+          if (typeof target !== "string") target = target["zpi-source"];
           const file = join(types, manifest.directory, target.replace(/\.tsx?$/, ".js"));
           const importPath = relative(dirname(path), file).replaceAll("\\", "/");
           return `${quote}${importPath.startsWith(".") ? importPath : `./${importPath}`}${quote}`;

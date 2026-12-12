@@ -15,7 +15,7 @@
     "types": ["node"],
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "customConditions": ["development"]
+    "customConditions": ["zpi-source", "development"]
   },
   "include": [
     "packages/**/*.ts",

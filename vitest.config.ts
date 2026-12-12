@@ -32,6 +32,8 @@ export default defineConfig({
     globalSetup: "./tests/safety-check.ts",
     projects: [
       {
+        // Match Vitest’s Node conditions and load workspace sources before an SDK build exists.
+        ssr: { resolve: { conditions: ["zpi-source", "node", "development|production"] } },
         test: {
           name: "node",
           include: ["packages/*/test/**/*.test.ts"],

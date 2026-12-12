@@ -5,12 +5,12 @@
   "description": "TypeScript Agent SDK for ZPI with a Claude-compatible public API",
   "exports": {
     ".": {
-      "development": "./src/index.ts",
+      "zpi-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
     "./host": {
-      "development": "./src/host.ts",
+      "zpi-source": "./src/host.ts",
       "types": "./dist/host.d.ts",
       "import": "./dist/host.js"
     }

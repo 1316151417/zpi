@@ -30,7 +30,7 @@ function execute(project, phase, extra = []) {
     ...(project === "zcode" ? [reference] : []),
     ...extra,
   ];
-  if (project !== "zcode") args.unshift("--conditions=development", "--import", "tsx");
+  if (project !== "zcode") args.unshift("--conditions=zpi-source", "--import", "tsx");
   const result = spawnSync(process.execPath, args, {
     cwd: root,
     stdio: "inherit",
