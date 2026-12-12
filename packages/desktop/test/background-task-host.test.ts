@@ -1,6 +1,6 @@
 import { TaskControls } from "@zpi-dev/builtin-plugins/tasks/controls";
 import { SessionManager } from "@zpi-dev/coding-agent";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
@@ -138,6 +138,71 @@ test("completion wakes an idle owner with a model-only task notification", async
   expect(snapshot.runs.at(-1)).toMatchObject({ subagentNotification: { agentType: "bash" } });
   expect(JSON.stringify(f.server.requests.at(-1))).toContain("task-notification");
 });
+
+test.each(["idle", "active"])(
+  "a failed %s Bash notification wake survives restart and is accepted once",
+  async (state) => {
+    const f = await fixture();
+    const id = f.session.id;
+    const start = f.host.startRun.bind(f.host);
+    const attempts: string[] = [];
+    const intercepted = vi.spyOn(f.host, "startRun").mockImplementation(async (input, ...args) => {
+      if (!input.subagentNotification) return start(input, ...args);
+      attempts.push(input.deliveryId ?? "");
+      throw new Error("model temporarily unavailable");
+    });
+    const deliver = () =>
+      f.host.plugins.inbox.deliver(
+        {
+          parentSessionId: id,
+          agentId: "exec_job",
+          agentType: "bash",
+          description: "Build",
+          status: "completed",
+          result: "PENDING_BUILD_RESULT",
+        },
+        undefined,
+        true,
+      );
+    const deliveries: Promise<void>[] = [];
+    const off = f.host.subscribe(({ event }) => {
+      if (state === "active" && event.type === "started") deliveries.push(deliver());
+    });
+    try {
+      await run(f, "Build");
+      if (state === "idle") deliveries.push(deliver());
+      await Promise.allSettled(deliveries);
+      await expect.poll(() => attempts).toHaveLength(1);
+      expect(attempts[0]).toBeTruthy();
+    } finally {
+      off();
+      intercepted.mockRestore();
+    }
+    const pending = f.settings.state.getRuntime(id, "subagent_inbox")[0]?.data;
+    expect(pending).toMatchObject([
+      { deliveryId: attempts[0], text: expect.stringContaining("PENDING_BUILD_RESULT") },
+    ]);
+    await f.host.close();
+    const settings = new SettingsStore(f.dir, codec);
+    const restored = new SessionHost(f.dir, settings, f.resources, f.workspace);
+    cleanup.push(() => restored.close());
+    await restored.init();
+    expect(restored.activeRuns.size).toBe(0);
+    await restored.startRun({ sessionId: id, text: "Continue" });
+    await restored.activeRuns.get(id)?.done;
+    await expect.poll(() => settings.state.getRuntime(id, "subagent_inbox")[0]?.data).toEqual([]);
+    await restored.activeRuns.get(id)?.done;
+    expect(
+      restored.sessions
+        .get(id)
+        ?.messages.filter((message) => message.role === "user" && message.inputId === attempts[0]),
+    ).toHaveLength(1);
+    expect(JSON.stringify(f.server.requests.at(-1))).toContain("PENDING_BUILD_RESULT");
+    expect(
+      restored.getSessionSnapshot(id).view.runs.filter((item) => item.subagentNotification),
+    ).toHaveLength(1);
+  },
+);
 
 test("archive stops a live service before hiding its session", async () => {
   const f = await fixture((body, response) => {

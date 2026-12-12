@@ -16,6 +16,7 @@ function modelText(input: PluginInput, runId?: string) {
 export class CollaborationInbox {
   private readonly pending = new Map<string, PluginInput[]>();
   private readonly offered = new WeakMap<PluginRun, Set<PluginInput>>();
+  private readonly waking = new WeakMap<PluginRun, PluginInput>();
   private readonly ports: Pick<BuiltinPluginPorts, "storage" | "sessions" | "error">;
   private readonly isChild: (id: string) => boolean;
   constructor(
@@ -57,9 +58,13 @@ export class CollaborationInbox {
     if (inbox.length) this.pending.set(id, inbox);
     if (inbox.length !== queued.length) this.save(id);
   }
-  followUp(id: string): PluginInput[] {
-    return (this.pending.get(id) ?? []).filter(
-      (input) => !input.subagentNotification || input.backgroundNotification,
+  followUp(id: string, run?: PluginRun): PluginInput[] {
+    const inbox = this.pending.get(id) ?? [];
+    const wake = run && this.waking.get(run);
+    // A failed preparation must not start an unbounded series of notification turns.
+    const unaccepted = wake && inbox.includes(wake);
+    return inbox.filter(
+      (input) => !input.subagentNotification || (input.backgroundNotification && !unaccepted),
     );
   }
   forget(id: string): void {
@@ -82,6 +87,7 @@ export class CollaborationInbox {
     for (const input of this.pending.get(id) ?? []) {
       if (
         !offered.has(input) &&
+        this.waking.get(run) !== input &&
         (!input.backgroundNotification || toolBoundary) &&
         run.session.steer(modelText(input, run.runId), {
           fromInbox: true,
@@ -103,16 +109,25 @@ export class CollaborationInbox {
     this.save(id);
   }
 
+  async wake(input: PluginInput) {
+    const id = input.sessionId;
+    if (!this.pending.get(id)?.includes(input)) return;
+    const active = this.ports.sessions.active(id);
+    if (active) return this.offer(id, active);
+    // The host reserves the new run synchronously. Keep its input queued until message_end.
+    const started = this.ports.sessions.run({ ...input, text: modelText(input) }, this.isChild(id));
+    const run = this.ports.sessions.active(id);
+    if (run) this.waking.set(run, input);
+    await started;
+  }
+
   wakeAfterInput(input: PluginInput) {
     const id = input.sessionId;
     // Commit delivery independently of starting another parent turn. The child may finish
     // while send-now is still settling the old tool batch and holds the input queue.
     void this.ports.sessions
       .deliverAfterInput(id, async () => {
-        if (!this.pending.get(id)?.includes(input) || this.ports.sessions.closed(id)) return;
-        const active = this.ports.sessions.active(id);
-        if (active) this.offer(id, active);
-        else await this.ports.sessions.run({ ...input, text: modelText(input) }, this.isChild(id));
+        if (!this.ports.sessions.closed(id)) await this.wake(input);
       })
       .catch((error) => this.ports.error("subagent.delivery", error, { sessionId: id }));
   }
@@ -167,16 +182,15 @@ export class CollaborationInbox {
       },
     };
     const active = this.ports.sessions.active(parentId);
-    if (backgroundNotification && !active) {
-      await this.ports.sessions.run(input, !!this.isChild(parentId));
-      return;
-    }
     const inbox = this.pending.get(parentId) ?? [];
     inbox.push(input);
     this.pending.set(parentId, inbox);
     // Acceptance is durable and independent of starting a model turn.
     this.save(parentId);
     if (active) this.offer(parentId, active);
-    if (promotedCompletion && (!active || active.aborted)) this.wakeAfterInput(input);
+    if (wakeParent && (!active || active.aborted)) {
+      if (backgroundNotification && this.isChild(parentId)) await this.wake(input);
+      else this.wakeAfterInput(input);
+    }
   }
 }

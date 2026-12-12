@@ -2,8 +2,14 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assembleSession, createCodingTools, type PluginSnapshot } from "@zpi-dev/coding-agent";
+import {
+  assembleSession,
+  createCodingTools,
+  type PluginSnapshot,
+  SessionManager,
+} from "@zpi-dev/coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
+import { deferred, fakeModel } from "../../../tests/fake-server.ts";
 import { desktopPluginManifests } from "../src/index.ts";
 import type { BuiltinPluginPorts, PluginConfiguration, PluginSessionRecord } from "../src/ports.ts";
 import { BuiltinPluginRuntime } from "../src/runtime.ts";
@@ -254,6 +260,153 @@ test("a late child result is durable while the parent's current run is cancelled
   );
   expect(ports.sessions.run).not.toHaveBeenCalled();
 });
+
+const bashResult = {
+  parentSessionId: "owner",
+  agentId: "exec_job",
+  agentType: "bash",
+  description: "Build",
+  status: "completed" as const,
+  result: "Build finished",
+};
+
+test("a Bash wake that never accepted its input cannot feed or reschedule itself", async () => {
+  const { runtime, ports } = await fixture();
+  const wake = { runId: "wake", done: Promise.resolve(), session: { steer: vi.fn(() => true) } };
+  const active = vi.spyOn(ports.sessions, "active");
+  vi.mocked(ports.sessions.run).mockImplementationOnce(async () => {
+    active.mockReturnValue(wake);
+  });
+  await runtime.inbox.deliver(bashResult, undefined, true);
+  expect(ports.sessions.run).toHaveBeenCalledTimes(1);
+  const [input] = vi.mocked(ports.sessions.run).mock.calls[0];
+  expect(runtime.inbox.followUp("owner")).toMatchObject([{ deliveryId: input.deliveryId }]);
+  runtime.inbox.offer("owner", wake, true);
+  expect(wake.session.steer).not.toHaveBeenCalled();
+  expect(runtime.settle("owner", wake, { status: "error", endedAt: 3 }, String)).toBeUndefined();
+  const next = { runId: "user", done: Promise.resolve() };
+  const later = runtime.settle("owner", next, { status: "completed", endedAt: 5 }, String);
+  expect(later?.input.deliveryId).toBe(input.deliveryId);
+  runtime.inbox.acknowledge("owner", input.text, input.deliveryId);
+  active.mockReturnValue(undefined);
+  runtime.continueRun("owner", later);
+  expect(ports.sessions.run).toHaveBeenCalledTimes(1);
+  expect(runtime.inbox.followUp("owner")).toEqual([]);
+});
+
+test.each(["running", "aborted"])("a Bash continuation respects the %s child at handoff", async (state) => {
+  const { runtime, ports, records } = await fixture();
+  records.set("child", { id: "child", parentSessionId: "owner", projectId: null, title: "Child" });
+  const child = vi.spyOn(runtime.collaboration, "taskForChild");
+  const task = {
+    agentId: "agent",
+    childSessionId: "child",
+    parentSessionId: "owner",
+    parentToolCallId: "tool",
+    agentType: "Explore",
+    description: "Explore",
+    color: "blue",
+    background: true,
+    status: "running" as const,
+    startedAt: 1,
+    modelLabel: "model",
+    totalToolUseCount: 0,
+    totalTokens: 0,
+  };
+  child.mockReturnValue(task);
+  const turn = { runId: "child-turn", done: Promise.resolve() };
+  const active = vi.spyOn(ports.sessions, "active").mockReturnValue(turn);
+  await runtime.inbox.deliver({ ...bashResult, parentSessionId: "child" }, undefined, true);
+  const continuation = runtime.settle("child", turn, { status: "completed", endedAt: 2 }, String);
+  expect(continuation?.childAgentId).toBe("agent");
+  active.mockReturnValue(undefined);
+  if (state === "aborted") child.mockReturnValue({ ...task, status: "aborted" });
+  runtime.continueRun("child", continuation);
+  if (state === "aborted") expect(ports.sessions.run).not.toHaveBeenCalled();
+  else
+    expect(ports.sessions.run).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryId: continuation?.input.deliveryId }),
+      true,
+    );
+  expect(runtime.inbox.followUp("child")).toHaveLength(1);
+});
+
+test.each(["reserve", "prepare"])(
+  "a child Bash continuation failing to %s settles its owning job",
+  async (stage) => {
+    const { runtime, ports, records, directory } = await fixture();
+    records.set("child", { id: "child", parentSessionId: "owner", projectId: null, title: "Child" });
+    vi.spyOn(ports.models, "selection").mockReturnValue({
+      provider: "test",
+      modelId: "test",
+      reasoning: "none",
+    });
+    const finish = deferred();
+    const turn = { runId: "child-turn", done: finish.promise };
+    let running: typeof turn | undefined;
+    vi.spyOn(ports.sessions, "active").mockImplementation((id) => (id === "child" ? running : undefined));
+    vi.mocked(ports.sessions.run).mockImplementation(async (input) => {
+      if (!input.subagentNotification) {
+        running = turn;
+        return;
+      }
+      if (stage === "prepare") {
+        // SessionHost releases the reserved run before rejecting asynchronous initialization.
+        const preparation = deferred();
+        running = { runId: "preparing", done: preparation.promise };
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        running = undefined;
+        preparation.resolve();
+      }
+      await Promise.reject(new Error("cannot start follow-up"));
+    });
+    try {
+      const agent = runtime.collaboration.tools("owner").find((tool) => tool.name === "Agent");
+      if (!agent) throw new Error("Missing Agent");
+      await agent.execute(
+        "call",
+        { description: "Search", prompt: "Inspect files", run_in_background: true },
+        undefined,
+        undefined,
+        {
+          cwd: directory,
+          model: fakeModel(""),
+          sessionManager: SessionManager.inMemory(),
+          isIdle: () => false,
+          getSystemPrompt: () => "",
+        },
+      );
+      await runtime.inbox.deliver({ ...bashResult, parentSessionId: "child" }, undefined, true);
+      const continuation = runtime.settle("child", turn, { status: "completed", endedAt: 2 }, String);
+      running = undefined;
+      runtime.continueRun("child", continuation);
+      finish.resolve();
+      await vi.waitFor(() => expect(ports.error).toHaveBeenCalled());
+      await runtime.collaboration.stopAll("owner");
+      expect(ports.publish).toHaveBeenCalledWith(
+        "owner",
+        "subagents",
+        expect.objectContaining({
+          task: expect.objectContaining({
+            status: "error",
+            error: expect.stringContaining("cannot start follow-up"),
+          }),
+        }),
+      );
+      expect(ports.storage.setRuntime).toHaveBeenCalledWith(
+        "owner",
+        "subagent_inbox",
+        "inbox",
+        [expect.objectContaining({ text: expect.stringContaining("cannot start follow-up") })],
+        "queued",
+      );
+      expect(runtime.inbox.followUp("child")).toHaveLength(1);
+    } finally {
+      running = undefined;
+      finish.resolve();
+    }
+  },
+);
 
 test("child settlement retains the host's durable-storage diagnostic after publication fails", async () => {
   const { runtime } = await fixture();

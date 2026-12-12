@@ -63,6 +63,7 @@ export class BuiltinPluginRuntime {
   readonly inbox: CollaborationInbox;
   readonly taskControl: SdkTaskControl;
   private readonly parentInstructions = new Map<string, string[]>();
+  private readonly childStarts = new Map<string, Promise<void>>();
   private readonly web: WebTools;
   private readonly ports: BuiltinPluginPorts;
 
@@ -181,7 +182,12 @@ export class BuiltinPluginRuntime {
         run: async (id, prompt) => {
           if (sessions.get(id)?.archivedAt != null) throw new Error("busy: 子智能体已归档");
           await sessions.run({ sessionId: id, text: prompt }, true);
-          while (sessions.active(id)) await sessions.active(id)?.done;
+          for (;;) {
+            // A failed initialization can release the active run before reporting its error.
+            const pending = this.childStarts.get(id) ?? sessions.active(id)?.done;
+            if (!pending) break;
+            await pending;
+          }
         },
         canBackground: (id) => {
           const run = sessions.active(id);
@@ -434,7 +440,7 @@ export class BuiltinPluginRuntime {
     output: { status: SubagentTask["status"]; endedAt: number; message?: string; result?: string },
     storageFailure: (error: unknown, source: string) => string,
   ): Continuation | undefined {
-    const inbox = this.inbox.followUp(id);
+    const inbox = this.inbox.followUp(id, run);
     const continueInbox =
       inbox.length > 0 &&
       !run.aborted &&
@@ -470,20 +476,40 @@ export class BuiltinPluginRuntime {
   continueRun(id: string, continuation?: Continuation): void {
     if (!continuation || this.ports.sessions.blocked(id)) return;
     const { input, childAgentId } = continuation;
-    if (input.backgroundNotification && input.agentMessageKind === "notification") {
+    if (input.backgroundNotification && childAgentId === undefined) {
       this.inbox.wakeAfterInput(input);
       return;
     }
-    this.inbox.acknowledge(id, input.text);
-    void this.ports.sessions.run(input, childAgentId !== undefined).catch((error) => {
+    // The child's owner waits for consecutive runs. Reserve its continuation before releasing run.done.
+    if (childAgentId !== undefined) {
+      const owner = this.collaboration.taskForChild(id);
+      if (owner?.agentId !== childAgentId || owner.status !== "running") return;
+    }
+    if (!input.backgroundNotification) this.inbox.acknowledge(id, input.text, input.deliveryId);
+    const started = input.backgroundNotification
+      ? this.inbox.wake(input)
+      : this.ports.sessions.run(input, childAgentId !== undefined);
+    const completion: Promise<void> = started.catch((error) => {
       this.ports.error("subagent.delivery", error, { sessionId: id });
-      if (childAgentId !== undefined)
+      if (
+        childAgentId !== undefined &&
+        this.childStarts.get(id) === completion &&
+        !this.ports.sessions.active(id) &&
+        this.collaboration.taskForChild(id)?.status === "running"
+      )
         this.collaboration.update(childAgentId, {
           status: "error",
           error: String(error),
           endedAt: Date.now(),
         });
     });
+    if (childAgentId !== undefined) {
+      this.childStarts.set(id, completion);
+      const release = () => {
+        if (this.childStarts.get(id) === completion) this.childStarts.delete(id);
+      };
+      void completion.then(release, release);
+    }
   }
   async stopSession(id: string): Promise<void> {
     await Promise.all([
