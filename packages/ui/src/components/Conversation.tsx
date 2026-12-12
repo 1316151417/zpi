@@ -1096,6 +1096,7 @@ export function Conversation({
   useLayoutEffect(
     () => () => {
       if (findFrame.current !== undefined) cancelAnimationFrame(findFrame.current);
+      findFrame.current = undefined;
     },
     [sessionId, findQuery, findRequest?.navigationId],
   );
@@ -1157,7 +1158,9 @@ export function Conversation({
       };
       if (content) {
         content.dispatchEvent(new Event("zpi-reveal-user-message"));
+        if (findFrame.current !== undefined) cancelAnimationFrame(findFrame.current);
         findFrame.current = requestAnimationFrame(() => {
+          findFrame.current = undefined;
           if (navigation !== scrollNavigation.current || !root.contains(content)) return;
           if (content.contains(range.startContainer)) scroll();
         });
@@ -1344,20 +1347,27 @@ export function Conversation({
         navigatorJumpFrame.current = undefined;
       }
       readingReady.current = true;
-      // At the top of the conversation an upward gesture has nothing to reveal.
-      if (event.deltaY >= 0 || root.scrollTop <= 0) return;
+      const up = event.deltaY < 0;
+      if (!up && (!event.deltaY || findFrame.current === undefined)) return;
+      if (up ? root.scrollTop <= 0 : root.scrollTop + root.clientHeight >= root.scrollHeight) return;
       for (
         let node = event.target instanceof Element ? event.target : null;
         node && node !== root;
         node = node.parentElement
       ) {
         // An inner scroller still holding content consumes the gesture first.
-        if (node.scrollTop > 0 && node.scrollHeight > node.clientHeight + 1) {
+        const canScroll = up ? node.scrollTop > 0 : node.scrollTop + node.clientHeight < node.scrollHeight;
+        if (canScroll && node.scrollHeight > node.clientHeight + 1) {
           const overflow = getComputedStyle(node).overflowY;
           if (overflow === "auto" || overflow === "scroll") return;
         }
       }
-      following.current = false;
+      // A wheel gesture in the conversation supersedes the pending find alignment.
+      if (findFrame.current !== undefined) {
+        cancelAnimationFrame(findFrame.current);
+        findFrame.current = undefined;
+      }
+      if (up) following.current = false;
     };
     root.addEventListener("wheel", wheel, { passive: true });
     return () => root.removeEventListener("wheel", wheel);

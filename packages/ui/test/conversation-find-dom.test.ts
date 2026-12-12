@@ -337,7 +337,7 @@ it("does not publish a previous session's delayed history failure", async () => 
   expect(container.textContent).not.toContain("late failure from a");
 });
 
-it.each(["keep", "session", "close", "latest", "query"])(
+it.each(["keep", "session", "close", "latest", "query", "wheel up", "wheel down", "nested wheel"])(
   "only a current find hit may scroll after expanding a message (%s)",
   async (action) => {
     vi.useFakeTimers();
@@ -386,13 +386,24 @@ it.each(["keep", "session", "close", "latest", "query"])(
       if (action === "session") await render("b", "needle");
       if (action === "close") await render("a", "");
       if (action === "query") await render("a", "other");
+      if (action.includes("wheel")) {
+        const nested = action === "nested wheel";
+        const target = nested ? viewport.appendChild(document.createElement("div")) : viewport;
+        if (nested) target.style.overflowY = "auto";
+        const deltaY = action === "wheel up" ? -80 : 80;
+        await act(async () => {
+          target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY }));
+          target.scrollTop += deltaY;
+          target.dispatchEvent(new Event("scroll"));
+        });
+      }
       if (action === "latest") {
         const latest = container.querySelector<HTMLButtonElement>(".latest");
         if (!latest) throw new Error("missing latest");
         await act(async () => latest.click());
       }
       await frame();
-      expect(scroll).toHaveBeenCalledTimes(action === "keep" ? 1 : 0);
+      expect(scroll).toHaveBeenCalledTimes(action === "keep" || action === "nested wheel" ? 1 : 0);
       if (action === "latest") expect(viewport.scrollTop).toBe(1000);
     } finally {
       vi.useRealTimers();
