@@ -2,12 +2,21 @@
 // Copyright (c) 2025 Mario Zechner. MIT license: licenses/third-party-notices.txt.
 import { isUtf8 } from "node:buffer";
 import type { BigIntStats } from "node:fs";
-import { readlink, realpath, stat } from "node:fs/promises";
+import { type FileHandle, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
-const fileMutationQueues = new Map<string, Promise<void>>();
+const fileMutationQueues = new Map<string, { keys: string[]; promise: Promise<void> }>();
 let registrationQueue = Promise.resolve();
 const MAX_SYMLINK_EXPANSIONS = 40;
+
+function register<T>(action: () => Promise<T>) {
+  const result = registrationQueue.then(action);
+  registrationQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
 
 function inodeKey(info: BigIntStats): string {
   return `inode:${info.dev}:${info.ino}`;
@@ -89,6 +98,7 @@ export async function resolveFileIdentity(filePath: string): Promise<{ path: str
 export interface MutationTarget {
   path: string;
   check(snapshot?: BigIntStats | null): Promise<void>;
+  create(open: () => Promise<FileHandle>): Promise<FileHandle>;
 }
 
 /**
@@ -99,19 +109,17 @@ export async function withFileMutationQueue<T>(
   filePath: string,
   fn: (target: MutationTarget) => Promise<T>,
 ): Promise<T> {
-  const registration = registrationQueue.then(async () => {
-    const keys = (await getMutationQueueKeys(filePath)) ?? [resolve(filePath)];
-    const currentQueue = Promise.all(keys.map((key) => fileMutationQueues.get(key)));
-    const next = Promise.withResolvers<void>();
-    for (const key of keys) fileMutationQueues.set(key, next.promise);
-    return { keys, currentQueue, next };
+  const { currentQueue, next } = await register(async () => {
+    let keys = (await getMutationQueueKeys(filePath)) ?? [resolve(filePath)];
+    const previous = fileMutationQueues.get(keys[0]);
+    // Waiters on a missing file inherit the inode only from our own exclusive create.
+    if (!keys[1] && previous && !previous.keys[1]) keys = previous.keys;
+    const currentQueue = Promise.all(keys.map((key) => fileMutationQueues.get(key)?.promise));
+    const next = { keys, ...Promise.withResolvers<void>() };
+    for (const key of keys) fileMutationQueues.set(key, next);
+    return { currentQueue, next };
   });
-  registrationQueue = registration.then(
-    () => undefined,
-    () => undefined,
-  );
-
-  const { keys, currentQueue, next } = await registration;
+  const { keys } = next;
   await currentQueue;
   try {
     // A queued alias can be rebound before the operation starts or while it
@@ -124,17 +132,32 @@ export async function withFileMutationQueue<T>(
         if (!current) throw new Error(`File target is not valid UTF-8: ${filePath}`);
         // A replacement can keep the same canonical path and even the same
         // bytes. Compare the snapshot used for the write to the queued inode.
-        if (
-          current[0] !== keys[0] ||
-          (keys[1] && snapshot !== undefined && (!snapshot || inodeKey(snapshot) !== keys[1]))
-        )
+        const inode = snapshot?.isFile() ? inodeKey(snapshot) : undefined;
+        if (current[0] !== keys[0] || (snapshot !== undefined && inode !== keys[1]))
           throw new Error(
             `File target changed while preparing mutation: ${filePath}. Read it again before retrying.`,
           );
       },
+      create(open) {
+        // No alias can register between O_EXCL and fstat. A new hard link
+        // must wait for the path's current tail, not just its first writer.
+        return register(async () => {
+          const file = await open();
+          try {
+            const inode = inodeKey(await file.stat({ bigint: true }));
+            keys.push(inode);
+            const tail = fileMutationQueues.get(keys[0]);
+            fileMutationQueues.set(inode, tail?.keys === keys ? tail : next);
+            return file;
+          } catch (error) {
+            await file.close();
+            throw error;
+          }
+        });
+      },
     });
   } finally {
     next.resolve();
-    for (const key of keys) if (fileMutationQueues.get(key) === next.promise) fileMutationQueues.delete(key);
+    for (const key of keys) if (fileMutationQueues.get(key) === next) fileMutationQueues.delete(key);
   }
 }

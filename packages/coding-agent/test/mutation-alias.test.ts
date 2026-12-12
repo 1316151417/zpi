@@ -1,11 +1,71 @@
 import { link, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
 import { createEditTool, createWriteTool } from "../src/core/tools/index.ts";
 import { withFileMutationQueue } from "../src/core/tools/pi/file-mutation-queue.ts";
 import { createWriteToolDefinition } from "../src/core/tools/pi/write.ts";
 import { temp } from "./helpers/workspace-fixture.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, writeFile: vi.fn(fs.writeFile) };
+});
+
+it("a hard link made during exclusive creation waits for writes already queued on the new path", async () => {
+  const cwd = await temp();
+  const original = join(cwd, "new"),
+    alias = join(cwd, "alias");
+  const entered = deferred(),
+    release = deferred();
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(writeFile).mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await release.promise;
+    await fs.writeFile(...args);
+  });
+  const order: string[] = [];
+  const first = createWriteTool(cwd).execute("create", { path: original, content: "A" });
+  const queued = withFileMutationQueue(original, async () => {
+    await writeFile(original, "AB");
+    order.push("queued");
+  });
+  await entered.promise;
+  await link(original, alias);
+  const update = withFileMutationQueue(alias, async () => {
+    order.push("alias");
+    await writeFile(alias, "LONGER");
+  });
+  try {
+    await withFileMutationQueue(join(cwd, "unrelated"), async () => {
+      order.push("unrelated");
+    });
+  } finally {
+    release.resolve();
+    await Promise.all([first, queued, update]);
+  }
+  expect(order).toEqual(["unrelated", "queued", "alias"]);
+  expect(await readFile(original, "utf8")).toBe("LONGER");
+});
+
+it("a new path claimed externally while queued cannot overwrite the linked file", async () => {
+  const cwd = await temp();
+  const path = join(cwd, "new"),
+    external = join(cwd, "external");
+  await writeFile(external, "external");
+  const release = deferred();
+  const hold = withFileMutationQueue(path, () => release.promise);
+  const write = createWriteTool(cwd).execute("create", { path, content: "replacement" });
+  try {
+    await withFileMutationQueue(join(cwd, "unrelated"), async () => {});
+    await link(external, path);
+  } finally {
+    release.resolve();
+    await hold;
+  }
+  await expect(write).rejects.toThrow(/target changed/i);
+  expect(await readFile(external, "utf8")).toBe("external");
+});
 
 it.each(["before", "during"])("serializes a hard link made %s an active mutation", async (when) => {
   const cwd = await temp();

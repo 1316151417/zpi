@@ -31,21 +31,26 @@ export async function writeRegularFile(
   observation?: WriteObservation,
 ) {
   const { path } = target;
-  await target.check(expected);
-  if (expected && !expected.isFile()) throw new Error("File mutation requires a regular file");
-  if (signal?.aborted) throw new Error("Operation aborted");
   // No O_TRUNC: opening the wrong target must not already destroy its contents.
   const flags =
     (observation ? constants.O_RDWR : constants.O_WRONLY) |
     (constants.O_NOFOLLOW ?? 0) |
     (constants.O_NONBLOCK ?? 0);
-  const file = await open(path, expected ? flags : flags | constants.O_CREAT | constants.O_EXCL).catch(
-    (error) => {
-      if (error.code === "ELOOP" || error.code === "ENXIO")
-        throw new Error("File mutation requires a regular file", { cause: error });
-      throw error;
-    },
-  );
+  const openFile = async () => {
+    await target.check(expected);
+    if (expected && !expected.isFile()) throw new Error("File mutation requires a regular file");
+    if (signal?.aborted) throw new Error("Operation aborted");
+    const file = await open(path, expected ? flags : flags | constants.O_CREAT | constants.O_EXCL).catch(
+      (error) => {
+        if (error.code === "ELOOP" || error.code === "ENXIO")
+          throw new Error("File mutation requires a regular file", { cause: error });
+        throw error;
+      },
+    );
+    if (!expected && observation) observation.started = true;
+    return file;
+  };
+  const file = expected ? await openFile() : await target.create(openFile);
   try {
     if (expected) {
       const actual = await file.stat({ bigint: true });
@@ -59,11 +64,10 @@ export async function writeRegularFile(
       )
         throw new Error(`File target changed while opening: ${path}. Read it again before retrying.`);
       if (signal?.aborted) throw new Error("Operation aborted");
+      await file.truncate(0);
+      if (observation) observation.started = true;
     }
-    // An exclusive create already changed the filesystem. Once created or
-    // truncated, finish the write and report its actual outcome even on stop.
-    if (expected) await file.truncate(0);
-    if (observation) observation.started = true;
+    // Once created or truncated, finish the write even on stop.
     try {
       await writeFile(file, content);
       if (observation && Buffer.isBuffer(content)) observation.after = content;
