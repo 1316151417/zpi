@@ -4,6 +4,7 @@ import {
   type AssistantMessage,
   abortable,
   assertSupportedOptions,
+  clampThinkingLevel,
   contentText,
   type ImageContent,
 } from "@zpi-dev/ai";
@@ -1087,18 +1088,19 @@ class AgentQuery implements Query {
   async setMaxThinkingTokens(tokens: number | null): Promise<void> {
     if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < 0))
       throw new Error("Invalid maxThinkingTokens");
-    this.options.maxThinkingTokens = tokens ?? undefined;
-    this.options.thinking =
-      tokens === 0 ? { type: "disabled" } : { type: "enabled", budgetTokens: tokens ?? undefined };
     await this.initialize();
-    this.session?.setThinkingLevel(
-      tokens === 0
-        ? "off"
-        : thinkingLevel({
-            ...this.options,
-            thinking: { type: "enabled", budgetTokens: tokens ?? undefined },
-          }),
-    );
+    const session = this.session;
+    if (!session) throw new Error("Session unavailable");
+    if (!session.isIdle) throw new Error("Session busy");
+    if (tokens && session.model.api !== "anthropic-messages")
+      throw new Error(`maxThinkingTokens is not supported by ${session.model.api}`);
+    const maxThinkingTokens = tokens ?? undefined;
+    const thinking: Options["thinking"] =
+      tokens === 0 ? { type: "disabled" } : { type: "enabled", budgetTokens: maxThinkingTokens };
+    const level = thinkingLevel({ ...this.options, maxThinkingTokens, thinking });
+    session.setThinkingLevel(level === "off" ? level : clampThinkingLevel(session.model, level));
+    this.options.maxThinkingTokens = maxThinkingTokens;
+    this.options.thinking = thinking;
   }
   async supportedCommands() {
     await this.initialize();
