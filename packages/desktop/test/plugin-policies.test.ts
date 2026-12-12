@@ -125,4 +125,7 @@ test("disabled local plugins remain manageable when their cached files are missi
     "缓存内容已改变",
   );
   expect(f.server.requests).toHaveLength(0);
+  expect(await f.host.localPlugins.import(source)).toEqual(plugin);
+  await run(f, "verify after explicit reimport");
+  expect(f.server.requests).toHaveLength(1);
 });

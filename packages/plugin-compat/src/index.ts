@@ -83,14 +83,18 @@ function digest(files: FileEntry[]): string {
 }
 
 const verificationFlights = new Map<string, Promise<FileEntry[]>>();
-async function asyncTree(root: string): Promise<FileEntry[]> {
+const importFlights = new Map<string, Promise<void>>();
+async function asyncTree(root: string, replacingCache = false): Promise<FileEntry[]> {
   const files: FileEntry[] = [];
   let bytes = 0,
     entries = 0;
   const walk = async (directory: string, depth: number): Promise<void> => {
     if (depth > 16) fail("目录层级超过 16");
     for (const name of (await readdir(directory)).sort()) {
-      if ([".git", "node_modules"].includes(name)) continue;
+      if ([".git", "node_modules"].includes(name)) {
+        if (replacingCache) fail("缓存包含未导入的目录，无法安全替换");
+        continue;
+      }
       if (++entries > 4000) fail("文件数量超过 4000");
       const path = join(directory, name),
         info = await lstat(path);
@@ -100,7 +104,7 @@ async function asyncTree(root: string): Promise<FileEntry[]> {
         continue;
       }
       if (!info.isFile() || info.size > maxFileBytes) fail(`文件类型或大小无效：${relative(root, path)}`);
-      const content = await readFileBounded(path, maxFileBytes);
+      const content = await readFileBounded(path, maxFileBytes, { noFollow: true });
       bytes += content.length;
       if (bytes > maxTreeBytes) fail("文件内容超过读取上限");
       files.push({
@@ -119,14 +123,22 @@ async function asyncTree(root: string): Promise<FileEntry[]> {
 export async function verifyExternalPlugin(snapshot: PluginSnapshot, storage: string): Promise<void> {
   assertExternalPlugin(snapshot, storage);
   const root = String(snapshot.options?.root);
+  const importing = importFlights.get(root);
+  if (importing) await importing;
   let flight = verificationFlights.get(root);
   if (!flight) {
     flight = asyncTree(root);
     verificationFlights.set(root, flight);
     void flight.finally(() => verificationFlights.delete(root)).catch(() => {});
   }
-  const files = await flight;
-  const treeDigest = digest(files);
+  verifyPluginFiles(snapshot, storage, await flight);
+}
+function verifyPluginFiles(
+  snapshot: PluginSnapshot,
+  storage: string,
+  files: FileEntry[],
+  treeDigest = digest(files),
+) {
   if (treeDigest !== snapshot.options?.digest) fail("缓存内容已改变，请重新导入插件");
   const expected = compilePlugin(files, storage, treeDigest);
   if (!isDeepStrictEqual(pluginSnapshotData(snapshot), pluginSnapshotData(expected)))
@@ -337,10 +349,38 @@ function compilePlugin(files: FileEntry[], storage: string, treeDigest?: string)
 export async function importLocalPlugin(source: string, storage: string): Promise<PluginSnapshot> {
   const files = await asyncTree(resolve(source));
   const snapshot = compilePlugin(files, storage);
+  assertExternalPlugin(snapshot, storage);
   const root = String(snapshot.options?.root);
-  const temporary = join(resolve(storage), `import-${randomUUID()}`);
+  let flight = importFlights.get(root);
+  if (!flight) {
+    flight = publishPlugin(files, snapshot, resolve(storage)).finally(() => importFlights.delete(root));
+    importFlights.set(root, flight);
+  }
+  await flight;
+  return snapshot;
+}
+
+async function publishPlugin(files: FileEntry[], snapshot: PluginSnapshot, storage: string): Promise<void> {
+  const root = String(snapshot.options?.root);
+  const cache = dirname(root);
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  if (!(await lstat(cache)).isDirectory()) fail("缓存目录不能为符号链接");
+  // Existing callers finish inspecting the old version before any directory move.
+  const verifying = verificationFlights.get(root);
+  if (verifying) await Promise.allSettled([verifying]);
+  const expected = snapshot.options?.digest;
+  let previous: string | undefined;
+  try {
+    const current = await asyncTree(root);
+    previous = digest(current);
+    if (previous === expected) return verifyPluginFiles(snapshot, storage, current, previous);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const temporary = join(storage, `import-${randomUUID()}`);
   await mkdir(temporary, { recursive: true, mode: 0o700 });
   const directories = new Set([temporary]);
+  let published = false;
   try {
     for (const file of files) {
       const target = join(temporary, file.path);
@@ -352,16 +392,37 @@ export async function importLocalPlugin(source: string, storage: string): Promis
       await writeFile(target, file.bytes, { mode: file.executable ? 0o700 : 0o600 });
       await chmod(target, file.executable ? 0o700 : 0o600);
     }
-    await mkdir(dirname(root), { recursive: true, mode: 0o700 });
+    // Only an explicit import of the same digest can repair a frozen session's cache.
+    const backup = previous === undefined ? undefined : join(storage, `backup-${randomUUID()}`);
+    if (backup) {
+      if (digest(await asyncTree(temporary)) !== expected) fail("插件暂存内容已改变");
+      await rename(root, backup);
+    }
     try {
+      if (backup && digest(await asyncTree(backup, true)) !== previous) fail("插件缓存发生并发修改");
       await rename(temporary, root);
+      published = true;
     } catch (error) {
+      if (backup) {
+        try {
+          await rename(backup, root);
+        } catch (restore) {
+          fail(`替换缓存失败：${error}。恢复失败：${restore}。原缓存保留在 ${backup}`);
+        }
+        throw error;
+      }
+      // A concurrent publisher may have installed this version. Verify its bytes below.
       if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
     }
-    await verifyExternalPlugin(snapshot, storage);
-    return snapshot;
+    try {
+      verifyPluginFiles(snapshot, storage, await asyncTree(root));
+    } catch (error) {
+      if (backup) fail(`替换后验证失败：${error}。原缓存保留在 ${backup}`);
+      throw error;
+    }
+    if (backup) await rm(backup, { recursive: true });
   } finally {
-    await rm(temporary, { recursive: true, force: true });
+    if (!published) await rm(temporary, { recursive: true, force: true });
   }
 }
 export function isExternalPlugin(snapshot: PluginSnapshot): boolean {
@@ -400,14 +461,7 @@ export function assertExternalPlugin(snapshot: PluginSnapshot, storage: string, 
       hook.matcher,
     );
   }
-  if (verifyFiles) {
-    const files = tree(options.root as string);
-    const treeDigest = digest(files);
-    if (treeDigest !== options.digest) fail("缓存内容已改变，请重新导入插件");
-    const expected = compilePlugin(files, storage, treeDigest);
-    if (!isDeepStrictEqual(pluginSnapshotData(snapshot), pluginSnapshotData(expected)))
-      fail("冻结快照与插件内容不一致");
-  }
+  if (verifyFiles) verifyPluginFiles(snapshot, storage, tree(options.root as string));
 }
 
 export function bindExternalPlugin(
