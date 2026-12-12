@@ -709,6 +709,134 @@ test("invalid structured output is bounded and reported", async () => {
   expect(f.server.requests).toHaveLength(3);
 });
 
+test.each(["interrupt", "abort", "denied", "invalid permission"])(
+  "structured output never reopens a stopped turn after %s",
+  async (mode) => {
+    const f = await fixture();
+    const execute = vi.fn(() => "counted");
+    const count = defineTool({ name: "Count", description: "Count", parameters: Type.Object({}), execute });
+    const server = await fakeServer((_, response, index) => {
+      if (index === 0 && (mode === "interrupt" || mode === "abort")) {
+        send(response, chunk({ content: "Started" }));
+      } else if (index === 0 || (index === 1 && (mode === "interrupt" || mode === "abort"))) {
+        send(
+          response,
+          chunk({
+            tool_calls: [
+              { index: 0, id: "count", type: "function", function: { name: "Count", arguments: "{}" } },
+            ],
+          }),
+        );
+        done(response, "tool_calls");
+      } else {
+        send(response, chunk({ content: "{}" }));
+        done(response);
+      }
+    });
+    cleanup.push(() => server.close());
+    const options = structuredOptions(f.options, server.url);
+    const abortController = new AbortController();
+    const response = query({
+      prompt: "Give JSON",
+      options: {
+        ...options,
+        zpi: { ...options.zpi, customTools: [count] },
+        tools: ["Count"],
+        abortController,
+        includePartialMessages: true,
+        outputFormat: { type: "json_schema", schema: { type: "object" } },
+        canUseTool:
+          mode === "denied"
+            ? async () => ({ behavior: "deny", message: "No", interrupt: true })
+            : mode === "invalid permission"
+              ? async () => null as never
+              : undefined,
+      },
+    });
+    let final: SDKResultMessage | undefined;
+    for await (const message of response) {
+      if (
+        message.type === "stream_event" &&
+        message.event.type === "content_block_delta" &&
+        message.event.delta.type === "text_delta" &&
+        message.event.delta.text === "Started"
+      ) {
+        if (mode === "interrupt") await response.interrupt();
+        if (mode === "abort") abortController.abort();
+      }
+      if (message.type === "result") final = message;
+    }
+    expect(execute).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(1);
+    expect(final).toMatchObject({ subtype: "error_during_execution", is_error: true });
+    expect(final?.subtype !== "success" && final?.errors.join()).toContain(
+      mode === "invalid permission" ? "SDK_UNSUPPORTED_PERMISSION_NULL" : "Query interrupted",
+    );
+    expect(final?.permission_denials).toHaveLength(mode === "denied" ? 1 : 0);
+  },
+);
+
+test.each([0, 1])("structured output preserves provider failure on attempt %i", async (failAt) => {
+  const f = await fixture();
+  const server = await fakeServer((_, response, index) => {
+    if (index < failAt) {
+      send(response, chunk({ content: "invalid" }));
+      done(response);
+    } else {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Model access denied" } }));
+    }
+  });
+  cleanup.push(() => server.close());
+  const messages = await collect({
+    ...structuredOptions(f.options, server.url),
+    outputFormat: { type: "json_schema", schema: { type: "object" } },
+  });
+  const final = result(messages);
+  expect(server.requests).toHaveLength(failAt + 1);
+  expect(final.subtype).toBe("error_during_execution");
+  expect(final.subtype !== "success" && final.errors.join()).toContain("Model access denied");
+});
+
+test("an incomplete model response does not start another structured output request", async () => {
+  const f = await fixture();
+  const server = await fakeServer((_, response) => {
+    send(response, chunk({ content: '{"incomplete":' }));
+    done(response, "length");
+  });
+  cleanup.push(() => server.close());
+  const messages = await collect({
+    ...structuredOptions(f.options, server.url),
+    outputFormat: { type: "json_schema", schema: { type: "object" } },
+  });
+  expect(server.requests).toHaveLength(1);
+  expect(result(messages)).toMatchObject({
+    subtype: "error_during_execution",
+    stop_reason: "max_tokens",
+    is_error: true,
+  });
+});
+
+test.each([1, 2])("structured format repair respects the model turn budget %i", async (maxTurns) => {
+  const f = await fixture();
+  const server = await fakeServer((_, response, index) => {
+    send(response, chunk({ content: index ? '{"valid":true}' : '{"wrong":true}' }));
+    done(response);
+  });
+  cleanup.push(() => server.close());
+  const messages = await collect({
+    ...structuredOptions(f.options, server.url),
+    maxTurns,
+    outputFormat: { type: "json_schema", schema: { type: "object", required: ["valid"] } },
+  });
+  expect(server.requests).toHaveLength(maxTurns);
+  expect(result(messages)).toMatchObject(
+    maxTurns === 1
+      ? { subtype: "error_max_turns" }
+      : { subtype: "success", structured_output: { valid: true } },
+  );
+});
+
 test("SDK canUseTool replaces input before execution and tool schemas revalidate it", async () => {
   const f = await fixture();
   let requested = false;

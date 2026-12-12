@@ -892,18 +892,28 @@ class AgentQuery implements Query {
         await this.session.executeInput(prepared, { images, inputId });
       }
       if (this.options.outputFormat) {
+        const stopped = () =>
+          this.interrupted || this.controller.signal.aborted || this.limit || this.permissionFailure;
+        let previous = priorAssistant;
         for (let retry = 0; retry < 3; retry++) {
+          if (stopped()) break;
           const last = this.session.messages.findLast((message) => message.role === "assistant");
+          if (!this.turns || !last || last === previous)
+            throw new Error("Structured output requires a new assistant response");
+          if (last.stopReason === "error" || last.stopReason === "aborted") break;
+          if (last.stopReason !== "stop") throw new Error(`Incomplete structured output: ${last.stopReason}`);
           try {
-            structured = JSON.parse(last ? messageText(last).replace(/^```(?:json)?\s*|\s*```$/g, "") : "");
+            structured = JSON.parse(messageText(last).replace(/^```(?:json)?\s*|\s*```$/g, ""));
             if (!Check(Type.Unsafe(this.options.outputFormat.schema), structured))
               throw new Error("Output does not match schema");
             break;
           } catch {
-            if (retry === 2 || this.controller.signal.aborted) {
+            if (stopped()) break;
+            if (retry === 2) {
               this.limit ??= "error_max_structured_output_retries";
               break;
             }
+            previous = last;
             await this.session.prompt("Return the final answer as JSON only, matching the provided schema.");
           }
         }
