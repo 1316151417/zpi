@@ -35,6 +35,14 @@ export class CollaborationInbox {
     this.pending.set(id, pending);
     return true;
   }
+  cancelGuidance(id: string) {
+    // Explicit stop cancels unsent work. Completed task notifications remain available.
+    const inbox = this.pending.get(id);
+    if (!inbox) return;
+    const results = inbox.filter((input) => input.subagentNotification);
+    if (results.length) this.pending.set(id, results);
+    else this.pending.delete(id);
+  }
   restore(id: string, queued: PluginInput[]): void {
     if (!queued.length) return;
     const pending = new Set(queued.map((input) => input.deliveryId ?? input.text));
@@ -103,10 +111,11 @@ export class CollaborationInbox {
     const inbox = this.pending.get(id);
     const index =
       inbox?.findIndex((input) => (inputId ? input.deliveryId === inputId : input.text === text)) ?? -1;
-    if (!inbox || index < 0) return;
-    inbox.splice(index, 1);
+    if (!inbox || index < 0) return false;
+    const [accepted] = inbox.splice(index, 1);
     if (!inbox.length) this.pending.delete(id);
-    this.save(id);
+    if (accepted.subagentNotification) this.save(id);
+    return true;
   }
 
   async wake(input: PluginInput) {

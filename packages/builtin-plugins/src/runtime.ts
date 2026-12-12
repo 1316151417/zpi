@@ -194,6 +194,7 @@ export class BuiltinPluginRuntime {
           return !!run?.modelInput && !run.aborted;
         },
         stop: async (id) => {
+          this.inbox.cancelGuidance(id);
           if (sessions.active(id)) await sessions.stop(id);
           else await this.background.stopAll(id);
         },
@@ -487,7 +488,7 @@ export class BuiltinPluginRuntime {
       const owner = this.collaboration.taskForChild(id);
       if (owner?.agentId !== childAgentId || owner.status !== "running") return;
     }
-    if (!input.backgroundNotification) this.inbox.acknowledge(id, input.text, input.deliveryId);
+    if (!input.backgroundNotification && !this.inbox.acknowledge(id, input.text, input.deliveryId)) return;
     const started = input.backgroundNotification
       ? this.inbox.wake(input)
       : this.ports.sessions.run(input, childAgentId !== undefined);
@@ -514,6 +515,7 @@ export class BuiltinPluginRuntime {
     }
   }
   async stopSession(id: string): Promise<void> {
+    this.inbox.cancelGuidance(id);
     await Promise.all([
       this.collaboration.stopAll(id),
       ...(this.collaboration.taskForChild(id) ? [this.background.stopAll(id)] : []),

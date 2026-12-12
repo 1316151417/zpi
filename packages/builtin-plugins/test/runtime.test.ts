@@ -295,6 +295,81 @@ const bashResult = {
   result: "Build finished",
 };
 
+test.each(["active stop", "handoff stop", "normal handoff"])(
+  "unconsumed SendMessage guidance respects %s without discarding task results",
+  async (mode) => {
+    const { runtime, ports, records, directory } = await fixture();
+    records.set("child", { id: "child", parentSessionId: "owner", projectId: null, title: "Child" });
+    runtime.collaboration.restore({
+      agentId: "agent",
+      childSessionId: "child",
+      parentSessionId: "owner",
+      parentToolCallId: "tool",
+      agentType: "Explore",
+      description: "Explore",
+      color: "blue",
+      background: true,
+      status: "interrupted",
+      startedAt: 1,
+      modelLabel: "model",
+      totalToolUseCount: 0,
+      totalTokens: 0,
+    });
+    runtime.collaboration.update("agent", { status: "running" });
+    const turn = { runId: "preparing", done: Promise.resolve(), aborted: false };
+    const active = vi
+      .spyOn(ports.sessions, "active")
+      .mockImplementation((id) => (id === "child" ? turn : undefined));
+    const send = runtime.collaboration.tools("owner").find((tool) => tool.name === "SendMessage");
+    if (!send) throw new Error("Missing SendMessage");
+    const reply = await send.execute(
+      "guide",
+      { to: "agent", summary: "Earlier scope", message: "OLD_GUIDANCE" },
+      undefined,
+      undefined,
+      {
+        cwd: directory,
+        model: fakeModel(""),
+        sessionManager: SessionManager.inMemory(),
+        isIdle: () => false,
+        getSystemPrompt: () => "",
+      },
+    );
+    expect(reply.details).toMatchObject({ status: "success", delivery: "steered" });
+    await runtime.inbox.deliver({ ...bashResult, parentSessionId: "child" }, undefined, true);
+    if (mode === "active stop") {
+      turn.aborted = true;
+      await runtime.stopSession("child");
+    }
+    const next = runtime.settle(
+      "child",
+      turn,
+      { status: turn.aborted ? "aborted" : "completed", endedAt: 2 },
+      String,
+    );
+    active.mockReturnValue(undefined);
+    if (mode === "handoff stop") await runtime.collaboration.stop("owner", "agent");
+    if (mode !== "normal handoff") runtime.collaboration.update("agent", { status: "running" });
+    runtime.continueRun("child", next);
+    if (mode === "normal handoff")
+      expect(ports.sessions.run).toHaveBeenCalledWith(
+        expect.objectContaining({ text: expect.stringContaining("OLD_GUIDANCE") }),
+        true,
+      );
+    else expect(ports.sessions.run).not.toHaveBeenCalled();
+    const steer = vi.fn(() => true);
+    runtime.observe(
+      "child",
+      { runId: "later", done: Promise.resolve(), session: { steer } },
+      { type: "agent_start" },
+    );
+    expect(steer).not.toHaveBeenCalled();
+    expect(runtime.inbox.followUp("child")).toMatchObject([
+      { text: expect.stringContaining("Build finished") },
+    ]);
+  },
+);
+
 test("a Bash wake that never accepted its input cannot feed or reschedule itself", async () => {
   const { runtime, ports } = await fixture();
   const wake = { runId: "wake", done: Promise.resolve(), session: { steer: vi.fn(() => true) } };
