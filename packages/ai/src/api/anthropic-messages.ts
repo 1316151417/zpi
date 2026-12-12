@@ -772,12 +772,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
             output.content.push(block);
             stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
           } else if (event.content_block.type === "tool_use") {
+            const { id, name } = event.content_block;
+            if (typeof id !== "string" || !id.trim() || typeof name !== "string" || !name.trim()) {
+              // Do not expose a malformed call, but still collect usage and the final stop reason.
+              invalidToolInput ??= new Error("Incomplete Anthropic tool call identity");
+              continue;
+            }
             const block: Block = {
               type: "toolCall",
-              id: event.content_block.id,
-              name: isOAuth
-                ? fromClaudeCodeName(event.content_block.name, currentTools)
-                : event.content_block.name,
+              id,
+              name: isOAuth ? fromClaudeCodeName(name, currentTools) : name,
               arguments: (event.content_block.input as JsonObject) ?? {},
               partialJson: "",
               index: event.index,

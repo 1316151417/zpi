@@ -4,6 +4,41 @@ import { expect, it } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
 import { getModel } from "./helpers/anthropic.ts";
 
+it.each([
+  { id: undefined, name: "write", stop: "tool_use" },
+  { id: " ", name: "write", stop: "tool_use" },
+  { id: 42, name: "write", stop: "tool_use" },
+  { id: "tool", name: undefined, stop: "tool_use" },
+  { id: "tool", name: " ", stop: "tool_use" },
+  { id: "tool", name: ["write"], stop: "tool_use" },
+  { id: undefined, name: "write", stop: "max_tokens" },
+])("never publishes an invalid tool identity ($id, $name, $stop)", async ({ id, name, stop }) => {
+  const body = [
+    { type: "message_start", message: { id: "msg", usage: { input_tokens: 3, output_tokens: 0 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "Earlier text" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "tool_use", id, name, input: {} } },
+    { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{}" } },
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: stop }, usage: { output_tokens: 4 } },
+    { type: "message_stop" },
+  ]
+    .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join("");
+  const response = stream(getModel(), normalizeContext({ messages: [] }), {
+    apiKey: "test",
+    fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  });
+  const toolEvents: string[] = [];
+  for await (const event of response) if (event.type.startsWith("toolcall_")) toolEvents.push(event.type);
+  const result = await response.result();
+  expect(toolEvents).toEqual([]);
+  expect(result.content).toEqual([{ type: "text", text: "Earlier text" }]);
+  expect(result.usage.totalTokens).toBe(7);
+  expect(result.stopReason).toBe(stop === "max_tokens" ? "length" : "error");
+  if (stop !== "max_tokens") expect(result.errorMessage).toMatch(/tool call/i);
+});
+
 it("streams raw tool deltas and only materializes arguments at the explicit block boundary", async () => {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const body = new ReadableStream<Uint8Array>({
