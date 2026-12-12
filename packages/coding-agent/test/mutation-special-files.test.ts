@@ -7,6 +7,8 @@ import { directory } from "./helpers/session-fixture.ts";
 test.skipIf(process.platform === "win32").each([
   ["definition", false],
   ["definition", true],
+  ["write-definition", false],
+  ["write-definition", true],
   ["edit", false],
   ["edit", true],
   ["write", false],
@@ -25,9 +27,10 @@ test.skipIf(process.platform === "win32").each([
       "--input-type=module",
       "-e",
       `
-    import { createEditToolDefinition, createEditTool, createWriteTool } from ${JSON.stringify(source)};
+    import { createEditToolDefinition, createWriteToolDefinition, createEditTool, createWriteTool } from ${JSON.stringify(source)};
     const [cwd, path, name] = process.argv.slice(1);
     const tool = name === "definition" ? createEditToolDefinition(cwd)
+      : name === "write-definition" ? createWriteToolDefinition(cwd)
       : name === "edit" ? createEditTool(cwd) : createWriteTool(cwd);
     try {
       await tool.execute("special-file", { path, content: "new", edits: [{ oldText: "old", newText: "new" }] });

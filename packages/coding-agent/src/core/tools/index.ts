@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
 import type { AgentTool, AgentToolResult } from "@zpi-dev/agent";
 import type { JsonValue, Model } from "@zpi-dev/ai";
 import type { ToolContext, ToolDefinition } from "../types.ts";
@@ -9,6 +8,7 @@ import { buildEditToolDefinition, createEditToolDefinition, type EditToolOptions
 import { FileReadState } from "./pi/file-read-state.ts";
 import { createReadToolDefinition, type ReadToolOptions } from "./pi/read.ts";
 import { wrapToolDefinition } from "./pi/tool-definition-wrapper.ts";
+import { writeRegularFile } from "./pi/utils/write-file.ts";
 import { buildWriteToolDefinition, createWriteToolDefinition, type WriteToolOptions } from "./pi/write.ts";
 
 export { createBashToolDefinition, createLocalBashOperations } from "./pi/bash.ts";
@@ -62,10 +62,16 @@ function observeMutation(
       const observeWrite = async (path: string, content: string, before: Buffer | null) => {
         if (signal?.aborted) throw new Error("Operation aborted");
         const bytes = Buffer.from(content, "utf8");
+        let started = false;
         let failure: unknown;
         try {
-          await writeFile(path, bytes);
+          await writeRegularFile(path, bytes, before === null ? "create" : "replace", signal, () => {
+            started = true;
+          });
         } catch (error) {
+          // A rejected open did not modify the file. Its replacement belongs
+          // to the external writer and must never be recorded for rewind.
+          if (!started) throw error;
           failure = error;
         }
         try {

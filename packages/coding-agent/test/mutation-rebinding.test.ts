@@ -117,11 +117,10 @@ test.skipIf(process.platform === "win32").each(["missing/../original", "new/"])(
     const f = await fixture();
     await unlink(f.path);
     await symlink(link, f.path);
-    await expect(f.run("write")).resolves.toMatchObject({
-      isError: true,
-      details: undefined,
-      content: [{ text: expect.stringMatching(/ENOENT|ENOTDIR|EISDIR/) }],
-    });
+    // An invalid link cannot become a creation target. An exclusive open
+    // rejects it before any write, without manufacturing a partial change.
+    await expect(f.run("write")).rejects.toMatchObject({ code: "EEXIST", path: f.path });
+    expect(await readlink(f.path)).toBe(link);
     expect(await readFile(f.original, "utf8")).toBe("before");
     await expect(readFile(join(f.cwd, "new"))).rejects.toMatchObject({ code: "ENOENT" });
   },

@@ -3,7 +3,7 @@
 
 import { isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
-import { access as fsAccess, writeFile as fsWriteFile } from "node:fs/promises";
+import { access as fsAccess } from "node:fs/promises";
 import { type Static, Type } from "typebox";
 import type { ToolContext, ToolDefinition } from "../../types.ts";
 import {
@@ -18,6 +18,7 @@ import type { FileReadState } from "./file-read-state.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { readRegularFile } from "./utils/read-file.ts";
 import { splitBom } from "./utils/text.ts";
+import { writeRegularFile } from "./utils/write-file.ts";
 
 const MAX_EDIT_DETAIL_BYTES = 64 * 1024;
 const OMITTED_EDIT_DIFF = "[Diff omitted: exceeds the inline display or computation limit.]";
@@ -90,9 +91,8 @@ export interface EditOperations {
   access: (absolutePath: string) => Promise<void>;
 }
 
-const defaultEditOperations: EditOperations = {
+const defaultEditOperations: Pick<EditOperations, "readFile" | "access"> = {
   readFile: (path) => readRegularFile(path),
-  writeFile: (path, content) => fsWriteFile(path, content, "utf-8"),
   access: (path) => fsAccess(path, constants.R_OK | constants.W_OK),
 };
 
@@ -218,7 +218,8 @@ export function buildEditToolDefinition(
         }
         // Hand off the validated bytes directly, without a third preimage read.
         if (observeWrite) await observeWrite(operationPath, finalContent, current);
-        else await ops.writeFile(operationPath, finalContent);
+        else if (options?.operations) await options.operations.writeFile(operationPath, finalContent);
+        else await writeRegularFile(operationPath, finalContent, "replace", signal);
         options?.fileReadState?.recordEdit(absolutePath, rawContent, finalContent);
 
         const diffResult = generateDiffString(baseContent, newContent);

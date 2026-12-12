@@ -1,13 +1,14 @@
 // Adapted from Pi c20cb09772bf4e2590a316cb54514cef76df4293.
 // Copyright (c) 2025 Mario Zechner. MIT license: licenses/third-party-notices.txt.
 
-import { mkdir as fsMkdir, writeFile as fsWriteFile } from "node:fs/promises";
+import { mkdir as fsMkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Type } from "typebox";
 import type { ToolContext, ToolDefinition } from "../../types.ts";
 import { type MutationTarget, withFileMutationQueue } from "./file-mutation-queue.ts";
 import type { FileReadState } from "./file-read-state.ts";
 import { resolveToCwd } from "./path-utils.ts";
+import { writeRegularFile } from "./utils/write-file.ts";
 
 const writeSchema = Type.Object({
   path: Type.String({ description: "Path to the file to write (relative or absolute)" }),
@@ -30,11 +31,6 @@ export interface WriteOperations {
   mkdir: (dir: string) => Promise<void>;
 }
 
-const defaultWriteOperations: WriteOperations = {
-  writeFile: (path, content) => fsWriteFile(path, content, "utf-8"),
-  mkdir: (dir) => fsMkdir(dir, { recursive: true }).then(() => {}),
-};
-
 export interface WriteToolOptions {
   /** Shared knowledge of file contents in the current model context. */
   fileReadState?: FileReadState;
@@ -51,7 +47,7 @@ export function buildWriteToolDefinition(
   options?: WriteToolOptions,
   observeWrite?: (target: MutationTarget, content: string) => Promise<void>,
 ) {
-  const ops = options?.operations ?? defaultWriteOperations;
+  const ops = options?.operations;
   return {
     name: "write",
     label: "write",
@@ -80,20 +76,21 @@ export function buildWriteToolDefinition(
 
         throwIfAborted();
         // Create parent directories if needed.
-        if (!options?.operations) {
+        if (ops) await ops.mkdir(dir);
+        else {
           await target.check();
           throwIfAborted();
+          await fsMkdir(dir, { recursive: true });
         }
-        await ops.mkdir(dir);
         throwIfAborted();
 
         // Write the file contents.
         if (observeWrite) await observeWrite(target, content);
-        else if (options?.operations) await ops.writeFile(absolutePath, content);
+        else if (ops) await ops.writeFile(absolutePath, content);
         else {
           await target.check();
           throwIfAborted();
-          await ops.writeFile(target.path, content);
+          await writeRegularFile(target.path, content, "upsert", signal);
         }
         options?.fileReadState?.recordWrite(absolutePath, content);
 
