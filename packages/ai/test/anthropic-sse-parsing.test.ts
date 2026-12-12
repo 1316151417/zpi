@@ -728,6 +728,86 @@ describe("Anthropic raw SSE parsing", () => {
     expect(result.usage.totalTokens).toBe(12);
   });
 
+  function readUsage(start: unknown, ...deltas: unknown[]) {
+    const response = createSseResponse([
+      {
+        event: "message_start",
+        data: JSON.stringify({ type: "message_start", message: { id: "msg", usage: start } }),
+      },
+      ...minimalAnthropicEvents.slice(1, 4),
+      ...deltas.map((usage, i) => ({
+        event: "message_delta",
+        data: JSON.stringify({
+          type: "message_delta",
+          delta: { stop_reason: i === deltas.length - 1 ? "end_turn" : null },
+          usage,
+        }),
+      })),
+      minimalAnthropicEvents[5],
+    ]);
+    return streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
+      client: createFakeAnthropicClient(response),
+    }).result();
+  }
+
+  it.each([
+    { start: undefined, delta: undefined, available: false, input: 0, output: 0 },
+    { start: undefined, delta: { output_tokens: 3 }, available: true, input: 0, output: 3 },
+    { start: { input_tokens: "12" }, delta: { output_tokens: 5 }, available: true, input: 0, output: 5 },
+    { start: { input_tokens: 12 }, delta: { output_tokens: "5" }, available: true, input: 12, output: 0 },
+    { start: { input_tokens: -1 }, delta: { output_tokens: 0.5 }, available: false, input: 0, output: 0 },
+  ])(
+    "preserves text with missing or invalid usage in $start and $delta",
+    async ({ start, delta, available, input, output }) => {
+      const result = await readUsage(start, delta);
+      expect(result).toMatchObject({
+        stopReason: "stop",
+        content: [{ type: "text", text: "Hello" }],
+        usageAvailable: available,
+        usage: { input, output, totalTokens: input + output },
+      });
+      expect(result.cacheUsageAvailable).not.toBe(true);
+    },
+  );
+
+  it("keeps prior cumulative counts when a delta contains invalid counters or breakdowns", async () => {
+    const start = {
+      input_tokens: 10,
+      output_tokens: 1,
+      cache_read_input_tokens: 4,
+      cache_creation_input_tokens: 6,
+      cache_creation: { ephemeral_1h_input_tokens: 2 },
+    };
+    const deltas = [
+      {
+        input_tokens: Number.MAX_SAFE_INTEGER + 1,
+        output_tokens: 5,
+        cache_read_input_tokens: "4",
+        cache_creation_input_tokens: -1,
+        cache_creation: { ephemeral_1h_input_tokens: 99 },
+        output_tokens_details: { thinking_tokens: 3 },
+      },
+      { input_tokens: Number.MAX_SAFE_INTEGER, output_tokens_details: { thinking_tokens: 99 } },
+      { output_tokens: 2.5, output_tokens_details: { thinking_tokens: 99 } },
+    ];
+    const result = await readUsage(start, ...deltas);
+    expect(result).toMatchObject({
+      stopReason: "stop",
+      usageAvailable: true,
+      cacheUsageAvailable: true,
+      usage: {
+        input: 10,
+        output: 5,
+        reasoning: 3,
+        cacheRead: 4,
+        cacheWrite: 6,
+        cacheWrite1h: 2,
+        totalTokens: 25,
+      },
+    });
+    expect(result.usage.cost.total).toBeCloseTo((10 * 5 + 5 * 25 + 4 * 0.5 + 4 * 6.25 + 2 * 10) / 1e6, 10);
+  });
+
   it("ignores late tool calls and errors in the same chunk after message_stop", async () => {
     const response = createSseResponse([
       ...minimalAnthropicEvents,

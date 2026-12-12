@@ -3,6 +3,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type {
   BetaMessage,
+  BetaMessageDeltaUsage,
   BetaStopReason,
   BetaThinkingDroppedInputTransformation,
   BetaTool,
@@ -568,6 +569,10 @@ async function* iterateAnthropicEvents(
   }
 }
 
+function tokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
   model: Model<"anthropic-messages">,
   context: TranscriptContext,
@@ -612,6 +617,41 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
       let isOAuth: boolean;
       let usageModel = model;
       let inputTransformations: BetaThinkingDroppedInputTransformation[] | undefined;
+
+      // Both frames carry cumulative counts. Gateways can omit individual counters or all usage.
+      function mergeUsage(
+        update: BetaMessageDeltaUsage & { cache_creation?: BetaMessage["usage"]["cache_creation"] },
+        delta: boolean,
+      ) {
+        if (!update) return;
+        const usage = output.usage;
+        const input = tokenCount(update.input_tokens) ? update.input_tokens : usage.input;
+        const generated = tokenCount(update.output_tokens) ? update.output_tokens : usage.output;
+        const cacheRead = tokenCount(update.cache_read_input_tokens)
+          ? update.cache_read_input_tokens
+          : usage.cacheRead;
+        const cacheWrite = tokenCount(update.cache_creation_input_tokens)
+          ? update.cache_creation_input_tokens
+          : usage.cacheWrite;
+        const totalTokens = input + generated + cacheRead + cacheWrite;
+        if (!Number.isSafeInteger(totalTokens)) return;
+        Object.assign(usage, { input, output: generated, cacheRead, cacheWrite, totalTokens });
+
+        // These breakdowns are subsets of the totals above, never additional billed tokens.
+        const longWrite = update.cache_creation?.ephemeral_1h_input_tokens;
+        if (tokenCount(longWrite) && longWrite <= cacheWrite) usage.cacheWrite1h = longWrite;
+        else if ((usage.cacheWrite1h ?? 0) > cacheWrite) usage.cacheWrite1h = 0;
+        const thinking = update.output_tokens_details?.thinking_tokens;
+        if (tokenCount(thinking) && thinking <= generated) usage.reasoning = thinking;
+        else if ((usage.reasoning ?? 0) > generated) delete usage.reasoning;
+
+        output.cacheUsageAvailable ||=
+          tokenCount(update.cache_read_input_tokens) || tokenCount(update.cache_creation_input_tokens);
+        output.usageAvailable ||=
+          output.cacheUsageAvailable || tokenCount(update.input_tokens) || tokenCount(update.output_tokens);
+        if (delta && tokenCount(update.output_tokens)) stream.recordUsage(update.output_tokens);
+        calculateCost(usageModel, usage);
+      }
 
       if (options?.client) {
         client = options.client;
@@ -685,8 +725,6 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
         stream.received();
         if (event.type === "message_start") {
           output.responseId = event.message.id;
-          output.usageAvailable = true;
-          output.cacheUsageAvailable = true;
           const transformations = event.message.input_transformations;
           if (Array.isArray(transformations)) inputTransformations = transformations;
           const responseModel = event.message.model;
@@ -698,17 +736,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
                   (fallback) => fallback.provider === model.provider && fallback.model === responseModel,
                 )?.cost;
           usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
-          // Capture initial token usage from message_start event
-          // This ensures we have input token counts even if the stream is aborted early
-          output.usage.input = event.message.usage.input_tokens || 0;
-          output.usage.output = event.message.usage.output_tokens || 0;
-          output.usage.cacheRead = event.message.usage.cache_read_input_tokens || 0;
-          output.usage.cacheWrite = event.message.usage.cache_creation_input_tokens || 0;
-          output.usage.cacheWrite1h = event.message.usage.cache_creation?.ephemeral_1h_input_tokens || 0;
-          // Anthropic doesn't provide total_tokens, compute from components
-          output.usage.totalTokens =
-            output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
-          calculateCost(usageModel, output.usage);
+          mergeUsage(event.message.usage, false);
         } else if (event.type === "content_block_start") {
           if (event.content_block.type === "fallback") {
             if (output.content.length > 0) {
@@ -858,38 +886,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
               output.errorMessage = stopReasonResult.errorMessage;
             }
           }
-          // Only update usage fields if present (not null).
-          // Preserves input_tokens from message_start when proxies omit it in message_delta.
-          if (event.usage) {
-            if (event.usage.input_tokens != null) {
-              output.usage.input = event.usage.input_tokens;
-            }
-            if (event.usage.output_tokens != null) {
-              output.usage.output = event.usage.output_tokens;
-              stream.recordUsage(event.usage.output_tokens);
-            }
-            if (event.usage.cache_read_input_tokens != null) {
-              output.usage.cacheRead = event.usage.cache_read_input_tokens;
-            }
-            if (event.usage.cache_creation_input_tokens != null) {
-              output.usage.cacheWrite = event.usage.cache_creation_input_tokens;
-            }
-            const cacheCreation = (
-              event.usage as { cache_creation?: { ephemeral_1h_input_tokens?: number | null } }
-            ).cache_creation;
-            if (cacheCreation?.ephemeral_1h_input_tokens != null) {
-              output.usage.cacheWrite1h = cacheCreation.ephemeral_1h_input_tokens;
-            }
-            // Anthropic reports reasoning tokens as a subset of output tokens.
-            const thinkingTokens = event.usage.output_tokens_details?.thinking_tokens;
-            if (thinkingTokens != null) {
-              output.usage.reasoning = thinkingTokens;
-            }
-          }
-          // Anthropic doesn't provide total_tokens, compute from components
-          output.usage.totalTokens =
-            output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
-          calculateCost(usageModel, output.usage);
+          mergeUsage(event.usage, true);
         }
       }
 
