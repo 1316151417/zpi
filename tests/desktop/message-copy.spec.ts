@@ -138,9 +138,9 @@ test("message context menus copy a complete link and target the displayed image 
     await copyImage(preview.getByRole("img", { name: "attachment.png" }));
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => model.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => model.close(),
+      () => app?.close(),
     ]);
   }
 });

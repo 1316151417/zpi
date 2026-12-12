@@ -123,7 +123,7 @@ test("slash searches start at the first visible option and omit empty groups", a
     await expect(panel).toHaveText("暂无匹配结果");
     await expect(panel.getByRole("option")).toHaveCount(0);
   } finally {
-    await runCleanup([() => app?.close(), () => rm(dir, { recursive: true, force: true })]);
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }
 });
 

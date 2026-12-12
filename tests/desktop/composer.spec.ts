@@ -218,9 +218,9 @@ for (const pane of ["main", "side"] as const) {
       expect(server.requests).toHaveLength(pane === "main" ? 1 : 2);
     } finally {
       await runCleanup([
-        () => app?.close(),
-        () => server.close(),
         () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+        () => server.close(),
+        () => app?.close(),
       ]);
     }
   });

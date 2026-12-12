@@ -240,10 +240,10 @@ test("native terminal shell, browser link/navigation isolation, tabs and respons
     await expect(page.getByRole("tab", { name: terminalTitle, exact: true })).toHaveCount(0);
   } finally {
     await runCleanup([
-      () => app?.close(),
       () => rm(dir, { recursive: true, force: true }),
       () => new Promise<void>((resolve) => site.close(() => resolve())),
       () => model.close(),
+      () => app?.close(),
     ]);
   }
 });

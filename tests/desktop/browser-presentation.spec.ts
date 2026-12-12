@@ -118,7 +118,7 @@ test("tab overview preserves browser pixels and page state while its menu remain
     ).not.toBe(original.id);
     expect(errors).toEqual([]);
   } finally {
-    await runCleanup([() => app?.close(), () => rm(dir, { recursive: true, force: true })]);
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }
 });
 

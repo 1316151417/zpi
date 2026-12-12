@@ -53,9 +53,9 @@ test("interactive: source comments accept typing in a focused native window", as
     }
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

@@ -103,6 +103,6 @@ test("keeps the main answer visible and delivers late agent findings on the next
       });
     }
   } finally {
-    await runCleanup([() => app?.close(), server.close, () => rm(dir, { recursive: true, force: true })]);
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), server.close, () => app?.close()]);
   }
 });

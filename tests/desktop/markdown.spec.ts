@@ -61,9 +61,9 @@ test("Markdown lists in main and auxiliary chats add 6px only between items", as
     }
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

@@ -90,9 +90,9 @@ test("changed files preserve filenames before directories and remain usable in n
     await card.screenshot({ path: "test-results/changed-file-layout-narrow.png" });
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

@@ -84,9 +84,9 @@ test("switching sidebar tasks restores full-view geometry without pane opening t
     }
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

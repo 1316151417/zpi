@@ -204,9 +204,9 @@ test("streaming Markdown previews wrap prose and inline code while wide blocks s
   } finally {
     complete.resolve();
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });
@@ -292,9 +292,9 @@ test("streaming edit previews use the pane height instead of a nested 240-pixel 
     replacement.resolve();
     complete.resolve();
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

@@ -70,9 +70,9 @@ test("pinned shortcut hints preserve native text selection in file source and Ma
     }
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

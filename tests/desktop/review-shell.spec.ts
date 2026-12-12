@@ -137,9 +137,9 @@ test("review tabs support overview, closure restoration and complete-view conver
     expect(errors).toEqual([]);
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true, maxRetries: 3 }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });
@@ -202,9 +202,9 @@ test("full-view tabs preserve the draft editor and its attachments at different 
     expect(server.requests).toHaveLength(0);
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

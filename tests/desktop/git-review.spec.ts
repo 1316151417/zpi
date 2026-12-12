@@ -160,9 +160,9 @@ test("review matches source menu, compact collapsible rows, find, context action
     await expect(pane.locator(".review-change-content")).toContainText("long list row 159");
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });
@@ -337,9 +337,9 @@ test("modified Java review retains ZCode's real expandable leading, middle and t
     });
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

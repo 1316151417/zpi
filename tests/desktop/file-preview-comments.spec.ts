@@ -117,9 +117,9 @@ for (const delayed of [false, true]) {
         expect(server.requests).toHaveLength(1);
       } finally {
         await runCleanup([
-          () => app?.close(),
-          () => server.close(),
           () => rm(dir, { recursive: true, force: true }),
+          () => server.close(),
+          () => app?.close(),
         ]);
       }
     });
@@ -265,9 +265,9 @@ for (const target of ["main", "side"] as const) {
       if (target === "side") await expect(main.getByLabel("消息", { exact: true })).toHaveText("保留主草稿");
     } finally {
       await runCleanup([
-        () => app?.close(),
-        () => server.close(),
         () => rm(dir, { recursive: true, force: true }),
+        () => server.close(),
+        () => app?.close(),
       ]);
     }
   });
@@ -313,9 +313,9 @@ test("text preview menu reflects wrap state, copies exact paths and dismisses on
     await page.screenshot({ path: "test-results/file-preview-wrap-menu.png" });
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

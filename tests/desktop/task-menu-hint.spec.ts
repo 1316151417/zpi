@@ -106,9 +106,9 @@ test("task-menu shortcuts stay disabled throughout full view and recover on exit
     await expect(editor).toBeFocused();
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });

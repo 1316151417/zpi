@@ -78,9 +78,9 @@ test("partial identifiers and adjoining text stay selected through shortcut hint
     }
   } finally {
     await runCleanup([
-      () => app?.close(),
-      () => server.close(),
       () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
     ]);
   }
 });
