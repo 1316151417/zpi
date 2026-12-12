@@ -24,6 +24,20 @@ async function put(id: string, content: string) {
   await fs.writeFile(path, content);
   return path;
 }
+function forceShortReads(path: string) {
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === path) {
+      const read = handle.read.bind(handle);
+      Object.defineProperty(handle, "read", {
+        value: (buffer: Buffer, offset: number, length: number, position: number) =>
+          read(buffer, offset, Math.min(2, length), position),
+      });
+    }
+    return handle;
+  });
+}
 beforeEach(async () => {
   temporary = await fs.realpath(await fs.mkdtemp(join(tmpdir(), "zpi-custom-commands-")));
   root = join(temporary, ".zpi", "commands");
@@ -210,18 +224,7 @@ describe("custom command storage", () => {
   it("continues short reads without losing UTF-8 bytes", async () => {
     const content = "Review 中文 prompt";
     const path = await put("short.md", content);
-    const open = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      if (args[0] === path) {
-        const read = handle.read.bind(handle);
-        Object.defineProperty(handle, "read", {
-          value: (buffer: Buffer, offset: number, length: number, position: number) =>
-            read(buffer, offset, Math.min(2, length), position),
-        });
-      }
-      return handle;
-    });
+    forceShortReads(path);
     const result = await store.list();
     expect(result.diagnostics).toEqual([]);
     expect(result.commands[0].prompt).toBe(content);
@@ -523,6 +526,19 @@ Original prompt`,
       store.update({ id: original.id, expectedRevision: original.revision, name: "two", prompt: "New" }),
     ).rejects.toThrow("cannot remove original");
     expect(await fs.readFile(original.filePath, "utf8")).toBe("One");
+    expect(await fs.readdir(root)).toEqual(["one.md"]);
+  });
+  it("recognizes an unchanged publication across short reads before removal and rollback", async () => {
+    const original = await store.create({ name: "one", prompt: "One" });
+    forceShortReads(join(root, "two.md"));
+    const unlink = fs.unlink.bind(fs);
+    vi.spyOn(fs, "unlink").mockImplementation(async (path) => {
+      if (path === original.filePath) throw new Error("cannot remove original");
+      return unlink(path);
+    });
+    await expect(
+      store.update({ id: original.id, expectedRevision: original.revision, name: "two", prompt: "New 中文" }),
+    ).rejects.toThrow("cannot remove original");
     expect(await fs.readdir(root)).toEqual(["one.md"]);
   });
   it.each(["edited", "replaced", "same content replacement"])(

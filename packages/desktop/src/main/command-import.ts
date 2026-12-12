@@ -15,6 +15,7 @@ import type {
 import {
   isCustomCommandId,
   parseCustomCommandMarkdown,
+  readCommandBytes,
   rollbackPublishedCommand,
   unchangedPublication,
 } from "./custom-commands.ts";
@@ -168,11 +169,10 @@ export class CommandImportService {
       if (!stat.isFile() || stat.size > maxBytes || stat.dev !== before.dev || stat.ino !== before.ino) {
         throw new Error("源命令已发生变化，请重新扫描。");
       }
-      const content = Buffer.alloc(stat.size + 1);
-      const { bytesRead } = await file.read(content, 0, content.length, 0);
+      const bytes = await readCommandBytes(file, stat.size);
       const after = await file.stat();
       if (
-        bytesRead !== stat.size ||
+        bytes.length !== stat.size ||
         after.size !== stat.size ||
         after.mtimeMs !== stat.mtimeMs ||
         after.ctimeMs !== stat.ctimeMs
@@ -184,7 +184,6 @@ export class CommandImportService {
       if (current.isSymbolicLink() || current.dev !== stat.dev || current.ino !== stat.ino) {
         throw new Error("源命令已发生变化，请重新扫描。");
       }
-      const bytes = content.subarray(0, bytesRead);
       const revision = createHash("sha256")
         .update(`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:`)
         .update(bytes)

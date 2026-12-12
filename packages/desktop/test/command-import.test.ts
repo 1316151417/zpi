@@ -3,6 +3,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   readlink,
@@ -24,6 +25,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     link: vi.fn(actual.link),
+    open: vi.fn(actual.open),
     symlink: vi.fn(actual.symlink),
     rename: vi.fn(actual.rename),
     unlink: vi.fn(actual.unlink),
@@ -304,6 +306,26 @@ describe("command imports", () => {
     expect((await service.importSelected(request(await service.discover()))).importedCount).toBe(1);
     expect((await lstat(join(target, "review.md"))).nlink).toBe(1);
     expect(await readdir(target)).toEqual(["review.md"]);
+  });
+
+  it("reads the entire source snapshot across short reads without losing UTF-8 bytes", async () => {
+    const { target, service, put } = await fixture();
+    const content = "Review 中文 prompt";
+    await put(".claude/commands/review.md", content);
+    const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      const handle = await real.open(...args);
+      const read = handle.read.bind(handle);
+      Object.defineProperty(handle, "read", {
+        value: (buffer: Buffer, offset: number, length: number, position: number) =>
+          read(buffer, offset, Math.min(2, length), position),
+      });
+      return handle;
+    });
+    const discovery = await service.discover();
+    expect(discovery.warnings).toEqual([]);
+    expect((await service.importSelected(request(discovery))).importedCount).toBe(1);
+    expect(await readFile(join(target, "review.md"), "utf8")).toBe(content);
   });
 
   it.each(["copy", "symlink"] as const)(

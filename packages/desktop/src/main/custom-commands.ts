@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import fs from "node:fs/promises";
+import fs, { type FileHandle } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { builtinPlugins } from "@zpi-dev/builtin-plugins";
 import type {
@@ -248,6 +248,22 @@ async function safeDirectory(path: string, create = false): Promise<boolean> {
   }
   return true;
 }
+/** Finish short reads and retain at most one extra byte for the caller's growth check. */
+export async function readCommandBytes(handle: FileHandle, size: number, maxBytes = size): Promise<Buffer> {
+  let buffer = Buffer.alloc(Math.min(size, maxBytes) + 1);
+  let length = 0;
+  while (length < buffer.length) {
+    const result = await handle.read(buffer, length, buffer.length - length, length);
+    if (!result.bytesRead) break;
+    length += result.bytesRead;
+    if (length === buffer.length && length <= maxBytes) {
+      const expanded = Buffer.alloc(Math.min(buffer.length * 2, maxBytes + 1));
+      buffer.copy(expanded);
+      buffer = expanded;
+    }
+  }
+  return buffer.subarray(0, length);
+}
 async function readRegularFile(path: string, maxBytes: number): Promise<string> {
   if (!(await safeDirectory(dirname(path)))) fail("not_found", "Command directory no longer exists");
   const before = await fs.lstat(path);
@@ -259,23 +275,12 @@ async function readRegularFile(path: string, maxBytes: number): Promise<string> 
     if (!stat.isFile() || stat.nlink > 1 || stat.dev !== before.dev || stat.ino !== before.ino)
       fail("unsafe_path", "Command file changed identity while being opened");
     if (stat.size > maxBytes) fail("file_limit", "Command file exceeds the byte limit");
-    let buffer = Buffer.alloc(Math.min(stat.size + 1, maxBytes + 1));
-    let length = 0;
-    while (length < buffer.length) {
-      const result = await handle.read(buffer, length, buffer.length - length, length);
-      if (!result.bytesRead) break;
-      length += result.bytesRead;
-      if (length === buffer.length && length <= maxBytes) {
-        const expanded = Buffer.alloc(Math.min(buffer.length * 2, maxBytes + 1));
-        buffer.copy(expanded);
-        buffer = expanded;
-      }
-    }
-    if (length > maxBytes) fail("file_limit", "Command file exceeds the byte limit");
+    const buffer = await readCommandBytes(handle, stat.size, maxBytes);
+    if (buffer.length > maxBytes) fail("file_limit", "Command file exceeds the byte limit");
     const after = await handle.stat();
     if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs)
       fail("conflict", "Command file changed while being read; reload it");
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, length));
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
   } finally {
     await handle.close();
   }
@@ -303,9 +308,7 @@ export async function unchangedPublication(
     const file = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       if (!same(await file.stat())) return false;
-      const bytes = Buffer.alloc(expected.length + 1);
-      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-      if (!bytes.subarray(0, bytesRead).equals(expected)) return false;
+      if (!(await readCommandBytes(file, expected.length)).equals(expected)) return false;
     } finally {
       await file.close();
     }
