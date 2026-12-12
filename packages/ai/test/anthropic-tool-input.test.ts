@@ -1,8 +1,125 @@
-import { normalizeContext } from "@zpi-dev/ai";
+import { Agent, type AgentTool } from "@zpi-dev/agent";
+import { normalizeContext, streamSimple } from "@zpi-dev/ai";
 import { stream } from "@zpi-dev/ai/api/anthropic-messages";
+import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
 import { getModel } from "./helpers/anthropic.ts";
+
+const start = { type: "message_start", message: { id: "msg" } };
+const finish = { type: "message_delta", delta: { stop_reason: "tool_use" } };
+const endTurn = { type: "message_delta", delta: { stop_reason: "end_turn" } };
+const stop = { type: "message_stop" };
+const close = (index: number | undefined) => ({ type: "content_block_stop", index });
+const text = { type: "content_block_start", index: 0, content_block: { type: "text", text: "ok" } };
+const write = (index: number | undefined, id = "one") => ({
+  type: "content_block_start",
+  index,
+  content_block: { type: "tool_use", name: "write", id, input: { value: id } },
+});
+const args = (index: number, partial_json: unknown = '{"value":"one"}') => ({
+  type: "content_block_delta",
+  index,
+  delta: { type: "input_json_delta", partial_json },
+});
+
+async function execute(frames: { type: string; [key: string]: unknown }[]) {
+  const executions: unknown[] = [];
+  let requests = 0;
+  const tool: AgentTool = {
+    name: "write",
+    label: "write",
+    description: "write",
+    parameters: Type.Object({ value: Type.String() }),
+    metadata: { sideEffectScope: "workspace" },
+    async execute(id, input) {
+      executions.push({ id, input });
+      return { content: [{ type: "text", text: "ok" }], details: undefined };
+    },
+  };
+  const agent = new Agent({
+    initialState: { model: { ...getModel(), baseUrl: "https://example.invalid/v1" }, tools: [tool] },
+    streamFn: (model, context, options) =>
+      streamSimple(model, context, {
+        ...options,
+        apiKey: "fake",
+        fetch: async () => {
+          const events = requests++ === 0 ? frames : [start, text, close(0), endTurn, stop];
+          return new Response(
+            events.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      }),
+  });
+  await agent.prompt("test");
+  return { executions, requests, assistant: agent.state.messages.find((m) => m.role === "assistant") };
+}
+
+const first = [write(0), close(0)];
+it.each([
+  ["no message boundaries", [...first, finish]],
+  ["missing message_start", [...first, finish, stop]],
+  ["missing message_stop", [start, ...first, finish]],
+  ["second message_start", [start, ...first, finish, start, write(1, "two"), close(1), finish, stop]],
+  ["two starts before the first tool", [start, start, ...first, finish, stop]],
+  ["missing tool index", [start, write(undefined), close(undefined), finish, stop]],
+  ["negative tool index", [start, write(-1), close(-1), finish, stop]],
+  ["reused closed tool slot", [start, ...first, write(0, "two"), close(0), finish, stop]],
+  ["reused open slot", [start, write(0), write(0, "two"), close(0), close(0), finish, stop]],
+  ["reused text slot", [start, text, close(0), ...first, finish, stop]],
+  ["unclosed sibling tool", [start, ...first, write(1, "two"), finish, stop]],
+  ["arguments after block stop", [start, ...first, args(0), finish, stop]],
+  ["arguments for an unknown slot", [start, write(0), args(1), close(0), finish, stop]],
+  [
+    "conflicting nonempty initial and streamed input",
+    [start, write(0, "two"), args(0), close(0), finish, stop],
+  ],
+  ["a non-string argument fragment", [start, write(0), args(0, ['{"value":"one"}']), close(0), finish, stop]],
+  [
+    "text delta for a tool",
+    [start, write(0), { ...args(0), delta: { type: "text_delta", text: "other" } }, close(0), finish, stop],
+  ],
+  ["new tool after stop reason", [start, ...first, finish, write(1, "two"), close(1), stop]],
+  ["late block stop", [start, write(0), finish, close(0), stop]],
+  ["end_turn with a tool", [start, ...first, endTurn, stop]],
+  ["conflicting stop reasons", [start, ...first, endTurn, finish, stop]],
+])("prevents tool side effects with %s", async (_, frames) => {
+  const result = await execute(frames);
+  expect(result.executions).toEqual([]);
+  expect(result.requests).toBe(1);
+  expect(result.assistant).toMatchObject({ stopReason: "error" });
+});
+
+it("allows sparse interleaved tool slots and usage-only updates", async () => {
+  const one = write(2);
+  const result = await execute([
+    start,
+    { ...one, content_block: { ...one.content_block, input: undefined } },
+    write(8, "two"),
+    args(8, ' { "value": "two" } '),
+    close(8),
+    args(2),
+    close(2),
+    finish,
+    { type: "message_delta", delta: { stop_reason: null }, usage: { output_tokens: 7 } },
+    { type: "message_delta", usage: { output_tokens: 9 } },
+    stop,
+  ]);
+  expect(result.executions).toEqual([
+    { id: "one", input: { value: "one" } },
+    { id: "two", input: { value: "two" } },
+  ]);
+  expect(result.assistant).toMatchObject({ stopReason: "toolUse", usage: { output: 9 } });
+  expect(result.requests).toBe(2);
+});
+
+it("preserves a text-only gateway stream without the outer message frames", async () => {
+  expect((await execute([text, close(0), endTurn])).assistant).toMatchObject({
+    stopReason: "stop",
+    content: [{ type: "text", text: "ok" }],
+  });
+});
 
 it.each([
   { id: undefined, name: "write", stop: "tool_use" },

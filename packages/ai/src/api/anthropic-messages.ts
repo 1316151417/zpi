@@ -1,5 +1,6 @@
 // Adapted from Pi cd34e17ff039502f3664d8363b3c0a23f93a2ca3.
 // Copyright (c) 2025 Mario Zechner. MIT: licenses/third-party-notices.txt.
+import { isDeepStrictEqual } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
 import type {
   BetaMessage,
@@ -540,7 +541,17 @@ async function* iterateAnthropicEvents(
   }
 
   let sawMessageStart = false;
+  let sawTool = false;
+  let invalidSequence = false;
+  let stopReason: string | undefined;
   const blockTypes = new Map<number, string>();
+  const closed = new Set<number>();
+  const allowed: Record<string, string[]> = {
+    text_delta: ["text"],
+    input_json_delta: ["tool_use", "server_tool_use"],
+    thinking_delta: ["thinking", "redacted_thinking"],
+    signature_delta: ["thinking"],
+  };
 
   for await (const sse of iterateSseMessages(response.body, signal)) {
     if (sse.event === "error") {
@@ -551,36 +562,64 @@ async function* iterateAnthropicEvents(
       continue;
     }
 
+    let event: RawMessageStreamEvent;
     try {
-      const event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
-      if (event.type === "message_start") sawMessageStart = true;
-      if (compactTransport === "stream") {
-        if (event.type === "content_block_start") blockTypes.set(event.index, event.content_block.type);
-        if (event.type === "content_block_delta") {
-          const block = blockTypes.get(event.index);
-          const allowed: Record<string, string[]> = {
-            text_delta: ["text"],
-            input_json_delta: ["tool_use", "server_tool_use"],
-            thinking_delta: ["thinking", "redacted_thinking"],
-            signature_delta: ["thinking"],
-          };
-          if (!block || (allowed[event.delta.type] && !allowed[event.delta.type].includes(block)))
-            throw new Error("Invalid compact provider content block delta");
-        }
-        if (event.type === "content_block_stop" && (!sawMessageStart || !blockTypes.delete(event.index)))
-          throw new Error("Invalid compact provider content block stop");
-        if (event.type === "message_stop" && !sawMessageStart)
-          throw new Error("Missing compact provider message_start");
-      }
-      yield event;
-      // A proxy may keep the connection open or append frames after the message has ended.
-      if (event.type === "message_stop") return;
+      event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(
         `Could not parse Anthropic SSE event ${sse.event}: ${message}; data=${sse.data}; raw=${sse.raw.join("\\n")}`,
       );
     }
+
+    // Some text-only gateways omit message boundaries. Remember earlier violations in
+    // case a local tool appears later, without requiring contiguous or ordered indices.
+    if (event.type === "message_start") {
+      invalidSequence ||= sawMessageStart;
+      sawMessageStart = true;
+    } else if (event.type === "message_delta") {
+      invalidSequence ||= !sawMessageStart;
+      const reason = event.delta?.stop_reason;
+      if (reason) {
+        invalidSequence ||=
+          (stopReason !== undefined && reason !== stopReason) ||
+          (reason === "tool_use" && blockTypes.size > 0);
+        stopReason = reason;
+      }
+    } else if (event.type === "message_stop") {
+      if (compactTransport === "stream" && !sawMessageStart)
+        throw new Error("Missing compact provider message_start");
+    } else {
+      const index = event.index;
+      invalidSequence ||= !sawMessageStart || !!stopReason || !Number.isSafeInteger(index) || index < 0;
+      if (event.type === "content_block_start") {
+        sawTool ||= event.content_block.type === "tool_use";
+        invalidSequence ||= blockTypes.has(index) || closed.has(index);
+        blockTypes.set(index, event.content_block.type);
+      } else if (event.type === "content_block_delta") {
+        const block = blockTypes.get(index);
+        const types = allowed[event.delta.type];
+        if (
+          !block ||
+          (types && !types.includes(block)) ||
+          (block === "tool_use" &&
+            (event.delta.type !== "input_json_delta" || typeof event.delta.partial_json !== "string"))
+        ) {
+          if (compactTransport === "stream") throw new Error("Invalid compact provider content block delta");
+          invalidSequence = true;
+        }
+      } else if (event.type === "content_block_stop") {
+        if (!blockTypes.delete(index) || !sawMessageStart) {
+          if (compactTransport === "stream") throw new Error("Invalid compact provider content block stop");
+          invalidSequence = true;
+        }
+        closed.add(index);
+      }
+    }
+    if (sawTool && invalidSequence) throw new Error("Invalid Anthropic tool call sequence");
+    yield event;
+    // A proxy may keep the connection open or append frames after the message has ended.
+    if (event.type === "message_stop") return;
   }
 
   if (sawMessageStart) {
@@ -879,7 +918,14 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
                 const args: unknown = block.partialJson
                   ? parseJsonWithRepair(block.partialJson)
                   : block.arguments;
-                if (!isJsonObject(args)) throw new Error("Incomplete tool call");
+                if (!isJsonObject(args) || !isJsonObject(block.arguments))
+                  throw new Error("Incomplete tool call");
+                if (
+                  block.partialJson &&
+                  Object.keys(block.arguments).length &&
+                  !isDeepStrictEqual(block.arguments, args)
+                )
+                  throw new Error("Conflicting Anthropic tool call arguments");
                 block.arguments = args;
               } catch (error) {
                 // Never repair a cutoff into executable input. The later stop reason distinguishes length.
@@ -900,7 +946,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
         } else if (event.type === "message_delta") {
           const transformations = event.input_transformations;
           if (Array.isArray(transformations)) inputTransformations = transformations;
-          if (event.delta.stop_reason) {
+          if (event.delta?.stop_reason) {
             receivedStopReason = true;
             output.rawStopReason = event.delta.stop_reason;
             const stopReasonResult = mapStopReason(event.delta.stop_reason, event.delta.stop_details);
@@ -921,6 +967,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
         throw new Error("Anthropic stream ended without a stop reason");
       }
       if (invalidToolInput && output.stopReason !== "length") throw invalidToolInput;
+      if (completeCalls.size && output.stopReason === "stop")
+        throw new Error("Anthropic tool call ended without a tool_use stop reason");
       output.content = output.content.filter(
         (block) => block.type !== "toolCall" || completeCalls.has(block),
       );
