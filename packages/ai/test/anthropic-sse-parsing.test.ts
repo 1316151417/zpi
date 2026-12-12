@@ -1,6 +1,7 @@
 // Adapted from Pi cd34e17ff039502f3664d8363b3c0a23f93a2ca3.
 // Copyright (c) 2025 Mario Zechner. MIT: licenses/third-party-notices.txt.
 import type Anthropic from "@anthropic-ai/sdk";
+import { isRetryableAssistantError } from "@zpi-dev/ai";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
@@ -168,6 +169,40 @@ describe("Anthropic raw SSE parsing", () => {
     }).result();
     expect(result.stopReason).toBe("stop");
     expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
+  });
+
+  it.each([
+    { error: { code: 1302, type: "api_error", message: "系统繁忙" }, code: "1302", retryable: true },
+    { error: { code: "1113", type: "api_error", message: "Rate limit" }, code: "1113", retryable: false },
+    { error: { type: "overloaded_error", message: "Busy" }, code: "overloaded_error", retryable: true },
+    { error: { type: "api_error", message: "internal network error" }, code: "api_error", retryable: true },
+  ])("classifies a streamed Anthropic error by code or type ($code)", async ({ error, code, retryable }) => {
+    const response = createSseResponse([
+      ...minimalAnthropicEvents.slice(0, 4),
+      { event: "error", data: JSON.stringify({ type: "error", error, debug: "internal details" }) },
+    ]);
+    response.headers.set("retry-after", "23");
+    const result = await streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
+      client: createFakeAnthropicClient(response),
+    }).result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorDetails: { code, retryAfterMs: 23000, retryable },
+      content: [{ type: "text", text: "Hello" }],
+    });
+    expect(result.errorMessage).toContain(error.message);
+    expect(result.errorMessage).not.toContain("internal details");
+    expect(isRetryableAssistantError(result)).toBe(retryable);
+  });
+
+  it("retains a plain-text proxy error and honors an HTTP retry prohibition", async () => {
+    const response = createSseResponse([{ event: "error", data: "503 busy" }]);
+    response.headers.set("x-should-retry", "false");
+    const result = await streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
+      client: createFakeAnthropicClient(response),
+    }).result();
+    expect(result.errorMessage).toContain("503 busy");
+    expect(isRetryableAssistantError(result)).toBe(false);
   });
 
   it("cancels a response body when an SSE error interrupts consumption", async () => {

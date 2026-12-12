@@ -493,6 +493,25 @@ async function* iterateSseMessages(
   }
 }
 
+function anthropicStreamError(data: string, headers: Headers): Error {
+  let body: unknown;
+  try {
+    body = JSON.parse(data);
+  } catch {
+    // Some proxies send a plain-text error instead of the Anthropic envelope.
+    return Object.assign(new Error(data), { headers });
+  }
+  const detail = isJsonObject(body) && isJsonObject(body.error) ? body.error : body;
+  if (!isJsonObject(detail) || typeof detail.message !== "string")
+    return Object.assign(new Error(data), { headers });
+  const code = typeof detail.code === "string" || typeof detail.code === "number" ? detail.code : undefined;
+  const type = typeof detail.type === "string" ? detail.type : undefined;
+  return Object.assign(new Error(`${code ?? type ?? "Anthropic"}: ${detail.message}`), {
+    headers,
+    error: { code, type, message: detail.message },
+  });
+}
+
 async function* iterateAnthropicEvents(
   response: Response,
   signal?: AbortSignal,
@@ -525,7 +544,7 @@ async function* iterateAnthropicEvents(
 
   for await (const sse of iterateSseMessages(response.body, signal)) {
     if (sse.event === "error") {
-      throw new Error(sse.data);
+      throw anthropicStreamError(sse.data, response.headers);
     }
 
     if (!ANTHROPIC_MESSAGE_EVENTS.has(sse.event ?? "")) {
