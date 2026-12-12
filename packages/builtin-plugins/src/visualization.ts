@@ -80,7 +80,7 @@ export function createVisualizationTool(
       widget_code: Type.String({
         minLength: 1,
         description:
-          "HTML or SVG fragment, up to 256 KiB (UTF-8). Stream the default view as static markup first, including visible diagram connections. Put interaction scripts last.",
+          "HTML or SVG fragment, up to 256 KiB (UTF-8). Use one .viz-panel for a self-contained chart or tool. Stream the default view as static markup first, including visible diagram connections. Put interaction scripts last.",
       }),
     }),
     async execute(_id: string, input: { title: string; widget_code: string }, signal?: AbortSignal) {

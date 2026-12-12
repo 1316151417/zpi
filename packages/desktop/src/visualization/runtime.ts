@@ -38,6 +38,14 @@ function reportScriptError() {
 window.addEventListener(
   "error",
   (event: Event) => {
+    // Resizing an SVG inside a ResizeObserver can defer a height notification
+    // until the next frame. Chromium reports that as a window error.
+    if (
+      event instanceof ErrorEvent &&
+      !event.error &&
+      event.message === "ResizeObserver loop completed with undelivered notifications."
+    )
+      return;
     if (event instanceof ErrorEvent || event.target instanceof HTMLScriptElement) reportScriptError();
   },
   true,

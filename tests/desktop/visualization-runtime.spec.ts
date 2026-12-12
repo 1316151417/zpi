@@ -238,3 +238,101 @@ test("wrapped inline source paths stay within a narrow widget at large font size
     },
   );
 });
+
+test("interactive panels reflow without clipping controls or losing the selected state", async () => {
+  await withWidgets(
+    [
+      `<section class="viz-panel">
+        <header class="viz-header">
+          <h2>批处理耗时估算</h2>
+          <div class="nav nav-pills" role="group" aria-label="方式">
+            <button class="nav-link" aria-pressed="true">并发执行</button>
+            <button class="nav-link" aria-pressed="false">串行执行</button>
+          </div>
+        </header>
+        <output class="viz-stat-value">144 秒</output>
+        <div class="viz-controls">
+          <label class="form-label">并发数<span class="tabular-nums">4</span>
+            <input class="form-range" type="range" min="1" max="12" value="4">
+          </label>
+          <label class="form-label">单项耗时<input class="form-control" type="number" value="12"></label>
+        </div>
+      </section>`,
+    ],
+    async (page) => {
+      const card = page.getByTestId("visualization-card");
+      const widget = card.frameLocator("iframe");
+      await expect(widget.locator("main")).toHaveJSProperty("inert", false);
+      const value = widget.locator("output");
+      const slider = widget.getByRole("slider");
+      await slider.press("ArrowRight");
+      await expect(slider).toHaveValue("5");
+      await expect(slider).toHaveCSS("outline-style", "solid");
+      for (const [width, size] of [
+        [736, 14],
+        [320, 19],
+      ]) {
+        await card.evaluate(
+          (el, [width, size]) => {
+            el.style.width = `${width}px`;
+            document.documentElement.style.setProperty("--ui-font-size", `${size}px`);
+          },
+          [width, size],
+        );
+        await expect(widget.locator("main")).toHaveCSS("font-size", `${size}px`);
+        await expect(card.locator("iframe")).toHaveCSS("width", `${width}px`);
+        const layout = await widget.locator(".viz-panel").evaluate((panel) => {
+          const labels = panel.querySelectorAll("label");
+          return {
+            overflow: Array.from([document.documentElement, panel, ...panel.querySelectorAll("*")])
+              .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth)
+              .map((el) => el.tagName),
+            stacked: labels[0].getBoundingClientRect().top !== labels[1].getBoundingClientRect().top,
+          };
+        });
+        expect(layout.overflow).toEqual([]);
+        expect(layout.stacked).toBe(width === 320);
+        const resultSize = await value.evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+        expect(resultSize).toBeGreaterThan(size + 3);
+        const pressed = widget.getByRole("button", { pressed: true });
+        const selected = await pressed.evaluate((el) => getComputedStyle(el).backgroundColor);
+        await expect(widget.getByRole("button", { pressed: false })).not.toHaveCSS(
+          "background-color",
+          selected,
+        );
+        await expect(slider).toHaveValue("5");
+      }
+    },
+  );
+});
+
+test("a responsive SVG can update its own container height during resize and stay interactive", async () => {
+  await withWidgets(
+    [
+      `<section class="viz-panel">
+        <button class="btn" type="button">更新</button>
+        <div><svg width="100%" height="80"></svg></div>
+      </section>
+      <script>
+        const plot = document.querySelector("svg");
+        new ResizeObserver(([entry]) => {
+          plot.setAttribute("viewBox", "0 0 " + entry.contentRect.width + " 120");
+        }).observe(plot.parentElement);
+        document.querySelector("button").onclick = e => e.target.textContent = "已更新";
+      </script>`,
+    ],
+    async (page) => {
+      const card = page.getByTestId("visualization-card");
+      const widget = card.frameLocator("iframe");
+      await expect(widget.locator("svg")).toHaveCSS("height", "120px");
+      await card.evaluate((el) => {
+        el.style.width = "320px";
+      });
+      await expect(card.locator("iframe")).toHaveCSS("width", "320px");
+      await expect(widget.locator("svg")).toHaveCSS("height", "120px");
+      await expect(card.getByRole("alert")).toHaveCount(0);
+      await widget.getByRole("button", { name: "更新" }).click();
+      await expect(widget.getByRole("button")).toHaveText("已更新");
+    },
+  );
+});
