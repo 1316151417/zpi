@@ -280,6 +280,54 @@ async function readRegularFile(path: string, maxBytes: number): Promise<string> 
     await handle.close();
   }
 }
+
+type CommandPublication = Buffer | { link: string } | "staging";
+
+// An import copy may still have its staging link. Match the original object and
+// bytes without relaxing the single-link rule used when loading commands.
+export async function unchangedPublication(
+  path: string,
+  created: Stats,
+  expected: CommandPublication,
+): Promise<boolean> {
+  if (!(await safeDirectory(dirname(path)))) return false;
+  const same = (stat: Stats) =>
+    stat.dev === created.dev && stat.ino === created.ino && stat.birthtimeMs === created.birthtimeMs;
+  const before = await fs.lstat(path);
+  if (!same(before)) return false;
+  if (expected === "staging") return before.isFile();
+  if ("link" in expected) {
+    if (!before.isSymbolicLink() || (await fs.readlink(path)) !== expected.link) return false;
+  } else {
+    if (!before.isFile() || before.size !== expected.length) return false;
+    const file = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!same(await file.stat())) return false;
+      const bytes = Buffer.alloc(expected.length + 1);
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+      if (!bytes.subarray(0, bytesRead).equals(expected)) return false;
+    } finally {
+      await file.close();
+    }
+  }
+  const after = await fs.lstat(path);
+  return same(after) && after.ctimeMs === before.ctimeMs && after.mtimeMs === before.mtimeMs;
+}
+
+export async function rollbackPublishedCommand(
+  path: string,
+  created: Stats,
+  expected: CommandPublication,
+  failure: unknown,
+): Promise<never> {
+  try {
+    if (await unchangedPublication(path, created, expected)) await fs.unlink(path);
+  } catch (error) {
+    if (!isMissing(error)) throw new AggregateError([failure, error], `${failure} (rollback: ${error})`);
+  }
+  throw failure;
+}
+
 interface ReadCommand {
   content: string;
   command: CustomCommand;
@@ -426,7 +474,7 @@ export class CustomCommandsStore {
     content: string,
     replace: boolean,
     beforePublish: () => Promise<void>,
-  ): Promise<void> {
+  ): Promise<Stats> {
     await safeDirectory(dirname(target), true);
     const temporary = join(dirname(target), `.command-${randomUUID()}.tmp`);
     const handle = await fs.open(
@@ -471,6 +519,7 @@ export class CustomCommandsStore {
     } finally {
       await cleanup();
     }
+    return identity;
   }
   private assertRevision(command: CustomCommand, expectedRevision: string): void {
     if (typeof expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(expectedRevision))
@@ -653,7 +702,7 @@ export class CustomCommandsStore {
         else disabled.delete(id);
         if (changed) await this.writeState(disabled);
       }
-      await this.publish(target, content, id === input.id, async () => {
+      const created = await this.publish(target, content, id === input.id, async () => {
         if (id !== input.id) await this.assertNameAvailable(id);
         const current = (await this.readCommand(input.id, disabled)).command;
         this.assertRevision(current, input.expectedRevision);
@@ -661,14 +710,15 @@ export class CustomCommandsStore {
           fail("conflict", "Command link target changed; reload it before saving");
       });
       if (id !== input.id) {
+        const expected = Buffer.from(content);
         try {
+          if (!(await unchangedPublication(target, created, expected)))
+            fail("conflict", "Renamed command changed before removing the original");
           this.assertRevision((await this.readCommand(input.id, disabled)).command, input.expectedRevision);
           await safeDirectory(dirname(existing.command.filePath));
           await fs.unlink(existing.command.filePath);
         } catch (error) {
-          if (await safeDirectory(dirname(target)).catch(() => false))
-            await fs.unlink(target).catch(() => undefined);
-          throw error;
+          return rollbackPublishedCommand(target, created, expected, error);
         }
       }
       return (await this.readCommand(id, disabled)).command;

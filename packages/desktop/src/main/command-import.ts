@@ -12,7 +12,12 @@ import type {
   CommandImportSkipReason,
   CommandImportSource,
 } from "../shared/command-import.ts";
-import { isCustomCommandId, parseCustomCommandMarkdown } from "./custom-commands.ts";
+import {
+  isCustomCommandId,
+  parseCustomCommandMarkdown,
+  rollbackPublishedCommand,
+  unchangedPublication,
+} from "./custom-commands.ts";
 import { isPathInside } from "./path-bounds.ts";
 
 /** Deliberately matches ZCode's command list, not its broader skill source list. */
@@ -334,18 +339,31 @@ export class CommandImportService {
     await this.directories(this.target, true);
     const path = join(this.target, REGISTRY_FILE);
     const temporary = join(this.target, `${REGISTRY_FILE}.${randomUUID()}.tmp`);
-    const file = await open(temporary, "wx", 0o600);
+    const content = Buffer.from(`${JSON.stringify(Object.fromEntries(links), null, 2)}\n`);
+    await this.publishStaged(temporary, content, () => rename(temporary, path));
+  }
+
+  private async publishStaged(
+    temporary: string,
+    content: Buffer,
+    publish: (created: Stats) => Promise<void>,
+  ): Promise<void> {
+    const output = await open(temporary, "wx", 0o600);
+    let created: Stats | undefined;
     try {
-      await file.writeFile(`${JSON.stringify(Object.fromEntries(links), null, 2)}\n`, "utf8");
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    try {
-      await this.directories(this.target);
-      await rename(temporary, path);
-    } finally {
-      await unlink(temporary).catch(() => {});
+      try {
+        created = await output.stat();
+        await output.writeFile(content);
+        await output.sync();
+      } finally {
+        await output.close();
+      }
+      if (!(await unchangedPublication(temporary, created, content)))
+        throw new Error("命令暂存文件已发生变化，请重新扫描。");
+      await publish(created);
+    } catch (error) {
+      if (created) await rollbackPublishedCommand(temporary, created, "staging", error);
+      throw error;
     }
   }
 
@@ -406,38 +424,31 @@ export class CommandImportService {
         const method = request.mode;
         if (method === "symlink") {
           await symlink(candidate.sourcePath, target, "file");
+          const created = await lstat(target);
           links.set(candidate.relativePath, candidate.sourcePath);
           try {
             const current = await this.snapshot(candidate.sourcePath, candidate.sourceRoot);
             if (current.revision !== candidate.revision) throw new Error("源命令已发生变化，请重新扫描。");
+            if (!(await unchangedPublication(target, created, { link: candidate.sourcePath })))
+              throw new Error("命令链接已发生变化，请重新扫描。");
             await this.saveLinks(links);
           } catch (error) {
             links.delete(candidate.relativePath);
-            await unlink(target);
-            throw error;
+            await rollbackPublishedCommand(target, created, { link: candidate.sourcePath }, error);
           }
         } else {
           const temporary = join(dirname(target), `.command-import-${randomUUID()}.tmp`);
-          let published = false;
-          try {
-            const output = await open(temporary, "wx", 0o600);
-            try {
-              await output.writeFile(file.content);
-              await output.sync();
-            } finally {
-              await output.close();
-            }
-            await this.directories(dirname(target));
+          await this.publishStaged(temporary, file.content, async (created) => {
             // link is an atomic no-clobber publish; removing the staging name leaves nlink === 1.
             await link(temporary, target);
-            published = true;
-            await unlink(temporary);
-          } catch (error) {
-            if (published) await unlink(target).catch(() => {});
-            throw error;
-          } finally {
-            await unlink(temporary).catch(() => {});
-          }
+            try {
+              if (!(await unchangedPublication(temporary, created, "staging")))
+                throw new Error("命令暂存文件已发生变化，请重新扫描。");
+              await unlink(temporary);
+            } catch (error) {
+              await rollbackPublishedCommand(target, created, file.content, error);
+            }
+          });
         }
         names.set(nameKey(candidate.relativePath), candidate.relativePath);
         items.push({ ...base, status: "imported", method });

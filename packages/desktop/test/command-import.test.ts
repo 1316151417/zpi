@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
   rm,
   symlink,
   unlink,
@@ -20,7 +21,13 @@ import type { CommandImportDiscovery, CommandImportMode } from "../src/shared/co
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, link: vi.fn(actual.link), symlink: vi.fn(actual.symlink) };
+  return {
+    ...actual,
+    link: vi.fn(actual.link),
+    symlink: vi.fn(actual.symlink),
+    rename: vi.fn(actual.rename),
+    unlink: vi.fn(actual.unlink),
+  };
 });
 
 const roots: string[] = [];
@@ -299,6 +306,76 @@ describe("command imports", () => {
     expect(await readdir(target)).toEqual(["review.md"]);
   });
 
+  it.each(["copy", "symlink"] as const)(
+    "does not unlink an already consumed staging name a second time (%s)",
+    async (mode) => {
+      const { service, put } = await fixture();
+      await put(".claude/commands/review.md");
+      const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let staging = "";
+      if (mode === "copy") {
+        vi.mocked(unlink).mockImplementationOnce(async (path) => {
+          await real.unlink(path);
+          staging = String(path);
+          await writeFile(staging, "External", { flag: "wx" });
+        });
+      } else {
+        vi.mocked(rename).mockImplementationOnce(async (path, target) => {
+          await real.rename(path, target);
+          staging = String(path);
+          await writeFile(staging, "External", { flag: "wx" });
+        });
+      }
+      const result = await service.importSelected(request(await service.discover(), mode));
+      expect(result.importedCount).toBe(1);
+      expect(await readFile(staging, "utf8")).toBe("External");
+    },
+  );
+
+  it("leaves a substituted staging file untouched after publishing a copy", async () => {
+    const { target, service, put } = await fixture();
+    await put(".claude/commands/review.md");
+    const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let staging = "";
+    vi.mocked(link).mockImplementationOnce(async (path, destination) => {
+      await real.link(path, destination);
+      staging = String(path);
+      await writeFile(`${staging}.other`, "External");
+      await real.rename(`${staging}.other`, path);
+    });
+    const result = await service.importSelected(request(await service.discover()));
+    expect(await readFile(staging, "utf8")).toBe("External");
+    expect(result.failedCount).toBe(1);
+    await expect(lstat(join(target, "review.md"))).rejects.toHaveProperty("code", "ENOENT");
+  });
+
+  it.each(["original", "edited", "replaced", "same content replacement"])(
+    "only rolls back its original copy when staging cleanup fails (%s)",
+    async (change) => {
+      const { target, service, put } = await fixture();
+      const source = await put(".claude/commands/review.md", "Prompt");
+      const path = join(target, "review.md");
+      const external = change === "same content replacement" ? "Prompt" : "Edited";
+      vi.mocked(unlink).mockImplementationOnce(async (temporary) => {
+        expect(String(temporary)).toMatch(/\.command-import-.*\.tmp$/);
+        if (change === "edited") await writeFile(path, external);
+        else if (change !== "original") {
+          await writeFile(`${path}.other`, external);
+          await rename(`${path}.other`, path);
+        }
+        throw new Error("cannot remove staging file");
+      });
+      const result = await service.importSelected(request(await service.discover()));
+      expect(result.items[0]).toMatchObject({ status: "failed", error: "cannot remove staging file" });
+      expect(await readFile(source, "utf8")).toBe("Prompt");
+      if (change === "original") expect(await readdir(target)).toEqual([]);
+      else {
+        expect(await readdir(target)).toEqual(["review.md"]);
+        expect(await readFile(path, "utf8")).toBe(external);
+      }
+    },
+  );
+
   it("serializes simultaneous imports and reports the second as skipped", async () => {
     const { service, put } = await fixture();
     await put(".claude/commands/review.md");
@@ -312,6 +389,33 @@ describe("command imports", () => {
 });
 
 describe("explicit linked imports", () => {
+  it.each(["original", "file", "redirected link", "same target link"])(
+    "only removes its original link after registration fails (%s)",
+    async (change) => {
+      const { target, service, put } = await fixture();
+      const source = await put(".claude/commands/review.md", "Prompt");
+      const path = join(target, "review.md");
+      const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      const linkTarget = change === "same target link" ? source : `${source}.other`;
+      vi.mocked(rename).mockImplementationOnce(async (_, destination) => {
+        expect(destination).toBe(join(target, ".import-links.json"));
+        if (change !== "original") {
+          if (change === "file") await writeFile(`${path}.other`, "External");
+          else await symlink(linkTarget, `${path}.other`);
+          await real.rename(`${path}.other`, path);
+        }
+        throw new Error("cannot save registry");
+      });
+      const result = await service.importSelected(request(await service.discover(), "symlink"));
+      expect(result.items[0]).toMatchObject({ status: "failed", error: "cannot save registry" });
+      expect(await readFile(source, "utf8")).toBe("Prompt");
+      expect(await service.registeredLinkTargets()).toEqual(new Map());
+      if (change === "original") expect(await readdir(target)).toEqual([]);
+      else if (change === "file") expect(await readFile(path, "utf8")).toBe("External");
+      else expect(await readlink(path)).toBe(linkTarget);
+    },
+  );
+
   it("records approved links, survives a fresh importer instance, and the store follows only those files", async () => {
     const { home, target, service, put } = await fixture();
     const source = await put(".claude/commands/review.md", "Before");

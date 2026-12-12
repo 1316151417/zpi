@@ -525,6 +525,44 @@ Original prompt`,
     expect(await fs.readFile(original.filePath, "utf8")).toBe("One");
     expect(await fs.readdir(root)).toEqual(["one.md"]);
   });
+  it.each(["edited", "replaced", "same content replacement"])(
+    "does not roll back a renamed command %s by another writer",
+    async (change) => {
+      const original = await store.create({ name: "one", prompt: "One" });
+      const target = join(root, "two.md");
+      const external = change === "same content replacement" ? "New" : "External";
+      const unlink = fs.unlink.bind(fs);
+      vi.spyOn(fs, "unlink").mockImplementation(async (path) => {
+        if (path !== original.filePath) return unlink(path);
+        if (change === "edited") await fs.writeFile(target, external);
+        else {
+          await fs.writeFile(`${target}.other`, external);
+          await fs.rename(`${target}.other`, target);
+        }
+        throw new Error("cannot remove original");
+      });
+      await expect(
+        store.update({ id: original.id, expectedRevision: original.revision, name: "two", prompt: "New" }),
+      ).rejects.toThrow("cannot remove original");
+      expect(await fs.readFile(original.filePath, "utf8")).toBe("One");
+      expect(await fs.readFile(target, "utf8")).toBe(external);
+      expect((await fs.readdir(root)).sort()).toEqual(["one.md", "two.md"]);
+    },
+  );
+  it("keeps the original when a concurrent writer changes the new command before removal", async () => {
+    const original = await store.create({ name: "one", prompt: "One" });
+    const target = join(root, "two.md");
+    const unlink = fs.unlink.bind(fs);
+    vi.spyOn(fs, "unlink").mockImplementationOnce(async (path) => {
+      await unlink(path);
+      await fs.writeFile(target, "External");
+    });
+    await expect(
+      store.update({ id: original.id, expectedRevision: original.revision, name: "two", prompt: "New" }),
+    ).rejects.toThrow("conflict");
+    expect(await fs.readFile(original.filePath, "utf8")).toBe("One");
+    expect(await fs.readFile(target, "utf8")).toBe("External");
+  });
   it("retains a corrupt state file and disables entries until repaired", async () => {
     await put("one.md", "One");
     await fs.writeFile(state, "broken JSON");
