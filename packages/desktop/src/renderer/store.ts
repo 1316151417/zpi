@@ -231,8 +231,14 @@ export function forgetDeletedSession(id: string): void {
   const state = useStore.getState();
   const sessions = new Map(state.sessions);
   sessions.delete(id);
-  if (state.selected === id) localStorage.removeItem("zpi.selectedSession");
   useStore.setState({ sessions, selected: state.selected === id ? undefined : state.selected });
+  try {
+    if (state.selected === id) localStorage.removeItem("zpi.selectedSession");
+    localStorage.removeItem(`zpi.reading.${id}`);
+  } catch (error) {
+    // Optional browser storage cannot block pane cleanup after deletion.
+    logRendererError("session-deletion", error);
+  }
 }
 function releaseSessionView(id: string): void {
   suggestionRequests.delete(id);
