@@ -1,4 +1,5 @@
 // Session directory layout adapted from ZCode genUiPaths.ts at 82a618d4 (Apache-2.0).
+
 import { createHash, randomUUID } from "node:crypto";
 import { type BigIntStats, constants, existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
@@ -18,6 +19,7 @@ import type { IndexedSessionEntry } from "@zpi-dev/coding-agent";
 import { parseMarkdownFrontmatter } from "@zpi-dev/coding-agent";
 import type { RunView, ViewBlock, VisualizationDraft } from "@zpi-dev/ui";
 import { isVisualizationBlock, visualizationToolPreview } from "@zpi-dev/ui/projection";
+import { readBytes } from "./read-bytes.ts";
 
 const checkpointInterval = 1000;
 const checkpointLimit = 8 * 1024 * 1024;
@@ -81,15 +83,9 @@ async function readBounded(path: string, limit: number): Promise<string> {
   try {
     const info = await file.stat();
     if (!info.isFile() || info.size > limit) throw new Error("invalid_input: 无效的可视化文件");
-    const contents = Buffer.alloc(info.size + 1);
-    let offset = 0;
-    while (offset < contents.length) {
-      const { bytesRead } = await file.read(contents, offset, contents.length - offset);
-      if (!bytesRead) break;
-      offset += bytesRead;
-    }
-    if (offset !== info.size) throw new Error("storage: 可视化文件读取期间发生变化");
-    return new TextDecoder("utf-8", { fatal: true }).decode(contents.subarray(0, offset));
+    const contents = await readBytes(file, info.size + 1);
+    if (contents.length !== info.size) throw new Error("storage: 可视化文件读取期间发生变化");
+    return new TextDecoder("utf-8", { fatal: true }).decode(contents);
   } finally {
     await file.close();
   }

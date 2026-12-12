@@ -9,6 +9,11 @@ import { splitFileLocation } from "@zpi-dev/ui/links";
 import ignore from "ignore";
 import type { WorkspaceFileCandidate, WorkspaceFileSearchResult } from "../shared/workspace-files.ts";
 import { isPathInside } from "./path-bounds.ts";
+
+// Git terminates a line with LF. Other whitespace can belong to the path.
+export function gitLine(output: string): string {
+  return output.replace(/\n$/, "");
+}
 export const runGit = async (cwd: string, args: string[], signal?: AbortSignal) =>
   (
     await promisify(execFile)("git", args, {

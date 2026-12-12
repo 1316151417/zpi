@@ -5,7 +5,7 @@ import type { DiffItem } from "../shared/bridge.ts";
 import type { ReviewDiffData, ReviewSnapshot, ReviewSource } from "../shared/review.ts";
 import { isPathInside } from "./path-bounds.ts";
 import { workspaceGitChanges, workspaceGitWatchPaths } from "./workspace-directory.ts";
-import { runGit } from "./workspace-files.ts";
+import { gitLine, runGit } from "./workspace-files.ts";
 
 const previewBytes = 1024 * 1024;
 
@@ -14,7 +14,7 @@ async function comparison(cwd: string, source: ReviewSource): Promise<string[]> 
   if (source !== "branch") return [];
   try {
     // 与 ZCode 相同：比较上游分支的 merge-base 与 HEAD，不混入工作区改动。
-    const upstream = (await runGit(cwd, ["rev-parse", "--abbrev-ref", "@{upstream}"])).replace(/\n$/, "");
+    const upstream = gitLine(await runGit(cwd, ["rev-parse", "--abbrev-ref", "@{upstream}"]));
     return [`${upstream}...HEAD`];
   } catch {
     return [];

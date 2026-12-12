@@ -5,14 +5,14 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ArchiveWorktreeChanges, GitEnvironment } from "../shared/bridge.ts";
+import { gitLine } from "./workspace-files.ts";
 
 const exec = promisify(execFile);
 async function gitOutput(cwd: string, args: string[]) {
   return (await exec("git", ["-C", cwd, ...args], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })).stdout;
 }
 async function git(cwd: string, args: string[]) {
-  // Git terminates a line with LF. Other whitespace may belong to the repository name.
-  return (await gitOutput(cwd, args)).replace(/\n$/, "");
+  return gitLine(await gitOutput(cwd, args));
 }
 export async function gitEnvironment(cwd: string): Promise<GitEnvironment | null> {
   try {

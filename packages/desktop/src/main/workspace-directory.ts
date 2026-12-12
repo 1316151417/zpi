@@ -5,7 +5,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { WorkspaceDirectoryEntry, WorkspaceGitSnapshot } from "../shared/workspace-files.ts";
 import { localFileCandidate } from "./local-file-path.ts";
-import { runGit } from "./workspace-files.ts";
+import { gitLine, runGit } from "./workspace-files.ts";
 
 function directoryPath(cwd: string, path: string) {
   if (!path || path.length > 8192 || path.includes("\0")) throw new Error("invalid_input: 目录路径无效");
@@ -51,7 +51,7 @@ export async function workspaceGitChanges(cwd: string) {
   };
   let root: string;
   try {
-    root = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+    root = gitLine(await runGit(cwd, ["rev-parse", "--show-toplevel"]));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") empty.summary.isGitAvailable = false;
     return { status: empty, root: cwd };
@@ -130,8 +130,8 @@ export async function workspaceGitWatchPaths(cwd: string): Promise<string[]> {
   return [
     ...new Set([
       ...(process.platform !== "linux" ? [resolve(cwd)] : []),
-      resolve(cwd, gitDir.replace(/\n$/, "")),
-      resolve(cwd, commonDir.replace(/\n$/, "")),
+      resolve(cwd, gitLine(gitDir)),
+      resolve(cwd, gitLine(commonDir)),
     ]),
   ];
 }

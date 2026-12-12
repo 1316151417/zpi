@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { MEDIA_PREVIEW_FORMATS } from "@zpi-dev/ui/media-preview";
 import type { FilePreview } from "../shared/bridge.ts";
 import { resolveLocalFilePath, validateFileLocation } from "./local-file-path.ts";
+import { readBytes } from "./read-bytes.ts";
 
 const imageTypes: Record<string, string> = {
   png: "image/png",
@@ -78,14 +79,7 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
     if (kind !== "text" && kind !== "pdf" && size > limit)
       throw new Error(`invalid_input: 文件超过 ${limit / 1024 / 1024} MB 预览限制`);
     const partialPdf = kind === "pdf" && size > 2 * 1024 * 1024;
-    const bytes = Buffer.alloc(Math.min(size, partialPdf ? 256 * 1024 : limit));
-    let bytesRead = 0;
-    while (bytesRead < bytes.length) {
-      const chunk = await file.read(bytes, bytesRead, bytes.length - bytesRead, bytesRead);
-      if (!chunk.bytesRead) break;
-      bytesRead += chunk.bytesRead;
-    }
-    const data = bytes.subarray(0, bytesRead);
+    const data = await readBytes(file, Math.min(size, partialPdf ? 256 * 1024 : limit));
     const version = partialPdf ? rangeVersion(info) : undefined;
     if (version) checkRangeVersion(await file.stat({ bigint: true }), version);
     if (kind !== "text")
@@ -108,18 +102,18 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
       if (controls / data.length > 0.01) return { path, location, kind: "unsupported" };
       try {
         text = new TextDecoder("utf-8", { fatal: true })
-          .decode(data, { stream: size > bytesRead })
+          .decode(data, { stream: size > data.length })
           .replaceAll("\0", "\uFFFD");
       } catch {
         return { path, location, kind: "unsupported" };
       }
-    } else text = new TextDecoder().decode(data, { stream: size > bytesRead });
+    } else text = new TextDecoder().decode(data, { stream: size > data.length });
     return {
       path,
       location,
       kind: "text",
       text,
-      truncated: size > bytesRead,
+      truncated: size > data.length,
     };
   } finally {
     await file.close();
@@ -169,13 +163,8 @@ export async function readPreviewRange(
     const expected = version ?? rangeVersion(info);
     checkRangeVersion(info, expected);
     if (offset + length > size) throw new Error("invalid_input: 文件读取范围越界");
-    const bytes = Buffer.alloc(length);
-    let read = 0;
-    while (read < length) {
-      const result = await file.read(bytes, read, length - read, offset + read);
-      if (!result.bytesRead) throw new Error("invalid_input: 文件已变化，请刷新预览");
-      read += result.bytesRead;
-    }
+    const bytes = await readBytes(file, length, { offset });
+    if (bytes.length !== length) throw new Error("invalid_input: 文件已变化，请刷新预览");
     checkRangeVersion(await file.stat({ bigint: true }), expected);
     return new Uint8Array(bytes);
   } finally {

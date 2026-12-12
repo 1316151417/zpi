@@ -1,4 +1,5 @@
 // Source list and selection/copy/link semantics adapted from ZCode settingsSyncService (Apache-2.0).
+
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, open, readdir, rename, symlink, unlink } from "node:fs/promises";
@@ -15,11 +16,11 @@ import type {
 import {
   isCustomCommandId,
   parseCustomCommandMarkdown,
-  readCommandBytes,
   rollbackPublishedCommand,
   unchangedPublication,
 } from "./custom-commands.ts";
 import { isPathInside } from "./path-bounds.ts";
+import { readBytes } from "./read-bytes.ts";
 
 /** Deliberately matches ZCode's command list, not its broader skill source list. */
 export const COMMAND_IMPORT_SOURCES = [
@@ -169,7 +170,7 @@ export class CommandImportService {
       if (!stat.isFile() || stat.size > maxBytes || stat.dev !== before.dev || stat.ino !== before.ino) {
         throw new Error("源命令已发生变化，请重新扫描。");
       }
-      const bytes = await readCommandBytes(file, stat.size);
+      const bytes = await readBytes(file, stat.size + 1);
       const after = await file.stat();
       if (
         bytes.length !== stat.size ||
