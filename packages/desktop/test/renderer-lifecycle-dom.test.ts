@@ -89,6 +89,61 @@ test("the root boundary displays a recoverable error and records a shell render 
   }
 });
 
+test("a hidden subagent question suspends focus and countdown updates without losing its draft", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(60_000);
+  const snoozeQuestion = vi.fn().mockResolvedValue({ ok: true });
+  Object.defineProperty(window, "zpi", { configurable: true, value: { snoozeQuestion } });
+  state.views.set("child", {
+    ...emptySession("child"),
+    question: {
+      id: "countdown",
+      autoResolution: { phase: "visibleCountdown", startedAt: 0, visibleAt: 60_000, deadlineAt: 90_000 },
+      questions: [
+        {
+          header: "Choice",
+          question: "Which ones?",
+          multiSelect: true,
+          options: [
+            { label: "A", description: "first" },
+            { label: "B", description: "second" },
+          ],
+        },
+      ],
+    },
+  });
+  const render = async (visible: boolean) => {
+    await act(async () =>
+      root.render(
+        createElement(SubagentPane, {
+          visible,
+          tab: { type: "subagent", id: "tab", sessionId: "parent", childSessionId: "child", title: "Child" },
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+  };
+  container.tabIndex = 0;
+  container.focus();
+  await render(false);
+  expect(document.activeElement).toBe(container);
+  expect(vi.getTimerCount()).toBe(0);
+  await render(true);
+  expect(document.activeElement).toBe(container.querySelector('[role="dialog"]'));
+  expect(vi.getTimerCount()).toBe(1);
+  const option = container.querySelector<HTMLButtonElement>('[data-question-option="0"]');
+  await act(async () => option?.click());
+  expect(snoozeQuestion).toHaveBeenCalledOnce();
+  await render(false);
+  expect(vi.getTimerCount()).toBe(0);
+  container.focus();
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(document.activeElement).toBe(container);
+  await render(true);
+  expect(option?.dataset.selected).toBe("true");
+  expect(container.querySelector(".question-countdown")?.textContent).toBe("24秒");
+});
+
 test("switching a subagent question resets its question index and answer draft", async () => {
   const question = (text: string) => ({
     question: text,

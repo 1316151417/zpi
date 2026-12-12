@@ -206,7 +206,7 @@ export function RightPane({
               ) : tab.type === "task-directory" ? (
                 <TaskDirectory sessionId={tab.sessionId} visible={tab.id === visibleTabId} />
               ) : tab.type === "subagent" ? (
-                <SubagentPane tab={tab} />
+                <SubagentPane tab={tab} visible={tab.id === visibleTabId} />
               ) : tab.type === "side-chat-loading" ? (
                 <div
                   className="side-chat-loading"
