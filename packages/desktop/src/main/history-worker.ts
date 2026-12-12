@@ -40,7 +40,14 @@ export interface ForkHistory {
 }
 export type HistoryCommand =
   | { type: "init" | "close" }
-  | { type: "truncate-run"; path: string; snapshot: TranscriptSnapshot; startId: string; runId: string }
+  | {
+      type: "truncate-run";
+      path: string;
+      snapshot: TranscriptSnapshot;
+      startId: string;
+      runId: string;
+      generation: string;
+    }
   | { type: "prepare-fork"; path: string; snapshot: TranscriptSnapshot; taskType: DesktopForkType }
   | {
       type: "open" | "load" | "flush" | "forget";
@@ -231,7 +238,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
     }
     case "truncate-run": {
       const index = await indexAt(command.path);
-      index.truncateRun(command.snapshot, command.startId, command.runId);
+      index.truncateRun(command.snapshot, command.startId, command.runId, command.generation);
       return index.publishedMetadata();
     }
     case "replace": {

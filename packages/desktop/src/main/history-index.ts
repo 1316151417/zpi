@@ -1205,8 +1205,11 @@ export class HistoryIndex implements TranscriptStore {
         }
       : undefined;
   }
-  truncateRun(snapshot: TranscriptSnapshot, startId: string, runId: string): void {
-    this.source.truncateRun(snapshot, startId, runId);
+  sourceGeneration(): string | undefined {
+    return this.source.generation();
+  }
+  truncateRun(snapshot: TranscriptSnapshot, startId: string, runId: string, generation: string): void {
+    this.source.truncateRun(snapshot, startId, runId, generation);
     this.trackWrite(() => this.refresh());
   }
   replace(header: SessionHeader, entries: Iterable<SessionEntry>): void {

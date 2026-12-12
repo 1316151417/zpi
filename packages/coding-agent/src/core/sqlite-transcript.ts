@@ -441,7 +441,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
     });
   }
   /** Rewind a desktop run at its start marker. Keep native identities in the surviving prefix. */
-  truncateRun(view: TranscriptSnapshot, startId: string, runId: string) {
+  truncateRun(view: TranscriptSnapshot, startId: string, runId: string, generation: string = randomUUID()) {
     const db = this.db,
       id = this.sessionId;
     withTransaction(db, () => {
@@ -507,7 +507,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
       db.prepare("delete from session_entry where session_id=? and type='zpi/generation'").run(id);
       db.prepare(
         "insert into session_entry(id,session_id,type,time_created,time_updated,data) values(?,?,'zpi/generation',?,?,?)",
-      ).run(randomUUID(), id, now, now, JSON.stringify(randomUUID()));
+      ).run(randomUUID(), id, now, now, JSON.stringify(generation));
     });
     this.assistantId = undefined;
   }

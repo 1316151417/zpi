@@ -203,6 +203,7 @@ export class SessionHost {
   private readonly diffJobs = new Set<Promise<DiffItem[]>>();
   private deleting = new Set<string>();
   private updating = new Set<string>();
+  private readonly rewinds = new Map<string, Promise<void>>();
   private workspaceReaders = new Map<string, number>();
   private closingChildren = new Set<string>();
   private homeDir: string;
@@ -1897,7 +1898,8 @@ export class SessionHost {
       index.readRange((inheritance?.hiddenEndSeq ?? 0) + 1, snapshot.endSeq, snapshot),
       inheritance?.totals,
     );
-    this.saveTask(id, { modelPerformanceTotals: totals });
+    // A snapshot read during a rewind must not republish the discarded turn's totals.
+    if (!this.rewinds.has(id)) this.saveTask(id, { modelPerformanceTotals: totals });
     return totals;
   }
   async openSessionSnapshot(id: string): Promise<SessionSnapshot> {
@@ -2850,6 +2852,7 @@ export class SessionHost {
     let ownsUpdate = true;
     let recoveryQueued = false;
     let recoveryItemId: string | undefined;
+    const rewind = Promise.withResolvers<void>();
     try {
       // Validate before stopping or changing durable history. A failed edit keeps the existing turn.
       const { loaded, parsed } = await this.loadInput(next);
@@ -2874,13 +2877,25 @@ export class SessionHost {
       const active = this.activeRuns.get(id);
       if (active) await this.abortRun({ sessionId: id, runId: active.runId });
       if (this.closing) throw new Error("busy: 应用正在关闭");
+      this.rewinds.set(id, rewind.promise);
       const manager = this.manager(id);
       const current = this.runBoundary(id, runId);
       await manager.flushAsync();
       const snapshot = current.index.snapshot();
       const startEntry = current.index.read(current.run.start)[0];
       if (!startEntry) throw new Error("storage: Missing run start");
-      const truncate = () => current.index.truncateRunAsync(snapshot, startEntry.id, runId);
+      let publicationError: Error | undefined;
+      const truncate = async () => {
+        // The worker may lose its reply or fail to refresh the derived cache after COMMIT.
+        // Only the generation written in the source transaction identifies this edit.
+        const generation = randomUUID();
+        try {
+          await current.index.truncateRunAsync(snapshot, startEntry.id, runId, generation);
+        } catch (error) {
+          if (current.index.sourceGeneration() !== generation) throw error;
+          publicationError = error instanceof Error ? error : new Error(String(error));
+        }
+      };
       const preserveEditedInput = async () => {
         const queue = this.inputQueue.get(id);
         recoveryItemId = randomUUID();
@@ -2906,6 +2921,9 @@ export class SessionHost {
         this.settings.state.setQueue(id, saved);
         this.inputQueue.restore(id, saved);
         recoveryQueued = true;
+        // The path and cwd do not change on truncation. Invalidate derived totals
+        // before touching files so a crash cannot leave them ahead of the source.
+        this.saveTask(id, { modelPerformanceTotals: undefined });
       };
       if (workspaceMode === "rewind") {
         // Shell side effects have no write/edit checkpoints; never present a partial restore as complete.
@@ -2941,21 +2959,38 @@ export class SessionHost {
       this.managers.delete(id);
       this.views.delete(id);
       this.cursors.delete(id);
-      await current.index.load();
-      await current.index.flush();
+      try {
+        await current.index.load();
+        await current.index.flush();
+      } catch (error) {
+        this.indexes.delete(id);
+        this.historyFailure(id, error);
+        if (publicationError)
+          throw new AggregateError(
+            [publicationError, error],
+            `${publicationError.message}；历史刷新失败：${String(error)}`,
+          );
+        throw error;
+      }
+      this.rewinds.delete(id);
       const restored = this.getSessionSnapshot(id);
       this.emit(id, runId, { type: "history_reset", view: restored.view });
+      if (publicationError) throw publicationError;
       this.updating.delete(id);
       ownsUpdate = false;
       await this.startRun(next, recoveryItemId);
     } finally {
+      if (this.rewinds.get(id) === rewind.promise) this.rewinds.delete(id);
+      rewind.resolve();
       if (ownsUpdate) this.updating.delete(id);
       if (recoveryQueued) {
         const queue = this.settings.state.getQueue(id);
         if (queue) {
           this.inputQueue.restore(id, queue);
-          this.getSessionSnapshot(id);
-          this.emit(id, "queue", { type: "queue_changed", queue: this.inputQueue.get(id) });
+          if (this.indexes.has(id)) {
+            this.getSessionSnapshot(id);
+            this.emit(id, "queue", { type: "queue_changed", queue: this.inputQueue.get(id) });
+          }
         }
       }
     }
@@ -3617,6 +3652,8 @@ export class SessionHost {
     this.diffAbort.abort();
     await Promise.allSettled([...this.diffJobs]);
     await cleanup(() => this.plugins.close());
+    // Rewinds still need the source reader to disambiguate a lost worker reply.
+    await Promise.all(this.rewinds.values());
     const queueClose = cleanup(() => this.inputQueue.close());
     const runs = [...this.activeRuns.values()];
     await Promise.all(

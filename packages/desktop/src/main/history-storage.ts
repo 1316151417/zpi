@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
@@ -223,11 +224,22 @@ export class WorkerHistoryIndex extends HistoryIndex {
       taskType,
     });
   }
-  async truncateRunAsync(snapshot: TranscriptSnapshot, startId: string, runId: string) {
+  async truncateRunAsync(
+    snapshot: TranscriptSnapshot,
+    startId: string,
+    runId: string,
+    generation: string = randomUUID(),
+  ) {
     this.adoptMetadata(
-      await this.storage.request({ type: "truncate-run", path: this.path, snapshot, startId, runId }),
+      await this.storage.request({
+        type: "truncate-run",
+        path: this.path,
+        snapshot,
+        startId,
+        runId,
+        generation,
+      }),
     );
-    this.onReplaced?.(this.path, this.getHeader());
   }
   async replaceAsync(
     header: SessionHeader,
