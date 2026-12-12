@@ -444,12 +444,14 @@ export function stageAssistantCompletion(
     insertPart(db, sessionId, messageId, completed, { type: "step-start" });
   } else messageId = pending && activeId ? activeId : insertAssistantStep(db, sessionId, info);
   const created = pending ? Number(pending.time_created) : message.timestamp;
-  const blocks = message.content.map((block, index) => ({ block, index }));
-  // ZCode writes returned reasoning before visible text. blockIndex retains the model block order.
-  const ranked = (kind: string) => (kind === "thinking" ? 0 : kind === "text" ? 1 : 2);
-  blocks.sort((a, b) => ranked(a.block.type) - ranked(b.block.type));
-  for (const { block, index } of recovering ? [] : blocks)
-    writeAssistantBlock(db, sessionId, messageId, message.timestamp, block, index);
+  if (!recovering) {
+    const blocks = message.content.map((block, index) => ({ block, index }));
+    // ZCode writes returned reasoning before visible text. blockIndex retains the model block order.
+    const ranked = (kind: string) => (kind === "thinking" ? 0 : kind === "text" ? 1 : 2);
+    blocks.sort((a, b) => ranked(a.block.type) - ranked(b.block.type));
+    for (const { block, index } of blocks)
+      writeAssistantBlock(db, sessionId, messageId, message.timestamp, block, index);
+  }
   if (completeMessage) {
     insertPart(db, sessionId, messageId, Date.now(), {
       type: "step-finish",
@@ -461,7 +463,7 @@ export function stageAssistantCompletion(
   }
   const waitForTools =
     Boolean(activeId) &&
-    blocks.some(({ block }) => block.type === "toolCall") &&
+    message.content.some((block) => block.type === "toolCall") &&
     Boolean(unsettledTool(db, messageId));
   if (!waitForTools) saveStepFinish(db, sessionId, messageId, info.finish, info.cost, info.tokens);
   return () => {

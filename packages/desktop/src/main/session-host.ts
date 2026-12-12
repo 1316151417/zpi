@@ -87,7 +87,7 @@ import { updatesTaskRecord } from "../shared/event-batches.ts";
 import { supportsFastMode, withFastMode } from "../shared/fast-mode.ts";
 import type { HooksCatalog, HookTarget, SaveHookInput } from "../shared/hooks.ts";
 import { type ReviewDiffData, reviewPatchStats } from "../shared/review.ts";
-import { buildTaskSearchSnippets } from "../shared/task-search.ts";
+import { buildTaskSearchSnippets, taskSearchResultLimit } from "../shared/task-search.ts";
 import type { WorkspaceFileSearchInput } from "../shared/workspace-files.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { CommandImportService } from "./command-import.ts";
@@ -1112,7 +1112,7 @@ export class SessionHost {
         snippets = buildTaskSearchSnippets(index.searchTextFor(needle), needle);
       }
       results.push({ id, snippets });
-      if (results.length === 80) break;
+      if (results.length === taskSearchResultLimit) break;
     }
     const latest = generations && taskIndex.searchGenerations(results);
     return results.flatMap(({ id, snippets }) => {

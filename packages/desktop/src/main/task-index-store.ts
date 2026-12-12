@@ -3,7 +3,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { withTransaction } from "@zpi-dev/coding-agent";
 import type { ProjectRecord } from "../shared/bridge.ts";
-import { taskSearchTextLimit, unassignedTaskWorkspace } from "../shared/task-search.ts";
+import {
+  taskSearchResultLimit,
+  taskSearchTextLimit,
+  unassignedTaskWorkspace,
+} from "../shared/task-search.ts";
 import type { HistoryIndex } from "./history-index.ts";
 import type { TaskState } from "./state-store.ts";
 import { attachTaskIndex } from "./task-index-schema.ts";
@@ -123,18 +127,19 @@ export class TaskIndexStore {
     const candidates = this.db
       .prepare(`SELECT i.task_id,
       instr(zpi_task_lower(CASE WHEN i.title_overridden=1 THEN i.title ELSE i.cli_title END),:query)>0 AS title_match,
-      :query<>'' AND length(CAST(i.searchable_text AS BLOB))>=:threshold AS long_history
+      :query<>'' AND octet_length(i.searchable_text)>=:threshold AS long_history
       FROM task_index.tasks i JOIN main.tasks s ON s.id=i.task_id
       WHERE i.host_id='local' AND i.deleted=0 AND coalesce(i.cli_deleted,0)=0 AND i.archived=0 AND i.cli_created_at IS NOT NULL
       AND s.deleted_at IS NULL AND s.parent_task_id IS NULL AND NOT coalesce(json_extract(s.data,'$.draft'),0)
       AND (:workspace IS NULL OR CASE WHEN :unassigned THEN i.project_id IS NULL ELSE i.root_path=:workspace END)
       AND (:query='' OR title_match OR long_history OR instr(zpi_task_lower(i.searchable_text),:query)>0)
-      ORDER BY i.cli_updated_at DESC,i.cli_created_at DESC,i.task_id DESC LIMIT CASE WHEN :query='' THEN 80 ELSE -1 END`)
+      ORDER BY i.cli_updated_at DESC,i.cli_created_at DESC,i.task_id DESC LIMIT :rowLimit`)
       .iterate({
         workspace,
         unassigned: Number(workspace === unassignedTaskWorkspace),
         query,
         threshold: taskSearchTextLimit - 1,
+        rowLimit: query ? -1 : taskSearchResultLimit,
       });
     const results = [];
     let confirmed = 0;
@@ -143,7 +148,7 @@ export class TaskIndexStore {
       const title = row.title_match === 1;
       results.push({ id: String(row.task_id), full, title });
       // Long nonmatches must not displace older real matches.
-      if ((!full || title) && ++confirmed === 80) break;
+      if ((!full || title) && ++confirmed === taskSearchResultLimit) break;
     }
     return results;
   }

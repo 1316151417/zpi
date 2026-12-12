@@ -111,7 +111,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
       // Yield the writer between batches. Never keep a SQLite cursor or send full messages across requests.
       const { path, query, after, end } = command;
       let next: number | undefined;
-      function* matches() {
+      function* segments() {
         const rows = db.prepare(
           "SELECT seq,run_id,CAST(text AS BLOB) AS bytes FROM transcript_search WHERE path=? AND seq>? AND seq<=? ORDER BY seq",
         );
@@ -119,7 +119,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
         let count = 0;
         for (const row of rows.iterate(path, after, end)) {
           const { text } = decodeSearchText(row.bytes);
-          if (text.toLocaleLowerCase().includes(query)) yield { runId: String(row.run_id), text };
+          yield { runId: String(row.run_id), text };
           chars += text.length;
           if (chars >= 1024 * 1024 || ++count >= 512) {
             next = Number(row.seq);
@@ -127,7 +127,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
           }
         }
       }
-      const snippets = buildTaskSearchSnippets(matches(), query);
+      const snippets = buildTaskSearchSnippets(segments(), query, { includeFallback: false });
       return { snippets, next };
     }
     case "prepare-fork":
