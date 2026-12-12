@@ -88,7 +88,7 @@ test("controls Pierre selection through draft, cancel, submit and repeated comme
   expect(submitted.selectedLines).toBeNull();
   expect(submitted.lineAnnotations).toHaveLength(1);
   expect(drafts.get("main")?.text).toBe("keep");
-  expect(focusComposer).toHaveBeenCalledExactlyOnceWith("main");
+  expect(focusComposer).toHaveBeenCalledExactlyOnceWith("main", { onlyIfFocusLost: true });
   submitted.options.onLineSelectionEnd({ start: 3, end: 3 });
   expect(render().selectedLines).toEqual({ start: 3, end: 3 });
 });
