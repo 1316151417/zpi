@@ -24,7 +24,12 @@ import {
 import type { CompactTrigger } from "../../../coding-agent/src/core/compact-active.ts";
 import { remapSessionEntries } from "../../../coding-agent/src/core/session-manager.ts";
 import { buildTaskSearchSnippets } from "../shared/task-search.ts";
-import { type DesktopForkType, HistoryIndex, recordSideChatBoundary } from "./history-index.ts";
+import {
+  type DesktopForkType,
+  decodeSearchText,
+  HistoryIndex,
+  recordSideChatBoundary,
+} from "./history-index.ts";
 import { readTranscriptEntries } from "./transcript-copy.ts";
 import {
   deleteTranscriptIndex,
@@ -108,12 +113,12 @@ async function execute(command: HistoryCommand): Promise<unknown> {
       let next: number | undefined;
       function* matches() {
         const rows = db.prepare(
-          "SELECT seq,run_id,text FROM transcript_search WHERE path=? AND seq>? AND seq<=? ORDER BY seq",
+          "SELECT seq,run_id,CAST(text AS BLOB) AS bytes FROM transcript_search WHERE path=? AND seq>? AND seq<=? ORDER BY seq",
         );
         let chars = 0;
         let count = 0;
         for (const row of rows.iterate(path, after, end)) {
-          const text = String(row.text);
+          const { text } = decodeSearchText(row.bytes);
           if (text.toLocaleLowerCase().includes(query)) yield { runId: String(row.run_id), text };
           chars += text.length;
           if (chars >= 1024 * 1024 || ++count >= 512) {

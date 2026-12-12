@@ -9,7 +9,7 @@ import { SessionHost } from "../src/main/session-host.ts";
 import { distinctTaskSnippets } from "../src/renderer/task-search-model.ts";
 import { buildTaskSearchSnippets, unassignedTaskWorkspace } from "../src/shared/task-search.ts";
 import { seedHistory } from "./helpers/history-fixture.ts";
-import { sessionStoreAt } from "./helpers/history-reader.ts";
+import { readHistory, sessionStoreAt } from "./helpers/history-reader.ts";
 import { fixture as hostFixture } from "./helpers/host-fixture.ts";
 import { cleanup, setup } from "./helpers/session-fixture.ts";
 
@@ -136,6 +136,42 @@ it("finds late matches across long unopened tasks without widening the task inde
     expect(String(row.searchable_text)).not.toContain("ÄPFEL");
   }
 });
+
+it.each(["short", "long"])(
+  "finds text across an embedded NUL in a %s history without changing the original",
+  async (size) => {
+    const f = await setup();
+    const body = `${size === "long" ? "x".repeat(200_010) : ""}猫\0ÄPFEL 后缀 \\u0000`;
+    const task = seedHistory(f.settings.state, f.dir, f.cwd, 2, {
+      answer: (n) => (n === 0 ? "unrelated\0row" : body),
+    });
+    await f.host.close();
+    const original = readHistory(task.file);
+    expect(original).toContain(JSON.stringify(body));
+    const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
+    cleanup.push(() => host.close());
+    await host.init();
+    const worker = vi.spyOn(host["historyStorage"], "searchLongHistory");
+    for (const query of ["äpfel", "猫 äpfel"]) {
+      expect(await host.searchTasks(query)).toMatchObject([
+        {
+          id: task.id,
+          snippets: [
+            { runId: "run-1", matchAfter: " 后缀 \\u0000", text: expect.stringContaining("猫 ÄPFEL") },
+          ],
+        },
+      ]);
+    }
+    expect(worker).toHaveBeenCalledTimes(size === "long" ? 2 : 0);
+    if (size === "short") {
+      const index = host["historyStorage"].searchProjection(task.file);
+      expect([...index.searchTextFor("ÄPFEL", 1)]).toEqual([
+        { runId: "run-1", text: "猫 ÄPFEL 后缀 \\u0000" },
+      ]);
+    }
+    expect(readHistory(task.file)).toBe(original);
+  },
+);
 
 it("drops replaced earlier matches during a later worker search but retains titles and appended prefixes", async () => {
   const f = await setup();

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import { contentText, isJsonObject, type UserMessage } from "@zpi-dev/ai";
 import { visualizationIdPattern, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
@@ -70,6 +70,14 @@ export interface HistoryMetadata {
   seq: number;
 }
 type Row = Record<string, string | number | null>;
+// node:sqlite truncates TEXT (including scalar-function arguments) at an embedded NUL.
+// Decode the complete bytes and normalize only the searchable copy.
+export function decodeSearchText(bytes: SQLOutputValue) {
+  if (!ArrayBuffer.isView(bytes)) throw new Error("storage: Invalid history search bytes");
+  const raw = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
+  const hasNul = raw.includes("\0");
+  return { text: hasNul ? raw.replaceAll("\0", " ") : raw, hasNul };
+}
 const projectionVersion = "sqlite-session-v2";
 function projectionGeneration(generation: string, hiddenEndSeq: number): string {
   const version = `${generation}:${projectionVersion}`;
@@ -1099,9 +1107,9 @@ export class HistoryIndex implements TranscriptStore {
     const parts: string[] = [];
     let length = 0;
     for (const row of this.db
-      .prepare("SELECT text FROM transcript_search WHERE path=? ORDER BY seq")
+      .prepare("SELECT CAST(text AS BLOB) AS bytes FROM transcript_search WHERE path=? ORDER BY seq")
       .iterate(this.key)) {
-      const text = String(row.text).trim();
+      const text = decodeSearchText(row.bytes).text.trim();
       if (!text) continue;
       parts.push(text.slice(0, taskSearchTextLimit - length));
       length += text.length + 1;
@@ -1110,11 +1118,18 @@ export class HistoryIndex implements TranscriptStore {
     return parts.join("\n").slice(0, taskSearchTextLimit);
   }
   *searchTextFor(query: string, limit = 80): Iterable<{ runId: string; text: string }> {
-    // Consume one bounded transcript record at a time; the snippet builder can stop early.
+    // SQLite can prefilter ordinary rows. NUL rows require the full text before counting a match.
+    const needle = query.toLocaleLowerCase();
+    let remaining = Math.min(80, Math.max(1, limit || 1));
     for (const row of this.prepare(
-      "SELECT run_id,text FROM transcript_search WHERE path=? AND instr(zpi_lower(text),zpi_lower(?))>0 ORDER BY seq LIMIT ?",
-    ).iterate(this.key, query, Math.min(80, Math.max(1, limit))))
-      yield { runId: String(row.run_id), text: String(row.text) };
+      `SELECT run_id,CAST(text AS BLOB) AS bytes FROM transcript_search
+       WHERE path=? AND (instr(zpi_lower(text),?)>0 OR instr(CAST(text AS BLOB),X'00')>0) ORDER BY seq`,
+    ).iterate(this.key, needle)) {
+      const { text, hasNul } = decodeSearchText(row.bytes);
+      if (hasNul && !text.toLocaleLowerCase().includes(needle)) continue;
+      yield { runId: String(row.run_id), text };
+      if (--remaining <= 0) break;
+    }
   }
   findRun(runId: string): RunBoundary | undefined {
     const row = this.one("SELECT * FROM transcript_runs WHERE path=? AND run_id=?", runId);
