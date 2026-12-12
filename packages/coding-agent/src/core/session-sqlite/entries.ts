@@ -208,7 +208,10 @@ export function appendEntry(
     nextSequence();
     const { message: _body, ...envelope } = entry;
     const message = entry.message;
-    const stage = () => writeMessage(db, sessionId, message, envelope);
+    const stage = () =>
+      writeMessage(db, sessionId, message, envelope, () => {
+        if (hasActiveWriter(db, sessionId, activeAssistantId)) throw new ActiveWriterError();
+      });
     // A string input has one indivisible content block. Commit it with its recovery marker
     // before publication. Multipart inputs retain their separately recoverable prefixes.
     reference = typeof message.content === "string" ? withTransaction(db, stage) : stage();
@@ -438,9 +441,34 @@ function ownsWrite(db: DatabaseSync, writer: PendingWriter | undefined, nativePi
   return (!writer || writer.fileId === writerFileId(db)) && (pid === undefined || processIsAlive(pid));
 }
 
+export class ActiveWriterError extends Error {
+  constructor() {
+    super("storage: Session has an active writer. Reopen it after the turn ends.");
+  }
+}
+
 /** Native recovery has already removed interrupted legacy (string) markers at this point. */
-export function hasActiveWriter(db: DatabaseSync, sessionId: string) {
-  return pendingWrites(db, sessionId).some((writer) => typeof writer === "string" || ownsWrite(db, writer));
+export function hasActiveWriter(
+  db: DatabaseSync,
+  sessionId: string,
+  ownMessageId?: string,
+  failedUserEntryId?: string,
+) {
+  return pendingWrites(db, sessionId).some((writer) => {
+    const messageId = typeof writer === "string" ? writer : writer.messageId;
+    if (ownMessageId && messageId === ownMessageId) return false;
+    // A failed user publication can leave its provisional row. Only its author
+    // may still settle admissions. The entry ID was minted by that manager.
+    if (
+      failedUserEntryId &&
+      statement(
+        db,
+        "select 1 from message where id=? and session_id=? and data->>'$.zpiUnpublishedEntry.id'=?",
+      ).get(messageId, sessionId, failedUserEntryId)
+    )
+      return false;
+    return typeof writer === "string" || ownsWrite(db, writer);
+  });
 }
 
 /** Return whether a live writer still owns this transcript. Readers must not commit its journal. */

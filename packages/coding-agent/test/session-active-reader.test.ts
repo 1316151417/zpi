@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant, normalizeContext } from "@zpi-dev/ai";
-import { SessionManager, sessionDatabase } from "@zpi-dev/coding-agent";
+import { SessionManager, SqliteTranscriptStore, sessionDatabase } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
 import { copySession, storedRows } from "./helpers/session-database.ts";
@@ -40,6 +40,177 @@ it("keeps a live reader from mutating native steps, compaction, request snapshot
   writer.settleInputs(["queued"], "cancelled");
   expect(storedRows(writer)[4]).toMatchObject([{ id: "queued", status: "cancelled" }]);
 });
+
+it.each(["early", "without recovery", "shared store"])(
+  "protects an active turn from a second manager (%s)",
+  async (mode) => {
+    const cwd = await directory();
+    const initial = SessionManager.create(cwd, cwd);
+    const path = initial.getDatabasePath() as string;
+    const id = initial.getSessionId();
+    const store = new SqliteTranscriptStore(sessionDatabase(path), id, path);
+    const writer = SessionManager.fromStore(store);
+    const model = fakeModel("");
+    const input = { role: "user" as const, content: "start", timestamp: 1 };
+    writer.appendMessage(input);
+    const early = mode === "shared store" ? SessionManager.fromStore(store) : initial;
+    writer.admitInput({ ...input, inputId: "queued" }, "queue");
+    await writer.beginAssistantStep(emptyAssistant(model));
+    const reader = mode === "without recovery" ? SessionManager.openById(path, id, false) : early;
+    const before = storedRows(writer);
+    expect(reader.buildSessionContext().messages).toEqual([input]);
+    expect(() => reader.discardResumedInputs()).toThrow(/active writer/i);
+    expect(() => reader.appendMessage({ ...input, content: "second" })).toThrow(/active writer/i);
+    expect(storedRows(writer)).toEqual(before);
+    writer.appendMessage({ ...emptyAssistant(model), content: [{ type: "text", text: "finished" }] });
+    expect(writer.buildSessionContext().messages).toMatchObject([input, { role: "assistant" }]);
+  },
+);
+
+it("allows desktop queue updates and the original manager's tools while streaming", async () => {
+  const { writer, model } = await liveStep();
+  const file = writer.getDatabasePath() as string;
+  const other = new DatabaseSync(file);
+  try {
+    const ledger = new SqliteTranscriptStore(other, writer.getSessionId(), file);
+    const input = { role: "user" as const, content: "later", timestamp: 3 };
+    ledger.admitInput({ ...input, inputId: "desktop" }, "queue");
+    ledger.settleInputs(["desktop"], "discarded", "queue_removed");
+    writer.admitInput({ ...input, inputId: "guide" }, "guide");
+    writer.settleInputs(["guide"], "cancelled");
+    const call = { type: "toolCall" as const, id: "read", name: "read", arguments: {} };
+    const result = {
+      role: "toolResult" as const,
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [{ type: "text" as const, text: "ok" }],
+      isError: false,
+      timestamp: 4,
+    };
+    await writer.startAssistantTool(call, 0);
+    await writer.settleAssistantTool(result);
+    writer.appendMessage({ ...emptyAssistant(model), content: [call], stopReason: "toolUse" });
+    await writer.appendMessageAsync(result);
+    expect(writer.buildSessionContext().messages).toMatchObject([
+      { role: "user" },
+      { content: [call] },
+      result,
+    ]);
+    expect(storedRows(writer)[4]).toMatchObject([
+      { id: "queued", status: "admitted" },
+      { id: "desktop", status: "discarded" },
+      { id: "guide", status: "cancelled" },
+    ]);
+    expect(JSON.stringify(storedRows(writer))).not.toContain("zpi/pending_write");
+  } finally {
+    other.close();
+  }
+});
+
+it("protects a live transcript from queued appends and replacements requested before streaming", async () => {
+  const cwd = await directory();
+  const writer = SessionManager.create(cwd, cwd);
+  writer.appendMessage({ role: "user", content: "retained", timestamp: 1 });
+  const reader = SessionManager.open(writer.getSessionFile() as string);
+  const pending = reader.replaceEntriesAsync([]);
+  const append = reader.appendCustomEntryAsync("other");
+  await writer.beginAssistantStep(emptyAssistant(fakeModel("")));
+  await expect(pending).rejects.toThrow(/active writer/i);
+  await expect(append).rejects.toThrow(/active writer/i);
+  expect(() => reader.replaceEntries([])).toThrow(/active writer/i);
+  writer.appendMessage({ ...emptyAssistant(fakeModel("")), content: [{ type: "text", text: "finished" }] });
+  expect(writer.buildSessionContext().messages).toMatchObject([
+    { content: "retained" },
+    { role: "assistant" },
+  ]);
+});
+
+it.each(["user", "assistant"])(
+  "lets the original writer settle its queue after failed %s publication",
+  async (role) => {
+    const cwd = await directory();
+    const writer = SessionManager.create(cwd, cwd);
+    const input = { role: "user" as const, content: "retained", timestamp: 1 };
+    writer.appendMessage(input);
+    writer.admitInput({ ...input, inputId: "queued" }, "queue");
+    const reader = SessionManager.open(writer.getSessionFile() as string);
+    const db = sessionDatabase(writer.getDatabasePath() as string);
+    const assistant = emptyAssistant(fakeModel(""));
+    if (role === "assistant") await writer.beginAssistantStep(assistant);
+    db.exec(`create temp trigger fail_publish before insert on session_entry
+    when new.type='zpi/transcript/message' begin select raise(abort,'failed publication'); end`);
+    expect(() => writer.appendMessage(role === "user" ? input : assistant)).toThrow(/failed publication/);
+    expect(() => reader.discardResumedInputs()).toThrow(/active writer/i);
+    writer.settleInputs(["queued"], "cancelled");
+    expect(storedRows(writer)[4]).toMatchObject([{ id: "queued", status: "cancelled" }]);
+    await expect(writer.flushAsync()).rejects.toThrow(/failed publication/);
+  },
+);
+
+it("rejects a duplicate native step without stranding the original writer", async () => {
+  const { writer, model } = await liveStep();
+  const before = storedRows(writer);
+  await expect(writer.beginAssistantStep(emptyAssistant(model))).rejects.toThrow(/active writer/i);
+  expect(storedRows(writer)).toEqual(before);
+  writer.appendMessage({ ...emptyAssistant(model), content: [{ type: "text", text: "finished" }] });
+  expect(JSON.stringify(storedRows(writer))).not.toContain("zpi/pending_write");
+});
+
+it.each([
+  "append",
+  "multipart",
+  "custom",
+  "replace",
+  "resume",
+  "start",
+  "admit",
+  "compact",
+  "snapshot",
+] as const)(
+  "checks ownership inside the first %s transaction when another connection gains the write lock first",
+  async (operation) => {
+    const cwd = await directory();
+    const writer = SessionManager.create(cwd, cwd);
+    const file = writer.getDatabasePath() as string;
+    const model = fakeModel("");
+    const input = { role: "user" as const, content: "retained", timestamp: 1 };
+    writer.appendMessage(input);
+    writer.admitInput({ ...input, inputId: "queued" }, "queue");
+    const other = new DatabaseSync(file);
+    try {
+      const reader = SessionManager.fromStore(new SqliteTranscriptStore(other, writer.getSessionId(), file));
+      const exec = other.exec.bind(other);
+      let started: Promise<void> | undefined;
+      let before: ReturnType<typeof storedRows> | undefined;
+      other.exec = (sql) => {
+        if (!started && sql === "begin immediate") {
+          started = writer.beginAssistantStep(emptyAssistant(model));
+          before = storedRows(writer);
+        }
+        exec(sql);
+      };
+      const attempts = {
+        append: () => reader.appendMessage(input),
+        multipart: () => reader.appendMessage({ ...input, content: [{ type: "text", text: "second" }] }),
+        custom: () => reader.appendCustomEntry("late"),
+        replace: () => reader.replaceEntries([]),
+        resume: () => reader.discardResumedInputs(),
+        start: () => reader.beginAssistantStep(emptyAssistant(model)),
+        admit: () => reader.admitInput({ ...input, inputId: "other" }, "guide"),
+        compact: () => reader.beginCompaction("other", "manual"),
+        snapshot: () => reader.prepareRequest(model, normalizeContext({ messages: [] })),
+      };
+      await expect(async () => attempts[operation]()).rejects.toThrow(/active writer/i);
+      expect(started).toBeDefined();
+      await started;
+      expect(storedRows(writer)).toEqual(before);
+      writer.appendMessage({ ...emptyAssistant(model), content: [{ type: "text", text: "finished" }] });
+      expect(writer.buildSessionContext().messages).toMatchObject([input, { role: "assistant" }]);
+    } finally {
+      other.close();
+    }
+  },
+);
 
 it("retains the native PID check for legacy scalar markers until the writer exits", async () => {
   const { writer } = await liveStep();

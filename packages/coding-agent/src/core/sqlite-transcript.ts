@@ -349,6 +349,9 @@ export class SqliteTranscriptStore implements TranscriptStore {
     failCompaction(this.db, this.sessionId, id, reason);
   }
   private assistantId?: string;
+  get activeAssistantId() {
+    return this.assistantId;
+  }
   recoverAssistantSteps() {
     recoverAssistantSteps(this.db, this.sessionId);
   }

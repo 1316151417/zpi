@@ -535,6 +535,7 @@ export function writeMessage(
   sessionId: string,
   message: Message,
   unpublishedEntry?: { id: string; parentId: string | null; timestamp: string; type: "message" },
+  beforeClaim?: () => void,
 ): MessageReference {
   const { role, content, timestamp, ...fields } = message;
   if (role === "toolResult") return writeToolResult(db, sessionId, message);
@@ -553,7 +554,12 @@ export function writeMessage(
         ? visibility("agent_runtime", "system_reminder", false)
         : visibility("real_user", "user_prompt", true),
   };
-  const messageId = insertMessage(db, sessionId, timestamp, info, unpublishedEntry !== undefined);
+  const messageId = unpublishedEntry
+    ? withTransaction(db, () => {
+        beforeClaim?.();
+        return insertMessage(db, sessionId, timestamp, info, true);
+      })
+    : insertMessage(db, sessionId, timestamp, info);
   const blocks: Block[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
   for (const block of blocks) insertPart(db, sessionId, messageId, timestamp, nativePart(block, timestamp));
   return { role, messageId, ...(typeof content === "string" ? { stringContent: true } : {}) };
