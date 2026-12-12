@@ -1,22 +1,15 @@
 import { visualizationSizeError } from "@zpi-dev/builtin-plugins/visualization";
 import { CircleAlert, TriangleAlert } from "lucide-react";
-import {
-  Fragment,
-  memo,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useState,
-} from "react";
-import type { RunView, ViewBlock, VisualizationDraft } from "../types.ts";
+import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import type { RunView, VisualizationDraft } from "../types.ts";
 import { isVisualizationBlock, visualizationToolPreview } from "./tool-input-preview.ts";
 import type { ToolView } from "./tool-presentation.ts";
 
 export interface VisualizationServices {
   url: string;
   openLink(url: string): void;
+  interact(sessionId: string): void;
+  showImageMenu(png: Uint8Array): Promise<void>;
   read(sessionId: string, runId: string, artifactId: string): Promise<string>;
   drafts(sessionId: string, runId: string): Promise<VisualizationDraft[]>;
   regenerate(sessionId: string, title: string): Promise<void>;
@@ -76,18 +69,18 @@ function useStreamingPreview(block: ToolView | undefined, running: boolean, read
 }
 
 const VisualizationFrame = memo(function VisualizationFrame({
-  url,
+  services,
+  sessionId,
   title,
   html,
   final,
-  onOpenLink,
   onReload,
 }: {
-  url: string;
+  services: VisualizationServices;
+  sessionId: string;
   title: string;
   html: string;
   final: boolean;
-  onOpenLink: VisualizationServices["openLink"];
   onReload: () => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -95,7 +88,18 @@ const VisualizationFrame = memo(function VisualizationFrame({
   const [ready, setReady] = useState(false);
   const [height, setHeight] = useState(120);
   const [failure, setFailure] = useState<"load" | "script">();
-  const openLink = useEffectEvent(onOpenLink);
+  const [imageError, setImageError] = useState(false);
+  const handleAction = useEffectEvent((action: unknown) => {
+    if (action === "interaction") services.interact(sessionId);
+    else if (action === "image-error") setImageError(true);
+    else if (action instanceof ArrayBuffer) {
+      setImageError(false);
+      void services.showImageMenu(new Uint8Array(action)).catch(() => setImageError(true));
+    } else if (typeof action === "string" && /^https?:\/\//i.test(action)) {
+      const link = URL.parse(action);
+      if (link) services.openLink(link.href);
+    }
+  });
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!frame.current?.contentWindow || event.source !== frame.current.contentWindow) return;
@@ -121,11 +125,9 @@ const VisualizationFrame = memo(function VisualizationFrame({
     if (!ready || !element?.contentWindow) return;
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = (event: MessageEvent<unknown>) => {
-      if (!element.isConnected || typeof event.data !== "string" || !/^https?:\/\//i.test(event.data)) return;
-      const link = URL.parse(event.data);
-      if (link) openLink(link.href);
+      if (element.isConnected && element.checkVisibility()) handleAction(event.data);
     };
-    element.contentWindow.postMessage({ type: "zpi:widget:link-channel" }, "*", [port2]);
+    element.contentWindow.postMessage({ type: "zpi:widget:action-channel" }, "*", [port2]);
     return () => port1.close();
   }, [ready]);
   useEffect(() => {
@@ -151,7 +153,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
       <iframe
         ref={frame}
         title={title}
-        src={url}
+        src={services.url}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         style={{ height }}
@@ -160,6 +162,11 @@ const VisualizationFrame = memo(function VisualizationFrame({
           setLoad((previous) => previous + 1);
         }}
       />
+      {imageError && (
+        <p className="visualization-status" role="alert">
+          无法复制这张图片，请重试。
+        </p>
+      )}
       {failure && (
         <div className="visualization-actions">
           <span className="visualization-status" role="alert">
@@ -228,7 +235,7 @@ const VisualizationCard = memo(function VisualizationCard({
   const interrupted = !artifact && (block?.isError || !running);
   if (!html && !artifact && !block?.isError && !running) return null;
   const status = readFailed
-    ? "可视化文件不可用"
+    ? "可视化内容不可用"
     : artifact && !complete && !running
       ? "正在载入可视化"
       : interrupted
@@ -240,11 +247,11 @@ const VisualizationCard = memo(function VisualizationCard({
       {html && (
         <VisualizationFrame
           key={attempt}
-          url={services.url}
+          services={services}
+          sessionId={sessionId}
           title={title}
           html={html}
           final={complete}
-          onOpenLink={services.openLink}
           onReload={reload}
         />
       )}
@@ -290,12 +297,10 @@ export function VisualizationCards({
   sessionId,
   run,
   services,
-  renderText,
 }: {
   sessionId: string;
   run: RunView;
   services: VisualizationServices;
-  renderText?: (block: Extract<ViewBlock, { text: string }>) => ReactNode;
 }) {
   const running = run.status === "running";
   const [saved, setSaved] = useState<{ runId: string; drafts: VisualizationDraft[] }>();
@@ -324,8 +329,6 @@ export function VisualizationCards({
   return (
     <>
       {run.orderedBlocks.map((block) => {
-        if (block.type === "text" && block.text.trim() && renderText)
-          return <Fragment key={block.id}>{renderText(block)}</Fragment>;
         if (!isVisualizationBlock(block)) return null;
         const draft = pending.get(block.id) ?? calls.get(block.toolCallId);
         if (draft) pending.delete(draft.id);

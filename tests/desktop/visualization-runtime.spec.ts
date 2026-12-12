@@ -2,12 +2,16 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
+import sharp from "sharp";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
-async function withWidgets(widgets: string[], inspect: (page: Page) => Promise<void>) {
+async function withWidgets(
+  widgets: string[],
+  inspect: (page: Page, app: ElectronApplication) => Promise<void>,
+) {
   const dir = await mkdtemp(join(tmpdir(), "zpi-widget-runtime-"));
   const project = join(dir, "project");
   await mkdir(project);
@@ -39,7 +43,7 @@ async function withWidgets(widgets: string[], inspect: (page: Page) => Promise<v
     await page.getByLabel("消息", { exact: true }).fill("显示组件");
     await page.getByLabel("发送", { exact: true }).click();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
-    await inspect(page);
+    await inspect(page, app);
     expect(server.requests).toHaveLength(2);
   } finally {
     await runCleanup([
@@ -333,6 +337,80 @@ test("a responsive SVG can update its own container height during resize and sta
       await expect(card.getByRole("alert")).toHaveCount(0);
       await widget.getByRole("button", { name: "更新" }).click();
       await expect(widget.getByRole("button")).toHaveText("已更新");
+    },
+  );
+});
+
+test("copies the current widget image, canvas or styled SVG only through the image menu", async () => {
+  const red = await sharp({ create: { width: 24, height: 12, channels: 3, background: "red" } })
+    .png()
+    .toBuffer();
+  await withWidgets(
+    [
+      `<img src="data:image/png;base64,${red.toString("base64")}" alt="原图" width="48" height="24">` +
+        '<canvas width="60" height="30"></canvas>' +
+        '<style>svg rect { fill: var(--sample) }</style><svg width="100" height="50" style="--sample:red"><rect width="100" height="50"/></svg>' +
+        '<button>改变颜色</button><script>document.querySelector("button").onclick=()=>{' +
+        'const ctx=document.querySelector("canvas").getContext("2d");ctx.fillStyle="blue";ctx.fillRect(0,0,60,30);' +
+        'document.querySelector("svg").style.setProperty("--sample","lime")}</script>',
+    ],
+    async (page, app) => {
+      type MenuState = { select?: () => void; copied?: string };
+      await app.evaluate(({ BrowserWindow, Menu, clipboard }) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        const widgetMenu: MenuState = {};
+        Object.assign(globalThis, { widgetMenu });
+        clipboard.writeImage = (image) => {
+          widgetMenu.copied = image.toPNG().toString("base64");
+        };
+        const original = Menu.prototype.popup;
+        Menu.prototype.popup = function (options) {
+          const [item] = this.items;
+          if (options?.window !== window || this.items.length !== 1 || item.label !== "复制图片") {
+            original.call(this, options);
+            return;
+          }
+          widgetMenu.select = () => item.click({}, window, window.webContents);
+        };
+      });
+      const card = page.getByTestId("visualization-card");
+      const widget = card.frameLocator("iframe");
+      await expect(widget.locator("main")).toHaveJSProperty("inert", false);
+      const menuReady = () =>
+        app.evaluate(() =>
+          Boolean((globalThis as typeof globalThis & { widgetMenu: MenuState }).widgetMenu.select),
+        );
+      await widget.locator("img").dispatchEvent("contextmenu");
+      await widget.getByRole("button").click();
+      expect(await menuReady()).toBe(false);
+      for (const [selector, color, width] of [
+        ["img", [255, 0, 0], 24],
+        ["canvas", [0, 0, 255], 60],
+        ["svg rect", [0, 255, 0], 100],
+      ] as const) {
+        await widget.locator(selector).click({ button: "right" });
+        await expect.poll(menuReady, { message: selector }).toBe(true);
+        const image = await app.evaluate(() => {
+          const { widgetMenu } = globalThis as typeof globalThis & { widgetMenu: MenuState };
+          if (widgetMenu.copied) throw new Error("Wrote to the clipboard before selection");
+          widgetMenu.select?.();
+          const image = widgetMenu.copied;
+          delete widgetMenu.select;
+          delete widgetMenu.copied;
+          return image;
+        });
+        if (!image) throw new Error("Missing image");
+        const { data, info } = await sharp(Buffer.from(image, "base64"))
+          .removeAlpha()
+          .raw()
+          .toBuffer({ resolveWithObject: true });
+        expect(info.width).toBeGreaterThanOrEqual(width);
+        expect(info.width).toBe(2 * info.height);
+        const center =
+          (Math.floor(info.height / 2) * info.width + Math.floor(info.width / 2)) * info.channels;
+        expect([...data.subarray(center, center + 3)]).toEqual(color);
+        await expect(card.getByRole("alert")).toHaveCount(0);
+      }
     },
   );
 });

@@ -105,7 +105,12 @@ import { MentionEditor, type MentionEditorHandle } from "./MentionEditor.tsx";
 import { ActionHint, CopyMessage, MessageAction, messageTime } from "./MessageActions.tsx";
 import { ModelWaitNotice } from "./ModelWaitNotice.tsx";
 import { Notice } from "./Notice.tsx";
-import { reasoningDuration, reasoningSummary, runPresentation } from "./process-presentation.ts";
+import {
+  reasoningDuration,
+  reasoningSummary,
+  runAnswerCandidate,
+  runPresentation,
+} from "./process-presentation.ts";
 import { appendPromptHistory, readPromptHistory, savePromptHistory } from "./prompt-history.ts";
 import { FileIcon, messageReferences, Reference } from "./Reference.tsx";
 import { StreamEntrance } from "./StreamEntrance.tsx";
@@ -594,8 +599,11 @@ export const RunGroup = memo(function RunGroup({
   );
   const mayHaveDrafts = run.status !== "running" && run.status !== "completed";
   const defaultOpen = !inlineVisualizations && presentation.defaultOpen;
+  // Stream the pending reply below the cards. A subsequent tool call moves it
+  // back into the work fold, just like any other intermediate message.
+  const reply = inlineVisualizations && run.status === "running" ? runAnswerCandidate(run) : answer;
   const process = inlineVisualizations
-    ? presentation.process.filter((block) => block.type !== "text" && !isVisualizationBlock(block))
+    ? presentation.process.filter((block) => block !== reply && !isVisualizationBlock(block))
     : presentation.process;
   const answerSources = useMemo(() => collectAnswerSources(run, answer?.id), [run, answer?.id]);
   const latestText = run.orderedBlocks.findLast((block) => block.type === "text");
@@ -889,16 +897,11 @@ export const RunGroup = memo(function RunGroup({
         )}
         <div className="assistant-message-row">
           {visualizationServices && sessionId && (inlineVisualizations || mayHaveDrafts) && (
-            <VisualizationCards
-              sessionId={sessionId}
-              run={run}
-              services={visualizationServices}
-              renderText={inlineVisualizations ? renderAssistantText : undefined}
-            />
+            <VisualizationCards sessionId={sessionId} run={run} services={visualizationServices} />
           )}
-          {!inlineVisualizations && answer && renderAssistantText(answer)}
+          {reply && renderAssistantText(reply)}
           {inlineVisualizations && loading}
-          {(answer || inlineVisualizations) && previews}
+          {answer && previews}
           <ChangedFiles
             run={run}
             sessionId={sessionId}
@@ -1122,11 +1125,12 @@ export function Conversation({
           following.current = false;
           const index = view.runs.findIndex((run) => run.runId === runId);
           const run = view.runs[index];
-          const inlineText =
+          const pendingReply =
             visualizationServices &&
-            run?.orderedBlocks.some(isVisualizationBlock) &&
-            run.orderedBlocks.some((block) => block.type === "text" && block.id === match.key);
-          if (!inlineText && match.key !== `${runId}:user` && match.key !== `${runId}:answer`) {
+            run?.status === "running" &&
+            run.orderedBlocks.some(isVisualizationBlock) &&
+            runAnswerCandidate(run)?.id === match.key;
+          if (!pendingReply && match.key !== `${runId}:user` && match.key !== `${runId}:answer`) {
             setExpanded((current) => (current[runId] ? current : { ...current, [runId]: true }));
             setBlocks((current) => (current[match.key] ? current : { ...current, [match.key]: true }));
           }

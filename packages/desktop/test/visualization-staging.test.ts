@@ -10,12 +10,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 afterEach(() => vi.resetAllMocks());
 
-test.each(["collision", "replacement", "reuse", "failed publish"])(
-  "widget staging preserves files owned by others on %s",
+test.each(["collision", "replacement", "reuse", "failed rename"])(
+  "widget draft staging preserves files owned by others on %s",
   async (fault) => {
     const root = await mkdtemp(join(tmpdir(), "zpi-widget-stage-"));
     try {
-      const store = new VisualizationStore(root, vi.fn());
+      const report = vi.fn();
+      const store = new VisualizationStore(root, report);
       const dir = store.directory("workspace", "session");
       const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
       let temporary = "";
@@ -44,24 +45,45 @@ test.each(["collision", "replacement", "reuse", "failed publish"])(
         return file;
       });
       vi.mocked(rename).mockImplementationOnce(async (from, to) => {
-        if (fault === "failed publish") throw new Error("publish failed");
+        if (fault === "failed rename") throw new Error("rename failed");
         await fs.rename(from, to);
         if (fault === "reuse") await fs.writeFile(from, "external");
       });
 
-      const publishing = store.publish(dir, { title: "test", html: "intended" });
-      if (fault === "failed publish") {
-        await expect(publishing).rejects.toThrow("publish failed");
+      store.observe(dir, {
+        runId: "run",
+        status: "interrupted",
+        startedAt: 1,
+        userMessage: "",
+        finalAnswerBlockIds: [],
+        orderedBlocks: [
+          {
+            id: "card",
+            messageId: "message",
+            type: "tool",
+            name: "show_widget",
+            toolCallId: "call",
+            argsText: JSON.stringify({ title: "test", widget_code: "intended" }),
+            status: "preparing",
+            output: "",
+          },
+        ],
+      });
+      if (fault === "reuse") {
+        await store.close();
+        expect(report).not.toHaveBeenCalled();
+        expect(await store.readDrafts(dir, "run")).toMatchObject([{ html: "intended" }]);
+      } else {
+        await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+        const [error] = report.mock.calls[0];
+        if (fault === "collision") expect(error).toMatchObject({ code: "EEXIST" });
+        if (fault === "replacement") expect(error.message).toContain("临时文件");
+        if (fault === "failed rename") expect(error.message).toBe("rename failed");
+        expect((await readdir(dir)).filter((name) => name.endsWith(".draft.json"))).toEqual([]);
+      }
+      if (fault === "failed rename") {
         expect(await readdir(dir)).toEqual([]);
         return;
-      }
-      if (fault === "reuse") {
-        const { id } = await publishing;
-        expect(await readFile(join(dir, `${id}.html`), "utf8")).toBe("intended");
-      } else {
-        if (fault === "collision") await expect(publishing).rejects.toMatchObject({ code: "EEXIST" });
-        else await expect(publishing).rejects.toThrow("临时文件");
-        expect((await readdir(dir)).filter((name) => name.endsWith(".html"))).toEqual([]);
       }
       expect(await readFile(temporary, "utf8")).toBe("external");
     } finally {

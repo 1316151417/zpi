@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { widgetImageAt, widgetImagePng } from "./image.ts";
 import { applyHTML, runScripts } from "./morph.ts";
 
 const root = document.getElementById("zpi-widget-root");
@@ -6,7 +7,7 @@ if (!root) throw new Error("Missing visualization root");
 
 let finalized = false;
 let previousPreview: string | undefined;
-let sendLink: ((href: string) => void) | undefined;
+let sendAction: ((action: string | ArrayBuffer, options?: StructuredSerializeOptions) => void) | undefined;
 let previousSize: { height: number; viewport: number; width: number } | undefined;
 let reportedHeight = 0;
 const measure = () => {
@@ -79,24 +80,24 @@ window.addEventListener("message", (event) => {
       document.documentElement.style.setProperty("--font-text-md-size", `${fontSize}px`);
     return;
   }
-  if (event.data?.type === "zpi:widget:link-channel") {
-    // Keep the port private to the runtime so generated scripts cannot call the opener.
+  if (event.data?.type === "zpi:widget:action-channel") {
+    // Keep the port private to the runtime so only trusted input reaches the host.
     event.stopImmediatePropagation();
     const [port] = event.ports;
-    if (port && !sendLink && !finalized) sendLink = port.postMessage.bind(port);
+    if (port && !sendAction && !finalized) sendAction = port.postMessage.bind(port);
     return;
   }
   if (event.data?.type !== "zpi:widget:update") return;
   const { html, final } = event.data;
   if (finalized || typeof html !== "string" || html.length > 256 * 1024) return;
   finalized = final === true;
-  // Morph only inert markup until the tool's durable success result arrives.
+  // Morph only inert markup until the tool succeeds.
   const markup = finalized
     ? html
     : DOMPurify.sanitize(html, {
         FORCE_BODY: true,
         // A template's contents live in a separate fragment that morphdom does
-        // not update. Install templates from the saved HTML before scripts run.
+        // not update. Install templates from the completed fragment before scripts run.
         FORBID_TAGS: ["script", "template", "iframe", "object", "embed", "base", "meta", "link"],
         // Keep form layout inside the inert root. The iframe sandbox and CSP
         // disable submission in both phases; previews also omit destinations.
@@ -127,10 +128,32 @@ function openAnchor(event: MouseEvent) {
     finalized &&
     event.isTrusted &&
     navigator.userActivation.isActive &&
-    !anchor.hasAttribute("download")
+    !anchor.hasAttribute("download") &&
+    /^https?:\/\//i.test(href)
   )
-    sendLink?.(href);
+    sendAction?.(href);
 }
 
 window.addEventListener("click", openAnchor);
 window.addEventListener("auxclick", openAnchor);
+
+// Pointer and keyboard events do not bubble out of a sandboxed frame.
+function acknowledge(event: Event) {
+  if (event.isTrusted) sendAction?.("interaction");
+}
+window.addEventListener("pointerdown", acknowledge, true);
+window.addEventListener("keydown", acknowledge, true);
+window.addEventListener(
+  "contextmenu",
+  (event) => {
+    if (!event.isTrusted || !sendAction) return;
+    const target = widgetImageAt(event);
+    if (!target) return;
+    event.preventDefault();
+    void widgetImagePng(target).then(
+      (png) => sendAction?.(png, { transfer: [png] }),
+      () => sendAction?.("image-error"),
+    );
+  },
+  true,
+);

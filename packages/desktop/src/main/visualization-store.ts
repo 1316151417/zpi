@@ -7,8 +7,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ToolCall } from "@zpi-dev/ai";
 import {
-  type VisualizationArtifact,
-  type VisualizationContent,
   validateVisualizationContent,
   visualizationArtifact,
   visualizationIdPattern,
@@ -18,7 +16,7 @@ import {
 import type { IndexedSessionEntry } from "@zpi-dev/coding-agent";
 import { parseMarkdownFrontmatter } from "@zpi-dev/coding-agent";
 import type { RunView, ViewBlock, VisualizationDraft } from "@zpi-dev/ui";
-import { isVisualizationBlock, visualizationToolPreview } from "@zpi-dev/ui/projection";
+import { completeToolInput, isVisualizationBlock, visualizationToolPreview } from "@zpi-dev/ui/projection";
 import { readBytes } from "./read-bytes.ts";
 
 const checkpointInterval = 1000;
@@ -149,10 +147,30 @@ function serializeDrafts(drafts: Map<string, VisualizationDraft>, final: boolean
   return items.length ? `[${items.join(",")}]` : undefined;
 }
 
-function recordedVisualization(
-  entries: Iterable<IndexedSessionEntry>,
-  id: string,
-): VisualizationContent | undefined {
+function validatedContent(title: string, input: Record<string, unknown> | undefined) {
+  if (typeof input?.title !== "string" || input.title.trim() !== title) return;
+  if (input.widget_code === undefined) return { title, html: undefined };
+  if (typeof input.widget_code !== "string") return;
+  const content = { title, html: input.widget_code };
+  validateVisualizationContent(content);
+  return content;
+}
+
+// A live tool may finish before its result is appended to history. Use only
+// the host's successful, complete call, never a partial preview or a draft.
+export function publishedVisualization(run: RunView, id: string) {
+  for (const block of run.orderedBlocks) {
+    if (
+      isVisualizationBlock(block) &&
+      block.status === "completed" &&
+      !block.isError &&
+      block.visualization?.id === id
+    )
+      return validatedContent(block.visualization.title, completeToolInput(block))?.html;
+  }
+}
+
+function recordedVisualization(entries: Iterable<IndexedSessionEntry>, id: string) {
   let calls: ToolCall[] = [];
   for (const { entry } of entries) {
     if (entry.type !== "message") continue;
@@ -167,13 +185,7 @@ function recordedVisualization(
     const artifact = visualizationArtifact(message.details, message);
     if (artifact?.id !== id) continue;
     const input = calls.find((call) => call.id === message.toolCallId)?.arguments;
-    if (
-      typeof input?.title !== "string" ||
-      input.title.trim() !== artifact.title ||
-      typeof input.widget_code !== "string"
-    )
-      break;
-    return { title: artifact.title, html: input.widget_code };
+    return validatedContent(artifact.title, input);
   }
 }
 
@@ -203,20 +215,7 @@ export class VisualizationStore {
       throw new Error("storage: 可视化目录不可用");
   }
 
-  async publish(
-    directory: string,
-    content: VisualizationContent,
-    signal?: AbortSignal,
-  ): Promise<VisualizationArtifact> {
-    signal?.throwIfAborted();
-    const id = randomUUID();
-    await this.ensure(directory);
-    signal?.throwIfAborted();
-    await atomicWrite(join(directory, `${id}.html`), content.html);
-    return { id, title: content.title };
-  }
-
-  async read(directory: string, id: string): Promise<string> {
+  async readLegacy(directory: string, id: string): Promise<string> {
     if (!visualizationIdPattern.test(id)) throw new Error("invalid_input: 可视化标识无效");
     await this.checkDirectory(directory);
     return readBounded(join(directory, `${id}.html`), visualizationMaxBytes);
@@ -226,10 +225,11 @@ export class VisualizationStore {
     if (!visualizationIdPattern.test(id)) throw new Error("invalid_input: 可视化标识无效");
     const content = recordedVisualization(entries, id);
     if (!content) throw new Error("not_found: 缺少完整的可视化生成记录");
-    validateVisualizationContent(content);
-    await this.ensure(directory);
-    await atomicWrite(join(directory, `${id}.html`), content.html);
-    return this.read(directory, id);
+    if (content.html !== undefined) return content.html;
+    // Older sessions may only have the fragment in the original sidecar.
+    const html = await this.readLegacy(directory, id);
+    validateVisualizationContent({ title: content.title, html });
+    return html;
   }
 
   async readDrafts(directory: string, runId: string): Promise<VisualizationDraft[]> {
@@ -355,22 +355,6 @@ export class VisualizationStore {
         await this.flush(path, checkpoint);
       }),
     );
-  }
-
-  async copy(source: string, destination: string, ids: Iterable<string>) {
-    for (const id of ids) {
-      if (!visualizationIdPattern.test(id)) continue;
-      // Read with the same ownership and size checks used for preview.
-      let html: string;
-      try {
-        html = await this.read(source, id);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw error;
-      }
-      await this.ensure(destination);
-      await atomicWrite(join(destination, `${id}.html`), html);
-    }
   }
 
   async remove(directory: string): Promise<void> {

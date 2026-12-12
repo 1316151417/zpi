@@ -3,7 +3,6 @@ import { dirname, join } from "node:path";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import { contentText, isJsonObject, type UserMessage } from "@zpi-dev/ai";
-import { visualizationIdPattern, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import type {
   HistoryConfiguration,
   IndexedSessionEntry,
@@ -810,7 +809,6 @@ export class HistoryIndex implements TranscriptStore {
     this.check(snapshot);
     const sideChat = taskType === "selection_side_chat";
     const attachmentIds = new Set<string>();
-    const visualizationIds = new Set<string>();
     const performance = new HistoryPerformance();
     const artifacts: Record<string, SnapshotPaths> = {};
     const compactUsage =
@@ -826,12 +824,10 @@ export class HistoryIndex implements TranscriptStore {
       m.data->'$.tokens' as tokens,m.data->>'$.zpi.usageAvailable' as available,m.data->>'$.zpi.cacheUsageAvailable' as cache,
       ${
         sideChat
-          ? "null as beforeFile,null as afterFile,null as patchFile,null as visualizationId"
+          ? "null as beforeFile,null as afterFile,null as patchFile"
           : `p.data->>'$.state.metadata.zpi.fields.details.fileChange.beforeFile' as beforeFile,
       p.data->>'$.state.metadata.zpi.fields.details.fileChange.afterFile' as afterFile,
-      p.data->>'$.state.metadata.zpi.fields.details.fileChange.patchFile' as patchFile,
-      case when p.data->>'$.tool'='${visualizationToolName}' and p.data->>'$.state.status'='completed'
-        then p.data->>'$.state.metadata.zpi.fields.details.visualization.id' end as visualizationId`
+      p.data->>'$.state.metadata.zpi.fields.details.fileChange.patchFile' as patchFile`
       }
       from session_entry e indexed by session_entry_session_idx
       left join message m on m.id=e.data->>'$.messageId' and m.session_id=e.session_id
@@ -844,8 +840,6 @@ export class HistoryIndex implements TranscriptStore {
           for (const item of Object.values(attachments))
             if (isJsonObject(item) && typeof item.id === "string") attachmentIds.add(item.id);
       }
-      if (typeof row.visualizationId === "string" && visualizationIdPattern.test(row.visualizationId))
-        visualizationIds.add(row.visualizationId);
       if (row.phase) performance.runPhase(row.phase);
       if (row.role === "user") performance.user();
       if (row.role === "assistant") {
@@ -875,7 +869,6 @@ export class HistoryIndex implements TranscriptStore {
     return {
       source,
       attachmentIds: [...attachmentIds],
-      visualizationIds: [...visualizationIds],
       totals: performance.snapshot,
     };
   }

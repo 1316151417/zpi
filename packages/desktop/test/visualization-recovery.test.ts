@@ -21,7 +21,7 @@ import { promisify } from "node:util";
 import type { RunView, ViewBlock } from "@zpi-dev/ui";
 import { expect, it, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
-import { VisualizationStore } from "../src/main/visualization-store.ts";
+import { publishedVisualization, VisualizationStore } from "../src/main/visualization-store.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
 import { sessionStoreAt } from "./helpers/history-reader.ts";
 
@@ -61,9 +61,11 @@ it.skipIf(process.platform === "win32").each(["published", "draft"])(
     let name: string;
     let read: () => Promise<unknown>;
     if (action === "published") {
-      const { id } = await store.publish(dir, { title: "图表", html: "<p>draft</p>" });
+      const id = randomUUID();
       name = `${id}.html`;
-      read = () => store.read(dir, id);
+      await mkdir(dir);
+      await writeFile(join(dir, name), "<p>draft</p>");
+      read = () => store.readLegacy(dir, id);
     } else {
       store.observe(dir, turn([widget("card", "call", "<p>draft</p>")], "interrupted"));
       await store.close();
@@ -330,7 +332,25 @@ it("replaces an old checkpoint with current drafts that fit its UTF-8 budget", a
   expect(report).not.toHaveBeenCalled();
 });
 
-it("repairs missing published HTML byte-for-byte from its owning run, including in a fork", async () => {
+it("only activates a completed widget with matching, validated arguments", () => {
+  const id = randomUUID();
+  const content = "<b>complete</b>";
+  const block: Tool = {
+    ...widget("card", "call", content),
+    status: "completed",
+    visualization: { id, title: "图表" },
+  };
+  const read = (patch: Partial<Tool>) => publishedVisualization(turn([{ ...block, ...patch }]), id);
+  expect(read({})).toBe(content);
+  expect(read({ status: "running" })).toBeUndefined();
+  expect(read({ isError: true })).toBeUndefined();
+  expect(read({ visualization: undefined })).toBeUndefined();
+  expect(read({ visualization: { id, title: "另一张图" } })).toBeUndefined();
+  expect(read({ argsText: block.argsText.slice(0, -1) })).toBeUndefined();
+  expect(() => read({ argsText: widget("card", "call", "<html/>").argsText })).toThrow("document wrappers");
+});
+
+it("reads widgets byte-for-byte from their owning run without separate HTML files, including in a fork", async () => {
   const html = '  <p title="摄氏度">🌡️ 15 °C</p>\n<script>const s = "a\\nb";</script>\n';
   const observe = vi.spyOn(VisualizationStore.prototype, "observe");
   cleanup.push(async () => observe.mockRestore());
@@ -371,8 +391,7 @@ it("repairs missing published HTML byte-for-byte from its owning run, including 
   const store = new VisualizationStore(join(f.dir, "visualizations"), vi.fn());
   const directory = store.directory(f.workspace, f.session.id);
   const file = join(directory, `${artifact.id}.html`);
-  expect(await readFile(file, "utf8")).toBe(html);
-  await rm(file);
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
   const transcript = sessionStoreAt(f.host.sessionPath(f.session.id));
   const snapshot = transcript.snapshot();
   const entries = Array.from(transcript.readRange(1, snapshot.endSeq, snapshot, ["message"]));
@@ -388,17 +407,26 @@ it("repairs missing published HTML byte-for-byte from its owning run, including 
   await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
   const fork = await f.host.forkSession(f.session.id, original.runId);
   expect(await f.host.readVisualization(fork.id, original.runId, artifact.id)).toBe(html);
-  expect(await readFile(join(store.directory(f.workspace, fork.id), `${artifact.id}.html`), "utf8")).toBe(
-    html,
-  );
+  await expect(
+    readFile(join(store.directory(f.workspace, fork.id), `${artifact.id}.html`)),
+  ).rejects.toMatchObject({ code: "ENOENT" });
   const simultaneous = await Promise.all(
     [1, 2].map(() => f.host.readVisualization(f.session.id, original.runId, artifact.id)),
   );
   expect(simultaneous).toEqual([html, html]);
-  expect(await readFile(file, "utf8")).toBe(html);
+  expect(await store.restore(directory, artifact.id, entries)).toBe(html);
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+  await mkdir(directory, { recursive: true });
+  await writeFile(file, "<p>legacy</p>");
+  expect(await store.restore(directory, artifact.id, entries)).toBe(html);
+  await expect(f.host.readVisualization(f.session.id, other.runId, artifact.id)).rejects.toThrow("not_found");
+  for (const { entry } of entries) {
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    for (const part of entry.message.content)
+      if (part.type === "toolCall" && part.id === "temperature-card") delete part.arguments.widget_code;
+  }
+  expect(await store.restore(directory, artifact.id, entries)).toBe("<p>legacy</p>");
   await writeFile(file, Buffer.alloc(256 * 1024 + 1));
-  await expect(f.host.readVisualization(f.session.id, original.runId, artifact.id)).rejects.toThrow(
-    "无效的可视化文件",
-  );
+  await expect(store.restore(directory, artifact.id, entries)).rejects.toThrow("无效的可视化文件");
   expect(f.server.requests).toHaveLength(3);
 });

@@ -126,7 +126,7 @@ import type { StorageIntent, TaskState } from "./state-store.ts";
 import type { SettingsStore } from "./storage.ts";
 import { retryStorageCleanup } from "./storage-cleanup.ts";
 import { loadTaskHistories } from "./task-state.ts";
-import { VisualizationStore, visualizationSkill } from "./visualization-store.ts";
+import { publishedVisualization, VisualizationStore, visualizationSkill } from "./visualization-store.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
 import {
@@ -364,8 +364,11 @@ export class SessionHost {
       homeDirectory: homeDir,
       visualization: {
         skill: visualizationSkill(),
-        publish: (id, content, signal) =>
-          this.visualizations.publish(this.visualizationDirectory(id), content, signal),
+        publish: async (_id, { title }, signal) => {
+          signal?.throwIfAborted();
+          // The tool call already persists the complete fragment in the session.
+          return { id: randomUUID(), title };
+        },
       },
       storage: settings.state,
       files: { preview: (id, path) => readFilePreview(this.workspaceInfo(id).cwd, path) },
@@ -1169,7 +1172,6 @@ export class SessionHost {
     fork?: {
       source: TranscriptCopySource;
       attachmentIds?: string[];
-      visualizationIds?: string[];
       id: string;
       parentId: string;
       userNote?: string;
@@ -1213,14 +1215,7 @@ export class SessionHost {
       targetFile: file,
       creation: { task },
     });
-    const visualizationDirectory = this.visualizations.directory(projectId ?? cwd, id);
     try {
-      if (fork?.visualizationIds?.length)
-        await this.visualizations.copy(
-          this.visualizationDirectory(fork.parentId),
-          visualizationDirectory,
-          fork.visualizationIds,
-        );
       if (fork && options.taskType !== "selection_side_chat") {
         await relocateSnapshotPaths(
           Object.values(fork.source.artifacts),
@@ -1269,10 +1264,6 @@ export class SessionHost {
     } catch (error) {
       if (fork && !this.settings.state.db.prepare("select 1 from agent_db.session where id=?").get(id)) {
         if (fork.attachmentIds?.length) await this.attachments.deleteSession(id);
-        if (fork.visualizationIds?.length)
-          await this.visualizations
-            .remove(visualizationDirectory)
-            .catch((failure) => this.errors.write("visualization.fork", failure, { sessionId: id }));
         await rm(join(this.dir, "agent", "tool-output", id), { recursive: true, force: true });
       }
       // Leave the intent and file for deterministic recovery; never adopt an orphan by scanning.
@@ -2487,13 +2478,10 @@ export class SessionHost {
   }
   async readVisualization(id: string, runId: string, artifact: string) {
     const directory = this.visualizationDirectory(id);
-    try {
-      return await this.visualizations.read(directory, artifact);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    // Recreate a missing published artifact only from the owning run's durable
-    // call and successful tool result. A renderer-provided fragment is never used.
+    const run = this.views.get(id)?.runs.find((run) => run.runId === runId);
+    const html = run && publishedVisualization(run, artifact);
+    if (html !== undefined) return html;
+    // Older pages can be outside the host's retained view.
     return this.readWorkspace(id, async () => {
       await this.prepareHistory(id);
       const { index, start, end } = this.runBoundary(id, runId);
@@ -2837,10 +2825,7 @@ export class SessionHost {
     await this.ensureSessionResources(id);
     const inherited = index.getStateAt(snapshot);
     const childId = randomUUID();
-    const { source, totals, attachmentIds, visualizationIds } = await index.prepareForkAsync(
-      snapshot,
-      "fork",
-    );
+    const { source, totals, attachmentIds } = await index.prepareForkAsync(snapshot, "fork");
     const model = inherited.model ? this.settings.getModel(inherited.model) : undefined;
     return await this.createSessionState(
       parent.projectId,
@@ -2850,7 +2835,6 @@ export class SessionHost {
         parentId: id,
         source,
         attachmentIds,
-        visualizationIds,
         task: {
           modelPerformanceTotals: totals,
           title: forkSessionTitle(parent.title),

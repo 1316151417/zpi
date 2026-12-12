@@ -389,6 +389,7 @@ export interface DesktopBridge {
     length: number,
     version?: string,
   ): Promise<Result<Uint8Array>>;
+  showWidgetImageMenu(png: Uint8Array): Promise<Result<void>>;
   readVisualization(sessionId: string, runId: string, artifactId: string): Promise<Result<string>>;
   readVisualizationDrafts(
     sessionId: string,
@@ -581,6 +582,7 @@ export const methods = [
   "openInEditor",
   "searchFiles",
   "getWorkspaceInfo",
+  "showWidgetImageMenu",
   "readVisualization",
   "readVisualizationDrafts",
   "readFilePreview",

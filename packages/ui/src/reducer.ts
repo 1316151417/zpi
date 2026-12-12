@@ -6,7 +6,11 @@ import { advanceConversationRunPartition } from "./conversation-run-partition.ts
 import type { DesktopEventEnvelope, RunView, SessionView, ViewBlock } from "./types.ts";
 import { resultText } from "./types.ts";
 
-export { isVisualizationBlock, visualizationToolPreview } from "./components/tool-input-preview.ts";
+export {
+  completeToolInput,
+  isVisualizationBlock,
+  visualizationToolPreview,
+} from "./components/tool-input-preview.ts";
 export function emptySession(sessionId: string, title = "新对话"): SessionView {
   return { sessionId, title, seq: 0, runs: [] };
 }

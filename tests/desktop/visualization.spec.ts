@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
+import sharp from "sharp";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
@@ -140,7 +141,7 @@ test("resizing keeps prose, widgets and the composer aligned across the navigato
   }
 });
 
-test("streams an inert widget, activates saved HTML and restores the same artifact", async () => {
+test("streams an inert widget, folds progress and restores the interactive card from history", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-visualization-"));
   const project = join(dir, "project");
   await mkdir(project);
@@ -148,6 +149,7 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
   const sendDiagram = deferred();
   const secondChunk = deferred();
   const finalize = deferred();
+  const finishReply = deferred();
   const style =
     "<style>#layout [hidden]{display:none}#layout .details{display:grid;min-height:160px}</style>";
   const first =
@@ -179,7 +181,9 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
       addWidget(response, '"}');
       done(response, "tool_calls");
     } else {
-      send(response, chunk({ content: "图表完成。" }));
+      send(response, chunk({ content: "图表" }));
+      await finishReply.promise;
+      send(response, chunk({ content: "完成。" }));
       done(response);
     }
   });
@@ -232,7 +236,8 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
       orderedOutput.evaluateAll((nodes) =>
         nodes.map((node) => (node.matches(".visualization-card") ? "卡片" : node.textContent?.trim())),
       );
-    await expect.poll(readOrder).toEqual(["先展示默认参数。", "卡片"]);
+    await expect.poll(readOrder).toEqual(["卡片"]);
+    await expect(run.getByTestId("progress")).toHaveAttribute("aria-expanded", "false");
     const spinner = run.getByRole("status", { name: "加载中" }).locator(".chat-loading-spinner");
     await expect(spinner).toBeVisible();
     await expect(spinner).toHaveCSS("animation-duration", "1s");
@@ -276,13 +281,21 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
       });
     const beforeCompletion = await cardOffset();
     finalize.resolve();
+    await expect.poll(readOrder).toEqual(["卡片", "图表"]);
+    await expect(spinner).toBeVisible();
+    finishReply.resolve();
     await expect(run).toHaveAttribute("data-status", "completed");
     await expect(spinner).toHaveCount(0);
     await expect(card.getByRole("status")).toHaveCount(0);
-    await expect.poll(readOrder).toEqual(["先展示默认参数。", "卡片", "图表完成。"]);
+    await expect.poll(readOrder).toEqual(["卡片", "图表完成。"]);
     await expect(frame).toHaveAttribute("data-stream-frame", "original");
     await expect(widget.locator("#second")).not.toHaveAttribute("data-preview-marker", "kept");
     expect(Math.abs((await cardOffset()) - beforeCompletion)).toBeLessThan(2);
+    await expect(run.getByText("先展示默认参数。")).toBeHidden();
+    await run.getByTestId("progress").click();
+    await expect(run.getByTestId("process")).toContainText("先展示默认参数。");
+    await expect.poll(readOrder).toEqual(["卡片", "图表完成。"]);
+    await run.getByTestId("progress").click();
     await expect
       .poll(async () => {
         await widget.getByRole("button", { name: "增加" }).click();
@@ -303,11 +316,11 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
       element.setAttribute("hidden", "");
     });
     await expect.poll(async () => (await frame.boundingBox())?.height).toBe(collapsedHeight);
-    const files = await readdir(join(dir, "visualizations"), { recursive: true });
-    const htmlPath = files.find((file) => /^[a-f0-9]{64}\/[a-f0-9-]{36}\.html$/u.test(file));
-    if (!htmlPath) throw new Error("Expected a saved widget in the hashed session directory");
-    const artifactFile = join(dir, "visualizations", htmlPath);
-    expect(await readFile(artifactFile, "utf8")).toBe(first + tail);
+    const storedCards = async () =>
+      (await readdir(join(dir, "visualizations"), { recursive: true })).filter(
+        (file) => file.endsWith(".html") || file.endsWith(".draft.json"),
+      );
+    await expect.poll(storedCards).toEqual([]);
     expect(await readdir(project)).toEqual([]);
     await app.close();
     app = await launchDesktop({ dir, project, url: server.url });
@@ -321,34 +334,32 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
         return widget.locator("#value").textContent();
       })
       .toBe("3");
-    // A cold reader that cannot open the artifact may show the transcript
-    // markup. Only the successfully reread file activates its scripts.
-    const backup = `${artifactFile}.backup`;
-    await rename(artifactFile, backup);
-    await mkdir(artifactFile);
-    await page.reload();
-    await expect(card.getByRole("status")).toHaveText("可视化文件不可用");
-    await expect(widget.locator("#second")).toHaveText("第二段");
-    await expect(widget.locator("main")).toHaveJSProperty("inert", true);
-    await rm(artifactFile, { recursive: true });
-    await rename(backup, artifactFile);
-    await card.getByRole("button", { name: "重新加载" }).click();
-    await expect(widget.locator("main")).toHaveJSProperty("inert", false);
-    await widget.getByRole("button", { name: "增加" }).click();
+    await expect(page.locator(".assistant-message-row > .answer")).toHaveText("图表完成。");
+    await page
+      .getByLabel("消息", { exact: true })
+      .press(`${process.platform === "darwin" ? "Meta" : "Control"}+f`);
+    const search = page.getByRole("dialog", { name: "在任务中查找" }).getByRole("textbox");
+    await search.fill("默认参数");
+    await expect(page.getByTestId("process").locator(".process-text")).toHaveText("先展示默认参数。");
+    await search.press("Escape");
     await expect(widget.locator("#value")).toHaveText("3");
+    expect(await storedCards()).toEqual([]);
     expect(server.requests).toHaveLength(2);
     await page.getByRole("button", { name: "分叉", exact: true }).click();
     await expect(page.getByText("从对话中派生", { exact: true })).toBeVisible();
     await expect(page.getByTestId("visualization-card").frameLocator("iframe").locator("#value")).toHaveText(
       "0",
     );
-    const forked = await readdir(join(dir, "visualizations"), { recursive: true });
-    expect(forked.filter((path) => path.endsWith(".html"))).toHaveLength(2);
+    const fork = page.getByTestId("visualization-card").frameLocator("iframe");
+    await fork.getByRole("button", { name: "增加" }).click();
+    await expect(fork.locator("#value")).toHaveText("3");
+    expect(await storedCards()).toEqual([]);
   } finally {
     sendStyle.resolve();
     sendDiagram.resolve();
     secondChunk.resolve();
     finalize.resolve();
+    finishReply.resolve();
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
       () => server.close(),
@@ -462,8 +473,11 @@ test("streams two cards in one turn and opens saved sources on user activation",
     await news.getByRole("link", { name: "第二来源" }).press("Enter");
     await expect.poll(readOpened).toEqual(["https://example.com/first", "https://example.com/second"]);
     await expect(news.getByText("官方来源")).toBeVisible();
-    const artifacts = await readdir(join(dir, "visualizations"), { recursive: true });
-    expect(artifacts.filter((path) => path.endsWith(".html"))).toHaveLength(2);
+    const artifacts = await readdir(join(dir, "visualizations"), { recursive: true }).catch((error) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    expect(artifacts.filter((path) => path.endsWith(".html"))).toEqual([]);
   } finally {
     finish.resolve();
     await runCleanup([
@@ -587,6 +601,108 @@ test("shows why each oversized widget failed and restores its last preview after
     app = await launchDesktop({ dir, project, url: server.url });
     await checkFailure(await app.firstWindow());
     expect(server.requests).toHaveLength(2);
+  } finally {
+    finish.resolve();
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
+test("a side chat widget clears its unread dot on real input and offers image copy at either size", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-widget-image-"));
+  const project = join(dir, "project");
+  await mkdir(project);
+  const webp = await sharp({ create: { width: 76, height: 94, channels: 3, background: "blue" } })
+    .webp()
+    .toBuffer();
+  const html = `<button type="button" class="btn viz-tile"><span><img width="76" alt="原图" src="data:image/webp;base64,${webp.toString("base64")}"></span></button>
+    <p>说明</p><script>const image = document.querySelector('img');
+    image.closest('button').onclick = () => { image.width = image.width === 76 ? 152 : 76; };</script>`;
+  const finish = deferred();
+  const server = await fakeServer(async (_, response, index) => {
+    if (index === 1) {
+      startWidget(response, html);
+      addWidget(response, '"}');
+      done(response, "tool_calls");
+      return;
+    }
+    if (index === 2) await finish.promise;
+    send(response, chunk({ content: "完成" }));
+    done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    const desktop = await launchDesktop({ dir, project, url: server.url });
+    app = desktop;
+    const page = await desktop.firstWindow();
+    await startConversation(page);
+    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    // The isolated window starts unfocused. Acknowledge the parent's own reply first.
+    await page.locator("main .answer").click();
+    const dot = '[data-unread-indicator="true"]';
+    const parentDot = page.locator(".sidebar").locator(dot);
+    await expect(parentDot).toHaveCount(0);
+    await page.getByLabel("展开右侧栏", { exact: true }).click();
+    await page
+      .locator(".pane-empty-launcher:visible")
+      .getByRole("button", { name: "辅助对话", exact: true })
+      .click();
+    const side = page.getByRole("region", { name: "辅助对话", exact: true });
+    const editor = side.getByLabel("消息", { exact: true });
+    await editor.fill("展示图片");
+    await editor.press("Enter");
+    const frame = side.getByTestId("visualization-card").frameLocator("iframe");
+    const image = frame.getByRole("img", { name: "原图" });
+    await expect(image).toBeVisible();
+    await page.evaluate(() => window.zpi.setVisibleSideChat(null));
+    finish.resolve();
+    const tabDot = page.getByRole("tab", { name: "辅助对话 1", exact: true }).locator(dot);
+    await expect(tabDot).toBeVisible();
+    await expect(parentDot).toBeVisible();
+    await image.evaluate((el) => {
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      window.parent.postMessage({ type: "zpi:widget:interaction" }, "*");
+    });
+    await expect(tabDot).toBeVisible();
+    await image.click();
+    await expect(image).toHaveJSProperty("width", 152);
+    await expect(tabDot).toHaveCount(0);
+    await expect(parentDot).toHaveCount(0);
+    const childId = await side.getAttribute("data-side-chat-session");
+    if (!childId) throw new Error("Missing side chat ID");
+    const snapshot = await page.evaluate((id) => window.zpi.getSessionSnapshot(id), childId);
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    expect(snapshot.value.session.unreadAt).toBeUndefined();
+
+    // Stop at the OS clipboard, after decoding the actual WebP and creating the native bitmap.
+    type CopyLog = { copied: { width: number; height: number }[] };
+    await desktop.evaluate(({ BrowserWindow, Menu, clipboard }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      const contents = window.webContents;
+      const copied: CopyLog["copied"] = [];
+      Object.assign(globalThis, { copied });
+      clipboard.writeImage = (image) => {
+        copied.push(image.getSize());
+      };
+      const popup = Menu.prototype.popup;
+      Menu.prototype.popup = function (options) {
+        const [item] = this.items;
+        if (options?.window !== window || this.items.length !== 1 || item.label !== "复制图片")
+          return popup.call(this, options);
+        item.click({}, window, contents);
+      };
+    });
+    const copied = () => desktop.evaluate(() => (globalThis as typeof globalThis & CopyLog).copied);
+    await frame.getByText("说明").click({ button: "right" });
+    for (const [index, width] of [152, 76].entries()) {
+      await expect(image).toHaveJSProperty("width", width);
+      await image.click({ button: "right" });
+      await expect.poll(copied).toEqual(Array(index + 1).fill({ width: 76, height: 94 }));
+      await image.click();
+    }
   } finally {
     finish.resolve();
     await runCleanup([

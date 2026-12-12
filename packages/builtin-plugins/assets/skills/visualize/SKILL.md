@@ -7,9 +7,9 @@ description: Create interactive charts, diagrams, simulations, calculators, and 
 
 Use the smallest interactive view that helps the user explore a relationship, inspect data, or try a control. Use Mermaid for static labeled nodes and edges and Markdown tables for exact lookups.
 
-1. After checking the facts, write the fragment directly in `show_widget.widget_code` so the user sees it being generated. Give each independent card its own call and short `title`. A temporary HTML file delays the first preview.
+1. After checking the facts, write the fragment directly in `show_widget.widget_code` so the user sees it being generated. Give each independent card its own call and short `title`. Only create a separate HTML file if the user asks for one.
 2. Start the fragment with a usable default view in literal markup: a labeled input and its result, two connected nodes, or an SVG path with labeled values. Use the shared layout classes immediately. Put any additional scoped stylesheet after that first visible group, then append scripts last.
-3. Scope selectors to a unique root. Show one selected view and embed its data. Scripts take over once the card is saved. Finish with any additional information the user needs.
+3. Scope selectors to a unique root. Show one selected view and embed its data. Scripts take over once the tool succeeds. Finish with any additional information the user needs.
 
 ## Default layout
 
@@ -69,7 +69,7 @@ For a self-contained chart, simulator, or interactive diagram, start with one `.
 - Crop empty space and fit the available inline width. For step-throughs, add only requested step controls and update one current visual; never add parameter controls, formulas, metric cards, or side-by-side steps unless asked.
 
 - For switchable views, show one selected panel from the first HTML chunk. Use native `hidden` on the other panels and toggle it when the selection changes.
-- In a module or process diagram, emit the first node, its connector, and its neighbor together near the start. Use an inline arrow between HTML nodes or an SVG line with initial coordinates. Scripts can refine the layout after saving.
+- In a module or process diagram, emit the first node, its connector, and its neighbor together near the start. Use an inline arrow between HTML nodes or an SVG line with initial coordinates. Scripts can refine the layout after the call succeeds.
 - Use `.btn.viz-tile` for nodes with wrapping labels, center arrows in the gaps, and reflow the chain vertically when its labels no longer fit. Set `aria-pressed` on the selected node. Keep view selector buttons content-width.
 
 ### Four-function calculator
@@ -93,7 +93,7 @@ For a self-contained chart, simulator, or interactive diagram, start with one `.
 ### Graphs and plots
 
 - Use D3 for data-rich Cartesian or statistical plots and handwritten SVG for simple, directly labeled values. Keep diagrams, simulations, and maps under their existing guidance. Load the bundled version on demand with `<script src="zpi-widget://runtime/d3-7.9.0.min.js"></script>` before using `d3`.
-- For a single curve, put the initial path and its endpoint value in the first SVG. Update that same path after saving. Prefer light horizontal grid lines and direct labels. A subtle fade to transparent can show area down to a meaningful zero baseline.
+- For a single curve, put the initial path and its endpoint value in the first SVG. Update that same path after the call succeeds. Prefer light horizontal grid lines and direct labels. A subtle fade to transparent can show area down to a meaningful zero baseline.
 - Give the figure a concise visible title. Render each Cartesian subplot in its own responsive SVG with a matching `viewBox`, and visible `text.axis-title[data-axis="x"]` and `text.axis-title[data-axis="y"]` showing quantities and units.
 - Measure the plot inside the panel, set its SVG `viewBox` to match, and reserve space for y labels. Observe the container with `ResizeObserver` and schedule a redraw on the next animation frame only when the width changes. Never scale down a fixed-width `viewBox`.
 - Derive domains from the observations, uncertainty, and references. For a zero-based amount axis, use `d3.scaleLinear().domain([0, max]).nice(5)` and draw the ticks returned by the scale. Let the tick count vary so moving a slider one step keeps nearby values at a comparable scale. Inset ranges for marker radii and keep paths inside the plot frame.
@@ -117,7 +117,7 @@ For a self-contained chart, simulator, or interactive diagram, start with one `.
 - Size every SVG from its actual container. At narrow widths, reduce ticks, declutter annotations, and keep visible text at least 11 screen pixels; never shrink a fixed-width `viewBox`.
 - Keep native tab order; never add `tabindex`.
 - Use native `button`, `input`, `select`, and `textarea` elements with matching utilities; never recreate controls.
-- For sources and other external destinations, use `<a href="https://…">` with the verified absolute URL and a descriptive label. ZPI opens it on user activation after the card is saved. Use `#fragment` for links within the card.
+- For sources and other external destinations, use `<a href="https://…">` with the verified absolute URL and a descriptive label. ZPI opens it on user activation after the call succeeds. Use `#fragment` for links within the card.
 - Keep browser or utility focus styles; never override them.
 - On coarse pointers, provide non-overlapping effective targets about 44px by 44px without breaking 320px layouts; visible icons and marks may stay small. Keep fine-pointer controls compact, and let shared utilities own touch sizing and at least 16px editable-field text.
 - Keep essential content and actions available without hover.

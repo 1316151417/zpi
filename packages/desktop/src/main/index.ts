@@ -51,6 +51,7 @@ import { EventBatcher } from "./event-batcher.ts";
 import { performFileAction } from "./file-actions.ts";
 import { downloadableImageUrl, readFilePreview, readPreviewRange } from "./file-preview.ts";
 import { gitReview, gitReviewDiff } from "./git-review.ts";
+import { installImageContextMenu } from "./image-context-menu.ts";
 import { loadRenderer } from "./load-renderer.ts";
 import { PaneServices } from "./pane-services.ts";
 import { startMainPerformanceDiagnostics, trackRendererResponsiveness } from "./performance-diagnostics.ts";
@@ -292,20 +293,7 @@ async function launch(): Promise<void> {
     if (details.level === "error")
       errors.write("renderer.console", details.message, { file: details.sourceId, line: details.lineNumber });
   });
-  ipcMain.on("zpi:image-context-menu", (event, x: number, y: number) => {
-    const contents = window.webContents;
-    if (event.sender !== contents || event.senderFrame !== contents.mainFrame) return;
-    const [width, height] = window.getContentSize();
-    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height) return;
-    Menu.buildFromTemplate([
-      {
-        label: "复制图片",
-        click: () => {
-          if (!contents.isDestroyed()) contents.copyImageAt(x, y);
-        },
-      },
-    ]).popup({ window });
-  });
+  const showWidgetImageMenu = installImageContextMenu(window);
   ipcMain.on("zpi:error", (event, error: unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;
     if (!error || typeof error !== "object") return;
@@ -600,6 +588,7 @@ async function launch(): Promise<void> {
         openInEditor: 3,
         searchFiles: 2,
         getWorkspaceInfo: 1,
+        showWidgetImageMenu: 1,
         readVisualization: 3,
         readVisualizationDrafts: 2,
         readFilePreview: 3,
@@ -971,6 +960,9 @@ async function launch(): Promise<void> {
           break;
         case "unwatchWorkspaceDirectory":
           directoryWatchers.unwatch(string(0));
+          break;
+        case "showWidgetImageMenu":
+          showWidgetImageMenu(args[0]);
           break;
         case "readVisualization":
           value = await host.readVisualization(string(0), string(1), string(2));

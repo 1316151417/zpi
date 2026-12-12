@@ -74,7 +74,7 @@ export function createVisualizationTool(
     name: visualizationToolName,
     label: "Show Widget",
     description:
-      "Stream an inline HTML or SVG card. Follow the zpi-visualize skill and author the fragment directly in this call once the facts are checked. Call once per independent card.",
+      "Stream an inline HTML or SVG card. Follow the zpi-visualize skill and author the fragment directly in this call once the facts are checked. Call once per independent card. Do not write a separate HTML file unless requested.",
     parameters: Type.Object({
       title: Type.String({ minLength: 1, maxLength: visualizationMaxTitleLength }),
       widget_code: Type.String({
@@ -88,7 +88,7 @@ export function createVisualizationTool(
       validateVisualizationContent(content);
       const visualization = await publish(content, signal);
       return {
-        content: [{ type: "text" as const, text: `Saved "${content.title}" for inline display.` }],
+        content: [{ type: "text" as const, text: `Displayed "${content.title}" inline.` }],
         details: { visualization },
       };
     },

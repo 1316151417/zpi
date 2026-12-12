@@ -3,13 +3,16 @@
 // See licenses/third-party-notices.txt for provenance.
 import type { RunView, ViewBlock } from "../types.ts";
 
-export function runFinalAnswer(run: RunView) {
-  if (run.status === "running") return undefined;
+export function runAnswerCandidate(run: RunView) {
   // 与轮尾展示共用判定：后续思考不遮挡答复，工具收尾或未标记的过程正文不能冒充最终答复。
   const tail = run.orderedBlocks.findLast(
     (block) => block.type === "tool" || (block.type === "text" && block.text.trim()),
   );
   return tail?.type === "text" && run.finalAnswerBlockIds.includes(tail.id) ? tail : undefined;
+}
+
+export function runFinalAnswer(run: RunView) {
+  return run.status === "running" ? undefined : runAnswerCandidate(run);
 }
 
 export function runPresentation(run: RunView) {

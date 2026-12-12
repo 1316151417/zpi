@@ -146,6 +146,7 @@ const bridge: DesktopBridge = {
   checkPreviewFiles: (id, paths) => call("checkPreviewFiles", id, paths),
   readPreviewRange: (id, path, offset, length, version) =>
     call("readPreviewRange", id, path, offset, length, version),
+  showWidgetImageMenu: (png) => call("showWidgetImageMenu", png),
   readVisualization: (id, runId, artifact) => call("readVisualization", id, runId, artifact),
   readVisualizationDrafts: (id, runId) => call("readVisualizationDrafts", id, runId),
   readFilePreview: (id, path, location) => call("readFilePreview", id, path, location),
