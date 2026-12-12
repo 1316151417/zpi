@@ -590,15 +590,8 @@ export class SessionHost {
           // Only unmarked cache requires recovery; read run headers, never message bodies.
           // An unreadable owned transcript needs explicit repair, not payload deletion.
           if (!this.findRecord(sessionId)) return this.hasSnapshotReaders(sessionId) ? candidates : [];
-          const ordinaryQueued = new Set(
-            this.inputQueue
-              .get(sessionId)
-              .items.filter((item) => item.delivery !== "guide")
-              .flatMap((item) => item.attachments.map((attachment) => attachment.id)),
-          );
-          const pending = new Set(candidates.filter((id) => !ordinaryQueued.has(id)));
+          const pending = new Set(candidates);
           const retained: string[] = [];
-          if (!pending.size) return retained;
           let index: WorkerHistoryIndex;
           try {
             index = this.requiredIndex(sessionId);
@@ -636,6 +629,12 @@ export class SessionHost {
           }
           return retained;
         },
+        (sessionId) =>
+          new Set(
+            this.inputQueue
+              .get(sessionId)
+              .items.flatMap((item) => item.attachments.map((attachment) => attachment.id)),
+          ),
       );
     } catch (error) {
       this.errors.write("attachments.cleanup", error);

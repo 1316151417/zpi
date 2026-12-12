@@ -50,6 +50,53 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "reconciles a stale attachment flag against the durable queue at startup (queued=%s)",
+  async (queued) => {
+    const f = await fixture((_, response) => done(response));
+    const task = await f.host.createSession(f.a.id);
+    await f.host.startRun({ sessionId: task.id, text: "first" });
+    await f.host.activeRuns.get(task.id)?.done;
+    const attachment = await f.host.importAttachment(task.id, "queued.txt", Buffer.from("queued payload"));
+    if (!("path" in attachment)) throw new Error("Expected cached attachment");
+    // The queue and cache index live in different stores. Simulate interruption between their writes.
+    if (queued)
+      f.settings.state.setQueue(task.id, {
+        autoDrain: false,
+        items: [
+          {
+            id: "queued",
+            text: "use this attachment",
+            attachments: [attachment],
+            fileReferences: [],
+            selection: { provider: "custom", modelId: "fake", reasoning: "none" },
+            state: "queued",
+          },
+        ],
+      });
+    else await f.host.attachments.markQueued(task.id, [attachment.id], true);
+    await f.host.close();
+    const reopened = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
+    await reopened.init();
+    cleanup.push(() => reopened.close());
+    if (queued) {
+      expect(reopened.inputQueue.get(task.id).items[0]?.attachments).toEqual([attachment]);
+      await reopened.attachments.remove(task.id, attachment.id);
+      expect(await readFile(attachment.path, "utf8")).toBe("queued payload");
+      expect((await reopened.readAttachment(task.id, attachment.id)).metadata.id).toBe(attachment.id);
+      await reopened.inputQueue.resume(task.id);
+      await reopened.activeRuns.get(task.id)?.done;
+      expect(f.server.requests).toHaveLength(2);
+      expect(JSON.stringify(f.server.requests[1])).toContain("queued payload");
+      expect(reopened.inputQueue.get(task.id).items).toHaveLength(0);
+    } else {
+      await expect(reopened.readAttachment(task.id, attachment.id)).rejects.toThrow("附件不存在");
+      await expect(readFile(attachment.path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(f.server.requests).toHaveLength(1);
+    }
+  },
+);
+
 it("recovers older accepted attachment cache after a later run has completed", async () => {
   const f = await fixture((_, response) => done(response));
   const task = await f.host.createSession(f.a.id);

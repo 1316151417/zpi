@@ -138,21 +138,34 @@ export class AttachmentStore {
   async cleanUnsent(
     onError: (error: unknown, sessionId: string) => void = () => {},
     recoverUsed?: (sessionId: string, candidates: string[]) => string[],
+    queuedIds?: (sessionId: string) => ReadonlySet<string>,
   ): Promise<void> {
     await mkdir(this.root, { recursive: true });
     for (const dir of await readdir(this.root, { withFileTypes: true })) {
       if (!dir.isDirectory() || !/^[a-zA-Z0-9_-]+$/.test(dir.name)) continue;
       try {
-        const candidates = (await this.list(dir.name)).filter((item) => !item.used).map((item) => item.id);
+        // The durable queue is authoritative if the process exited between the two store writes.
+        const queued = queuedIds?.(dir.name);
+        const candidates = (await this.list(dir.name))
+          .filter((item) => !item.used && !queued?.has(item.id))
+          .map((item) => item.id);
         if (candidates.length && recoverUsed)
           await this.markConsumed(dir.name, recoverUsed(dir.name, candidates));
         const recovered = await this.list(dir.name);
+        const retained = (item: Saved) => !item.used && (queued?.has(item.id) ?? item.queued);
+        const restore = recovered.filter((item) => !item.queued && retained(item));
+        const release = recovered.filter((item) => item.queued && !retained(item));
         await this.markQueued(
           dir.name,
-          recovered.filter((item) => item.used && item.queued).map((item) => item.id),
+          restore.map((item) => item.id),
+          true,
+        );
+        await this.markQueued(
+          dir.name,
+          release.map((item) => item.id),
           false,
         );
-        for (const item of recovered) if (!item.used && !item.queued) await this.remove(dir.name, item.id);
+        for (const item of recovered) if (!item.used && !retained(item)) await this.remove(dir.name, item.id);
         const keep = new Set(
           (await this.list(dir.name)).map((item) =>
             basename(
