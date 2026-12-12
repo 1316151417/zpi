@@ -1,4 +1,7 @@
-import { basename } from "node:path";
+import { randomUUID } from "node:crypto";
+import { type BigIntStats, constants } from "node:fs";
+import { access, type FileHandle, link, lstat, open, realpath, rename, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 export const maxPreviewPdfBytes = 50 * 1024 * 1024;
 export const previewPdfOptions = {
@@ -11,7 +14,80 @@ interface PdfExportServices {
   ready(sessionId: string): Promise<boolean>;
   print(): Promise<Uint8Array>;
   chooseFile(suggestedName: string): Promise<{ canceled: boolean; filePath?: string }>;
-  write(path: string, bytes: Uint8Array): Promise<void>;
+  write(file: FileHandle, bytes: Uint8Array): Promise<void>;
+}
+
+const saving = new Set<string>();
+
+async function fileInfo(path: string) {
+  try {
+    return await lstat(path, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+async function pdfTarget(path: string) {
+  // Follow an existing link to its actual destination, never rename over the link itself.
+  const selected = await fileInfo(path);
+  if (!selected) return { target: join(await realpath(dirname(path)), basename(path)), current: undefined };
+  const target = await realpath(path);
+  const current = await lstat(target, { bigint: true });
+  if (!sameFile(selected, selected.isSymbolicLink() ? await fileInfo(path) : current))
+    throw new Error("storage: 保存期间目标文件已改变，请重新导出");
+  if (!current.isFile() || current.nlink !== 1n)
+    throw new Error("invalid_input: 请另存为普通文件，不能替换目录或具有多个硬链接的文件");
+  if (!(current.mode & 0o222n)) throw new Error("invalid_input: 文件为只读，请另存为其他文件");
+  await access(target, constants.W_OK);
+  return { target, current };
+}
+
+function sameFile(a: BigIntStats | undefined, b: BigIntStats | undefined) {
+  return a?.dev === b?.dev && a?.ino === b?.ino;
+}
+
+async function savePdf(path: string, bytes: Uint8Array, write: PdfExportServices["write"]) {
+  const { target, current } = await pdfTarget(path);
+  if (saving.has(target)) throw new Error("busy: 正在保存此 PDF");
+  const temporary = join(dirname(target), `.zpi-pdf-${randomUUID()}.tmp`);
+  saving.add(target);
+  let staged: BigIntStats | undefined;
+  try {
+    const file = await open(temporary, "wx", 0o600);
+    try {
+      staged = await file.stat({ bigint: true });
+      await write(file, bytes);
+      if (current && (current.uid !== staged.uid || current.gid !== staged.gid))
+        await file.chown(Number(current.uid), Number(current.gid));
+      await file.chmod(current ? Number(current.mode & 0o777n) : 0o666 & ~process.umask());
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+
+    const written = await lstat(temporary, { bigint: true });
+    if (!sameFile(staged, written) || written.nlink !== 1n || written.size !== BigInt(bytes.byteLength))
+      throw new Error("storage: PDF 临时文件被修改或写入不完整");
+    const latest = await pdfTarget(path);
+    if (
+      latest.target !== target ||
+      !sameFile(current, latest.current) ||
+      current?.size !== latest.current?.size ||
+      current?.mtimeNs !== latest.current?.mtimeNs ||
+      current?.ctimeNs !== latest.current?.ctimeNs
+    )
+      throw new Error("storage: 保存期间目标文件已改变，请重新导出");
+    // Rename atomically replaces an approved existing file. A new destination
+    // must still be absent at the instant it is published.
+    if (current) {
+      await rename(temporary, target);
+      staged = undefined;
+    } else await link(temporary, target);
+  } finally {
+    saving.delete(target);
+    if (staged && sameFile(staged, await fileInfo(temporary))) await unlink(temporary);
+  }
 }
 
 export class PreviewPdfExporter {
@@ -54,7 +130,7 @@ export class PreviewPdfExporter {
     try {
       const choice = await this.services.chooseFile(filename);
       if (choice.canceled || !choice.filePath) return { canceled: true };
-      await this.services.write(choice.filePath, bytes);
+      await savePdf(choice.filePath, bytes, this.services.write);
       return { canceled: false, path: choice.filePath };
     } finally {
       this.busy = false;

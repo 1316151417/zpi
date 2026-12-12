@@ -1,4 +1,4 @@
-import { stat, writeFile } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -482,7 +482,7 @@ async function launch(): Promise<void> {
         defaultPath: suggestedName,
         filters: [{ name: "PDF", extensions: ["pdf"] }],
       }),
-    write: (path, data) => writeFile(path, data),
+    write: (file, data) => file.writeFile(data),
   });
   const notifications = new TaskNotifications(window, () => settings.get().interface);
   host.setNotificationSink((request) => !ending && notifications.show(request));

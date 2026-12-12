@@ -1,4 +1,19 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  type FileHandle,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -15,7 +30,7 @@ function fixture() {
   const chooseFile = vi.fn(
     async (_name: string): Promise<{ canceled: boolean; filePath?: string }> => ({ canceled: true }),
   );
-  const write = vi.fn(async (_path: string, _bytes: Uint8Array) => {});
+  const write = vi.fn(async (file: FileHandle, bytes: Uint8Array) => writeFile(file, bytes));
   return {
     exporter: new PreviewPdfExporter({ ready, print, chooseFile, write }),
     ready,
@@ -23,6 +38,15 @@ function fixture() {
     chooseFile,
     write,
   };
+}
+async function destination() {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-pdf-export-"));
+  directories.push(dir);
+  const chosen = join(dir, "chosen.pdf");
+  const native = fixture();
+  native.chooseFile.mockResolvedValue({ canceled: false, filePath: chosen });
+  const save = async () => native.exporter.save(await native.exporter.print("session-a"), "deck.pdf");
+  return { dir, chosen, native, save };
 }
 test("uses CSS paper size, backgrounds and zero margins as the reference", () => {
   expect(previewPdfOptions).toEqual({
@@ -37,7 +61,6 @@ test("saves exactly the generated PDF only to the mocked user-selected temporary
   const chosen = join(dir, "chosen.pdf");
   const native = fixture();
   native.chooseFile.mockResolvedValue({ canceled: false, filePath: chosen });
-  native.write.mockImplementation((path, bytes) => writeFile(path, bytes));
   const data = await native.exporter.print("session-a");
   expect(await native.exporter.save(data, "../../deck.pdf")).toEqual({ canceled: false, path: chosen });
   expect(native.chooseFile).toHaveBeenCalledExactlyOnceWith("deck.pdf");
@@ -90,7 +113,7 @@ test("blocks repeated print and save while a print is in progress", async () => 
   expect(native.print).toHaveBeenCalledTimes(1);
 });
 test("blocks concurrent export while the dialog is open and recovers from write errors", async () => {
-  const native = fixture();
+  const { native, chosen } = await destination();
   const data = await native.exporter.print("session-a");
   let resolve!: (value: { canceled: boolean; filePath?: string }) => void;
   native.chooseFile.mockReturnValueOnce(
@@ -102,9 +125,143 @@ test("blocks concurrent export while the dialog is open and recovers from write 
   await expect(native.exporter.print("session-a")).rejects.toThrow("正在导出");
   await expect(native.exporter.save(data, "deck.pdf")).rejects.toThrow("正在导出");
   native.write.mockRejectedValueOnce(new Error("disk full"));
-  resolve({ canceled: false, filePath: "/mock-only" });
+  resolve({ canceled: false, filePath: chosen });
   await expect(saving).rejects.toThrow("disk full");
   expect(await native.exporter.print("session-a")).toEqual(data);
+});
+
+test.each(["existing", "new"] as const)(
+  "a partial write leaves the %s PDF destination untouched",
+  async (kind) => {
+    const { dir, chosen, native, save } = await destination();
+    if (kind === "existing") await writeFile(chosen, "original document");
+    native.write.mockImplementationOnce(async (file, bytes) => {
+      await writeFile(file, bytes.subarray(0, 8));
+      throw new Error("disk full");
+    });
+    await expect(save()).rejects.toThrow("disk full");
+    expect(await readdir(dir)).toEqual(kind === "existing" ? ["chosen.pdf"] : []);
+    if (kind === "existing") expect(await readFile(chosen, "utf8")).toBe("original document");
+    await expect(save()).resolves.toEqual({ canceled: false, path: chosen });
+    expect(await readFile(chosen)).toEqual(Buffer.from(pdf()));
+  },
+);
+
+test("a short successful write is not published", async () => {
+  const { dir, chosen, native, save } = await destination();
+  await writeFile(chosen, "original document");
+  native.write.mockImplementationOnce(async (file, bytes) => writeFile(file, bytes.subarray(0, 8)));
+  await expect(save()).rejects.toThrow();
+  expect(await readFile(chosen, "utf8")).toBe("original document");
+  expect(await readdir(dir)).toEqual(["chosen.pdf"]);
+});
+
+test("failure to sync a complete PDF releases the staging file and preserves the original", async () => {
+  const { dir, chosen, native, save } = await destination();
+  await writeFile(chosen, "original");
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await file.writeFile(bytes);
+    vi.spyOn(file, "sync").mockRejectedValueOnce(new Error("flush failed"));
+  });
+  await expect(save()).rejects.toThrow("flush failed");
+  expect(await readFile(chosen, "utf8")).toBe("original");
+  expect(await readdir(dir)).toEqual(["chosen.pdf"]);
+});
+
+test("does not publish or delete a file substituted at the staging path", async () => {
+  const { dir, chosen, native, save } = await destination();
+  await writeFile(chosen, "original");
+  let replacement = "";
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await file.writeFile(bytes);
+    const name = (await readdir(dir)).find((name) => name.endsWith(".tmp"));
+    if (!name) throw new Error("missing staging file");
+    replacement = join(dir, name);
+    await unlink(replacement);
+    await writeFile(replacement, "external");
+  });
+  await expect(save()).rejects.toThrow("临时文件");
+  expect(await readFile(chosen, "utf8")).toBe("original");
+  expect(await readFile(replacement, "utf8")).toBe("external");
+});
+
+test("overwrites the selected symlink target without replacing the link or broadening file permissions", async () => {
+  const { dir, chosen, save } = await destination();
+  const original = join(dir, "deck.pdf");
+  await writeFile(original, "old");
+  await chmod(original, 0o640);
+  await symlink("deck.pdf", chosen);
+  expect(await save()).toEqual({ canceled: false, path: chosen });
+  expect(await readlink(chosen)).toBe("deck.pdf");
+  expect((await stat(original)).mode & 0o777).toBe(0o640);
+  expect(await readFile(original)).toEqual(Buffer.from(pdf()));
+  expect((await readdir(dir)).sort()).toEqual(["chosen.pdf", "deck.pdf"]);
+});
+
+test.each(["directory", "dangling", "hardlink", "read-only"])(
+  "does not replace a %s destination",
+  async (kind) => {
+    const { dir, chosen, save } = await destination();
+    if (kind === "directory") await mkdir(chosen);
+    else if (kind === "dangling") await symlink("missing.pdf", chosen);
+    else {
+      await writeFile(chosen, "old");
+      if (kind === "hardlink") await link(chosen, join(dir, "other.pdf"));
+      else await chmod(chosen, 0o400);
+    }
+    const before = await readdir(dir);
+    const identity = (await lstat(chosen)).ino;
+    await expect(save()).rejects.toThrow();
+    expect(await readdir(dir)).toEqual(before);
+    expect((await lstat(chosen)).ino).toBe(identity);
+    if (kind === "hardlink" || kind === "read-only") expect(await readFile(chosen, "utf8")).toBe("old");
+  },
+);
+
+test.each(["existing", "new"])("does not overwrite a concurrent edit to the %s destination", async (kind) => {
+  const { dir, chosen, native, save } = await destination();
+  if (kind === "existing") await writeFile(chosen, "old");
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await writeFile(chosen, "concurrent user edit");
+    await writeFile(file, bytes);
+  });
+  await expect(save()).rejects.toThrow();
+  expect(await readFile(chosen, "utf8")).toBe("concurrent user edit");
+  expect(await readdir(dir)).toEqual(["chosen.pdf"]);
+});
+
+test("does not redirect a save if a symlink moves during the write", async () => {
+  const { dir, chosen, native, save } = await destination();
+  const first = join(dir, "first.pdf");
+  const second = join(dir, "second.pdf");
+  await writeFile(first, "first");
+  await writeFile(second, "second");
+  await symlink(first, chosen);
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await unlink(chosen);
+    await symlink(second, chosen);
+    await writeFile(file, bytes);
+  });
+  await expect(save()).rejects.toThrow();
+  expect(await readlink(chosen)).toBe(second);
+  expect(await readFile(first, "utf8")).toBe("first");
+  expect(await readFile(second, "utf8")).toBe("second");
+  expect((await readdir(dir)).sort()).toEqual(["chosen.pdf", "first.pdf", "second.pdf"]);
+});
+
+test("concurrent exporters to the same destination cannot both begin writing", async () => {
+  const { chosen, native, save } = await destination();
+  await writeFile(chosen, "old");
+  const other = fixture();
+  other.chooseFile.mockResolvedValue({ canceled: false, filePath: chosen });
+  const second = await other.exporter.print("session-b");
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await expect(other.exporter.save(second, "other.pdf")).rejects.toThrow();
+    expect(other.write).not.toHaveBeenCalled();
+    await writeFile(file, bytes);
+  });
+  await expect(save()).resolves.toEqual({ canceled: false, path: chosen });
+  expect(await readFile(chosen)).toEqual(Buffer.from(pdf()));
 });
 
 test("an unready print host never invokes native printing and releases the lock", async () => {
