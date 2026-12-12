@@ -168,6 +168,17 @@ const retained = new Set([
   "message_sequence_autofill",
   "part_sequence_autofill",
 ]);
+function interruptedUsers(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db
+      .prepare(`select count(*) n from message m where m.session_id=? and json_extract(m.data,'$.semantics.kind')='user_prompt'
+      and not exists(select 1 from part p where p.message_id=m.id)`)
+      .get(parentId).n;
+  } finally {
+    db.close();
+  }
+}
 const results = {};
 for (const project of ["zcode", "zpi"]) {
   execute(project, "write", [output]);
@@ -177,21 +188,27 @@ for (const project of ["zcode", "zpi"]) {
   execute(project, "crash", [output]);
   assert.deepEqual(inspect(meta), snapshot, `${project} left a partial fork`);
   execute(project, "crash-user", [output]);
-  const interrupted = new DatabaseSync(meta.dbPath, { readOnly: true });
-  const pending = interrupted
-    .prepare(`select count(*) n from message m where m.session_id=? and json_extract(m.data,'$.semantics.kind')='user_prompt'
-      and not exists(select 1 from part p where p.message_id=m.id)`)
-    .get(parentId).n;
-  interrupted.close();
+  const pending = interruptedUsers(meta.dbPath);
+  let legacyPending;
+  if (project === "zpi") {
+    // Since 0.4.8 a string and its only part must roll back together.
+    assert.equal(pending, 0);
+    assert.deepEqual(inspect(meta), snapshot, "zpi left a partial user input");
+    execute(project, "crash-legacy-user", [output]);
+    legacyPending = interruptedUsers(meta.dbPath);
+  }
   execute(project, "recover-user", [output]);
+  if (project === "zpi") assert.equal(interruptedUsers(meta.dbPath), 0);
   results[project] = {
     interruptedUsersWithoutParts: pending,
+    legacyInterruptedUsersWithoutParts: legacyPending,
     subagent: JSON.parse(readFileSync(join(output, `${project}-subagent.json`), "utf8")),
     ...snapshot,
     upgrade: JSON.parse(readFileSync(join(output, `${project}-upgrade.json`), "utf8")),
   };
 }
 assert.equal(results.zcode.interruptedUsersWithoutParts, 1);
+assert.equal(results.zpi.legacyInterruptedUsersWithoutParts, results.zcode.interruptedUsersWithoutParts);
 assert.deepEqual(results.zpi.subagent.conversation, results.zcode.subagent.conversation);
 assert.deepEqual(results.zpi.subagent.session, results.zcode.subagent.session);
 assert.deepEqual(results.zpi.fork, results.zcode.fork);
@@ -217,7 +234,7 @@ assert.deepEqual(
   ["0001_zpi_sessions", "0002_zpi_sequence_guards"],
 );
 for (const row of results.zpi.migrations) assert.match(row.checksum, /^[0-9a-f]{64}$/);
-for (const key of ["interruptedUsersWithoutParts", "blocks", "summaries", "ledger", "checkpoints"]) {
+for (const key of ["blocks", "summaries", "ledger", "checkpoints"]) {
   assert.deepEqual(results.zpi[key], results.zcode[key], key);
 }
 

@@ -480,7 +480,10 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
         return;
       if (
         logicalTail(db, sessionId).id !== envelope.parentId ||
-        statement(db, "select 1 from session_entry where id=?").get(entryKey(sessionId, envelope.id))
+        statement(db, "select 1 from session_entry where id=?").get(entryKey(sessionId, envelope.id)) ||
+        // Older writers could exit before the only text part committed. There is no prefix
+        // to publish, even for an empty string. Never apply this to a published message.
+        (stringContent && !statement(db, "select 1 from part where message_id=? limit 1").get(row.id))
       ) {
         dropUnpublishedUser(db, sessionId, String(row.id));
         return;

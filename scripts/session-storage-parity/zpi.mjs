@@ -12,6 +12,7 @@ import {
   StaticResourceLoader,
 } from "@zpi-dev/coding-agent";
 import { Type } from "typebox";
+import { writeMessage } from "../../packages/coding-agent/src/core/session-sqlite/messages.ts";
 import { fakeConfig } from "../../tests/fake-server.ts";
 import { interruptUserMessage, killAfterWrite } from "./interrupt.mjs";
 import { answer, continued, conversation, parentId, summary, zpiModel } from "./scenario.mjs";
@@ -32,6 +33,23 @@ const manager =
     : SessionManager.open(JSON.parse(readFileSync(metaPath, "utf8")).locator);
 if (phase === "write" || phase === "resume") await zpiSubagent(phase, manager.getDatabasePath(), output);
 const dbPath = manager.getDatabasePath();
+if (phase === "crash-legacy-user") {
+  // 0.4.7 staged the native string message outside the part transaction.
+  const db = openSessionDatabase(dbPath);
+  interruptUserMessage();
+  writeMessage(
+    db,
+    parentId,
+    { role: "user", content: "interrupted user", timestamp: Date.now() },
+    {
+      id: "legacy-interrupted",
+      parentId: manager.getLastEntry().id,
+      type: "message",
+      timestamp: new Date().toISOString(),
+    },
+  );
+  throw new Error("legacy user transaction fault was not reached");
+}
 const fixture = conversation(dbPath);
 const server = await zpiModel((messages) => fixture.reply(messages));
 let session;
@@ -112,6 +130,7 @@ try {
       }),
     );
   } else if (phase === "recover-user") {
+    assert(!manager.getEntries().some((entry) => entry.id === "legacy-interrupted"));
     await session.prompt("after interrupted write");
     assert(
       manager

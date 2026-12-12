@@ -18,6 +18,7 @@ import {
   beginCompaction,
   settleAssistantTool,
   startAssistantTool,
+  writeMessage,
 } from "../src/core/session-sqlite/messages.ts";
 import { SqliteTranscriptStore } from "../src/core/sqlite-transcript.ts";
 import { storedRows } from "./helpers/session-database.ts";
@@ -178,6 +179,49 @@ it.each([
     expect(sibling.buildSessionContext().messages).toMatchObject([{ content: "still usable" }]);
   },
 );
+
+it("discards only a legacy unpublished string interrupted before its first part", async () => {
+  const cwd = await directory();
+  const db = openSessionDatabase(join(cwd, "db.sqlite"));
+  try {
+    const id = "legacy";
+    const timestamp = new Date().toISOString();
+    createSession(db, { type: "session", format: "zpi", version: 1, id, timestamp, cwd });
+    const first = { type: "message" as const, id: "first", parentId: null, timestamp };
+    const message = { role: "user" as const, content: "kept", timestamp: 1 };
+    appendEntry(db, id, { ...first, message });
+    // Before 0.4.8 the unqueued string envelope and its only part committed separately.
+    db.exec("create trigger interrupt before insert on part begin select raise(abort, 'interrupted'); end");
+    expect(() =>
+      writeMessage(
+        db,
+        id,
+        { ...message, content: "lost before commit" },
+        {
+          ...first,
+          id: "next",
+          parentId: first.id,
+        },
+      ),
+    ).toThrow("interrupted");
+    db.exec("drop trigger interrupt");
+    expect(db.prepare("select count(*) n from message").get()?.n).toBe(2);
+    expect(recoverAssistantSteps(db, id)).toBe(true);
+    expect(db.prepare("select count(*) n from message").get()?.n).toBe(2);
+    db.exec(
+      "update message set data=json_set(data,'$.zpiUnpublishedEntry.ownerPid',2147483647) where json_type(data,'$.zpiUnpublishedEntry')='object'",
+    );
+    recoverAssistantSteps(db, id);
+    expect(db.prepare("select count(*) n from message").get()?.n).toBe(1);
+    expect(db.prepare("select 1 from session_entry where type='zpi/pending_write'").get()).toBeUndefined();
+    expect([...readRange(db, id, 1, 1)]).toMatchObject([{ entry: { ...first, message } }]);
+    appendEntry(db, id, { ...first, id: "next", parentId: first.id, message: { ...message, content: "" } });
+    recoverAssistantSteps(db, id);
+    expect([...readRange(db, id, 2, 2)]).toMatchObject([{ entry: { message: { content: "" } } }]);
+  } finally {
+    db.close();
+  }
+});
 
 it("reopens the committed prefix of an interrupted unqueued user message and an interrupted assistant", async () => {
   const root = await directory();
