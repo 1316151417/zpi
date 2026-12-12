@@ -157,6 +157,16 @@ export function validateOptions(options: Options): void {
     );
     if (typeof agent.prompt !== "string" || typeof agent.description !== "string")
       throw new Error("Invalid agent definition");
+    for (const key of ["tools", "disallowedTools", "skills"] as const) {
+      const names = agent[key];
+      if (
+        names !== undefined &&
+        (!Array.isArray(names) || names.some((name) => typeof name !== "string" || !name))
+      )
+        throw new Error(`Invalid agent ${key}`);
+    }
+    if (agent.effort !== undefined && !["low", "medium", "high", "xhigh", "max"].includes(agent.effort))
+      throw new Error("Invalid agent effort");
     if (agent.maxTurns !== undefined && (!Number.isSafeInteger(agent.maxTurns) || agent.maxTurns <= 0))
       throw new Error("Invalid agent maxTurns");
   }

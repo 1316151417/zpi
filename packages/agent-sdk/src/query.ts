@@ -30,7 +30,7 @@ import { defineTool } from "./define-tool.ts";
 import { coreHooks, lifecycleHook } from "./hooks.ts";
 import { assistantMessage, messageText, stableUuid, userMessage } from "./messages.ts";
 import { matchesRule, permissionHooks, permissionRules } from "./permissions.ts";
-import { pluginAgents, SdkResources } from "./resources.ts";
+import { pluginAgents, resourcesFor } from "./resources.ts";
 import { runtimeFor, selectModel, thinkingLevel } from "./runtime.ts";
 import { TranscriptMirror, validateId } from "./session-store.ts";
 import {
@@ -247,6 +247,23 @@ class AgentQuery implements Query {
         );
       }
       options.agents = { ...agents, ...options.agents };
+      if (options.agent && !Object.hasOwn(options.agents, options.agent))
+        throw new Error(`Unknown agent: ${options.agent}`);
+      const primary = options.agent ? options.agents[options.agent] : undefined;
+      const callerTools = Array.isArray(options.tools) ? options.tools : undefined;
+      const selection =
+        primary?.tools?.filter((name) => !callerTools || callerTools.includes(name)) ?? callerTools;
+      if (primary) {
+        options.disallowedTools = [...(options.disallowedTools ?? []), ...(primary.disallowedTools ?? [])];
+        if (primary.maxTurns !== undefined)
+          options.maxTurns = Math.min(options.maxTurns ?? primary.maxTurns, primary.maxTurns);
+        const skills = options.skills;
+        if (primary.skills)
+          options.skills = primary.skills.filter(
+            (name) => !skills || skills === "all" || skills.includes(name),
+          );
+        options.effort ??= primary.effort;
+      }
       const plugins = [...(options.zpi?.plugins ?? []), ...imported].map((plugin) =>
         options.skills && options.skills !== "all"
           ? {
@@ -269,9 +286,6 @@ class AgentQuery implements Query {
           getToolNames: () => this.session?.state.tools.map((tool) => tool.name) ?? [],
         };
       };
-      const primary = options.agent ? options.agents?.[options.agent] : undefined;
-      if (options.agent && !primary) throw new Error(`Unknown agent: ${options.agent}`);
-      const selection = primary?.tools ?? (Array.isArray(options.tools) ? options.tools : undefined);
       const outputDir = this.manager.getToolOutputDirectory(directory);
       const prepareTools = (loader: ResourceLoader) => {
         this.loader = loader;
@@ -302,10 +316,8 @@ class AgentQuery implements Query {
             .filter((rule) => rule.argument === undefined)
             .flatMap((rule) => declared.filter((name) => matchesRule(rule, name, {}, cwd))),
         );
-        const names = (Array.isArray(options.tools) ? options.tools : declared).filter(
-          (name) => !disabled.has(name),
-        );
-        return { customTools: tools, tools: primary?.tools?.filter((name) => !disabled.has(name)) ?? names };
+        const names = (selection ?? declared).filter((name) => !disabled.has(name));
+        return { customTools: tools, tools: names };
       };
       const systemPrompt: Exclude<CreateAgentSessionOptions["systemPrompt"], string | undefined> = () => {
         const value = options.systemPrompt;
@@ -359,7 +371,10 @@ class AgentQuery implements Query {
         cwd,
         agentDir: directory,
         modelRuntime: this.runtime,
-        model: primary?.model ? await selectModel(this.runtime, primary.model) : model,
+        model:
+          primary?.model && primary.model !== "inherit"
+            ? await selectModel(this.runtime, primary.model)
+            : model,
         thinkingLevel: thinkingLevel(options),
         modelRequestOptions: () => {
           const request =
@@ -398,7 +413,7 @@ class AgentQuery implements Query {
           ),
         sessionManager: this.manager,
         settingsManager: SettingsManager.inMemory({ retry: { enabled: false } }),
-        resourceLoader: options.zpi?.resourceLoader ?? new SdkResources(options, cwd),
+        resourceLoader: resourcesFor(options, cwd),
         systemPrompt,
         customInstructions,
         plugins,
@@ -633,8 +648,10 @@ class AgentQuery implements Query {
         run_in_background: Type.Optional(Type.Boolean()),
       }),
       execute: async (toolId, input, signal) => {
-        const definition = this.options.agents?.[String(input.subagent_type)];
-        if (!definition) throw new Error("Unknown subagent_type");
+        const name = String(input.subagent_type);
+        if (!this.options.agents || !Object.hasOwn(this.options.agents, name))
+          throw new Error("Unknown subagent_type");
+        const definition = this.options.agents[name];
         const run = async (
           childSignal: AbortSignal,
           progress?: (output: string, totalTokens?: number, toolUses?: number) => void,

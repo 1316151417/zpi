@@ -1041,6 +1041,199 @@ test("bare denied tools are absent from the model context", async () => {
   expect(messages[0]).toMatchObject({ tools: ["Read"] });
 });
 
+test.each(["Count", "Count(private.txt)"])(
+  "the primary agent denies %s before a custom tool can execute",
+  async (rule) => {
+    const f = await fixture();
+    const execute = vi.fn(() => "counted");
+    const count = defineTool({
+      name: "Count",
+      description: "Count",
+      parameters: Type.Object({ file_path: Type.String() }),
+      execute,
+    });
+    const messages = await requestTool(
+      {
+        ...f.options,
+        zpi: { ...f.options.zpi, customTools: [count] },
+        agent: "limited",
+        allowedTools: ["Count"],
+        agents: {
+          limited: { description: "Limited", prompt: "One", tools: ["Count"], disallowedTools: [rule] },
+        },
+      },
+      "Count",
+      { file_path: "private.txt" },
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(messages[0]).toMatchObject({ tools: rule === "Count" ? [] : ["Count"] });
+    expect(result(messages).permission_denials).toHaveLength(rule === "Count" ? 0 : 1);
+  },
+);
+
+test.each([
+  [1, 3],
+  [3, 1],
+])("the lower turn limit wins for primary=%i and caller=%i", async (agentTurns, maxTurns) => {
+  const f = await fixture();
+  const execute = vi.fn(() => "counted");
+  const count = defineTool({ name: "Count", description: "Count", parameters: Type.Object({}), execute });
+  const messages = await requestTool(
+    {
+      ...f.options,
+      zpi: { ...f.options.zpi, customTools: [count] },
+      maxTurns,
+      agent: "limited",
+      agents: { limited: { description: "Limited", prompt: "One", tools: ["Count"], maxTurns: agentTurns } },
+    },
+    "Count",
+    {},
+  );
+  expect(execute).toHaveBeenCalledOnce();
+  expect(result(messages)).toMatchObject({ subtype: "error_max_turns", num_turns: 1 });
+});
+
+test("the primary agent cannot enlarge the caller's tool or skill selection", async () => {
+  const f = await fixture();
+  const messages = await collect({
+    ...f.options,
+    tools: ["Read", "Edit", "Skill"],
+    skills: ["shared", "caller"],
+    disallowedTools: ["Edit"],
+    agent: "limited",
+    agents: {
+      limited: {
+        description: "Limited",
+        prompt: "One",
+        tools: ["Read", "Write", "Edit", "Skill"],
+        skills: ["shared", "agent"],
+      },
+    },
+    zpi: {
+      ...f.options.zpi,
+      plugins: [
+        {
+          id: "catalog",
+          version: "1",
+          skills: ["shared", "caller", "agent"].map((name) => ({
+            name,
+            description: name,
+            path: "/virtual/SKILL.md",
+            baseDir: "/virtual",
+            body: name,
+          })),
+        },
+      ],
+    },
+  });
+  expect(messages[0]).toMatchObject({ tools: ["Read", "Skill"], skills: ["shared"] });
+});
+
+test.each(["shared", "hidden"])(
+  "a custom resource loader respects the primary skill selection for %s",
+  async (name) => {
+    const f = await fixture();
+    const metadata = (skill: string) => ({
+      name: skill,
+      description: skill,
+      source: "user" as const,
+      path: "/virtual/SKILL.md",
+      baseDir: "/virtual",
+    });
+    const loadSkill = vi.fn(async (skill: string) => ({ ...metadata(skill), body: "LOADED_SKILL" }));
+    const messages = await requestTool(
+      {
+        ...f.options,
+        agent: "limited",
+        agents: { limited: { description: "Limited", prompt: "One", tools: ["Skill"], skills: ["shared"] } },
+        zpi: {
+          ...f.options.zpi,
+          resourceLoader: {
+            listSkills: () => ({ skills: ["shared", "hidden"].map(metadata), diagnostics: [] }),
+            loadSkill,
+          },
+        },
+      },
+      "Skill",
+      { skill: name },
+    );
+    expect(loadSkill).toHaveBeenCalledTimes(name === "shared" ? 1 : 0);
+    expect(messages[0]).toMatchObject({ skills: ["shared"] });
+    expect(JSON.stringify(messages).includes("LOADED_SKILL")).toBe(name === "shared");
+  },
+);
+
+test.each([undefined, "low"] as const)("primary effort respects caller effort %s", async (effort) => {
+  const f = await fixture();
+  const provider = f.options.zpi?.providers?.local;
+  const model = provider?.models?.[0];
+  if (!model) throw new Error("Missing fixture model");
+  await collect({
+    ...f.options,
+    effort,
+    agent: "worker",
+    agents: { worker: { description: "Worker", prompt: "One", effort: "high" } },
+    zpi: {
+      ...f.options.zpi,
+      providers: {
+        local: {
+          ...provider,
+          models: [{ ...model, reasoning: true, compat: { supportsReasoningEffort: true } }],
+        },
+      },
+    },
+  });
+  expect(f.server.requests[0].reasoning_effort).toBe(effort ?? "high");
+});
+
+test("primary model inherit uses the configured model and its own prompt", async () => {
+  const f = await fixture();
+  const messages = await collect({
+    ...f.options,
+    agent: "worker",
+    agents: { worker: { description: "Worker", prompt: "PRIMARY_INSTRUCTIONS", model: "inherit" } },
+  });
+  expect(messages[0]).toMatchObject({ model: "test" });
+  expect(JSON.stringify(f.server.requests[0].messages)).toContain("PRIMARY_INSTRUCTIONS");
+  expect(result(messages).subtype).toBe("success");
+});
+
+test("the primary agent name must refer to a registered definition", async () => {
+  const f = await fixture();
+  const agents = { worker: { description: "Worker", prompt: "Only this worker", tools: [] } };
+  await expect(collect({ ...f.options, agents, agent: "constructor" })).rejects.toThrow("Unknown agent");
+  expect(f.server.requests).toHaveLength(0);
+});
+
+test("a delegated agent name must refer to a registered definition", async () => {
+  const f = await fixture();
+  const agents = { worker: { description: "Worker", prompt: "Only this worker", tools: [] } };
+  const start = vi.fn(async () => ({}));
+  const messages = await requestTool(
+    {
+      ...f.options,
+      agents,
+      hooks: { SubagentStart: [{ hooks: [start] }] },
+    },
+    "Agent",
+    { subagent_type: "toString", description: "Unknown", prompt: "Not allowed" },
+  );
+  expect(start).not.toHaveBeenCalled();
+  expect(JSON.stringify(messages)).toContain("Unknown subagent_type");
+});
+
+test.each([{ disallowedTools: "Count" }, { tools: [null] }, { skills: "all" }, { effort: "unsupported" }])(
+  "rejects malformed agent restrictions %j",
+  (policy) => {
+    expect(() =>
+      query({
+        prompt: "Not sent",
+        options: { agents: { worker: { description: "Worker", prompt: "One", ...policy } as never } },
+      }),
+    ).toThrow("Invalid agent");
+  },
+);
+
 test("concurrent next calls preserve AsyncGenerator ordering and close interrupts pending input", async () => {
   const f = await fixture();
   const response = query({ prompt: "hello", options: f.options });

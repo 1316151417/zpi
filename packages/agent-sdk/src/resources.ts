@@ -10,6 +10,29 @@ import {
 import { sdkHome } from "./runtime.ts";
 import type { Options } from "./types.ts";
 
+export function resourcesFor(options: Options, cwd: string): ResourceLoader {
+  const loader = options.zpi?.resourceLoader;
+  if (!loader) return new SdkResources(options, cwd);
+  if (!Array.isArray(options.skills)) return loader;
+  const selected = new Set(options.skills);
+  // Scope each query without changing a loader shared by other agents.
+  return {
+    immutable: loader.immutable,
+    getBaseInstructions: loader.getBaseInstructions?.bind(loader),
+    getInstructions: loader.getInstructions?.bind(loader),
+    getDiagnostics: loader.getDiagnostics?.bind(loader),
+    reload: loader.reload?.bind(loader),
+    listSkills: () => {
+      const list = loader.listSkills?.() ?? { skills: [], diagnostics: [] };
+      return { ...list, skills: list.skills.filter((skill) => selected.has(skill.name)) };
+    },
+    loadSkill: async (name) => {
+      if (!selected.has(name) || !loader.loadSkill) throw new Error(`Unknown skill: ${name}`);
+      return loader.loadSkill(name);
+    },
+  };
+}
+
 /** SDK opt-in settings discovery; no project code or config executes during loading. */
 export class SdkResources implements ResourceLoader {
   private instructions: string[] = [];
