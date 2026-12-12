@@ -531,6 +531,30 @@ it.each([false, true])(
   },
 );
 
+it.each(["pin", "archive"])(
+  "a late history snapshot cannot undo a newer %s in the sidebar",
+  async (action) => {
+    const f = await setup();
+    const gate = deferred();
+    f.bridge.getSessionSnapshot.mockImplementationOnce(async () => {
+      await gate.promise;
+      return { ok: true, value: f.snapshot };
+    });
+    const opening = f.store.selectSession(f.session.id);
+    const pinned = { ...f.session, pinnedAt: 500 };
+    f.bridge.listRecentSessions.mockResolvedValue({ ok: true, value: action === "pin" ? [pinned] : [] });
+    await f.store.refresh();
+    gate.resolve();
+    await opening;
+    const record = () => f.store.useStore.getState().sessions.get(f.session.id);
+    const expected = action === "pin" ? pinned : undefined;
+    expect(record()).toEqual(expected);
+    f.store.accept({ ...f.snapshot, controls: f.controls });
+    expect(record()).toEqual(expected);
+    f.unsubscribe();
+  },
+);
+
 it("late list snapshots preserve newer activity and running facts while applying metadata", async () => {
   const f = await setup();
   const gate = deferred();

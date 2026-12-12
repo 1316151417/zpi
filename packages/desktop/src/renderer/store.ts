@@ -555,7 +555,10 @@ function applySnapshot(snapshot: SessionSnapshot, editReply: boolean): void {
     sessions = new Map(state.sessions),
     cursors = new Map(state.historyCursors);
   views.set(id, current && !reset ? mergeHistory(current, snapshot.view) : snapshot.view);
-  sessions.set(id, snapshot.session);
+  // Model and edit replies carry history, but only the task list can pin or restore a main task.
+  const listed = sessions.get(id);
+  if (snapshot.session.parentSessionId) sessions.set(id, snapshot.session);
+  else if (listed) sessions.set(id, { ...snapshot.session, pinnedAt: listed.pinnedAt });
   if (reset || !cursors.has(id)) cursors.set(id, snapshot.historyCursor ?? null);
   useStore.setState({ views, sessions, historyCursors: cursors, historyLoading });
   trimViews(id);
@@ -613,6 +616,7 @@ export async function selectSession(id: string, navigation = beginNavigation()):
     await Promise.all([activation, existing]);
     return;
   }
+  const listVersion = requestedRefresh;
   pendingSnapshots.set(id, []);
   const request = (async () => {
     try {
@@ -671,9 +675,15 @@ export async function selectSession(id: string, navigation = beginNavigation()):
       views.delete(id);
       views.set(id, view);
       historyCursors.set(id, cursor);
-      let record = snapshot.session;
-      for (const e of buffered) if (e.seq > snapshot.seq) record = reduceSessionRecord(record, e.event, e);
-      sessions.set(id, record);
+      // A later list may already have renamed, pinned or archived the task while history loaded.
+      let record =
+        appliedRefresh > listVersion && !snapshot.session.parentSessionId
+          ? sessions.get(id)
+          : snapshot.session;
+      if (record) {
+        for (const e of buffered) if (e.seq > snapshot.seq) record = reduceSessionRecord(record, e.event, e);
+        sessions.set(id, record);
+      }
       retainQuestionDraft(id, view.question?.id);
       useStore.setState({ views, sessions, historyCursors, historyLoading });
       trimViews(id);
