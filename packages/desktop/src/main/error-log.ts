@@ -14,15 +14,20 @@ import type { MediaBudgetStats, ResponsesSessionDiagnostic } from "@zpi-dev/ai";
 export const maxErrorLogBytes = 5 * 1024 * 1024;
 type Context = Record<string, string | number | boolean | undefined | MediaBudgetStats["evictionFrontier"]>;
 
+const sensitiveField =
+  /^(?:(?:proxy-)?authorization|(?:set-)?cookie|(?:x-)?api[_ -]?key|(?:access|refresh|id)?[_-]?token|password|client[_-]?secret)$/i;
+
 function redact(value: string): string {
+  // Cookie pairs and authorization schemes can span several tokens on a single line.
   return value
+    .replace(/(\b(?:authorization|cookie)[ \t]*[:=][ \t]*)[^\r\n]*/gi, "$1[REDACTED]")
     .replace(/(data:[\w.+/-]+(?:;[\w=.+-]+)*,)[^\s"'<>)]*/gi, "$1[OMITTED]")
     .replace(/\b(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@")
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]")
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "[REDACTED]")
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[REDACTED]")
     .replace(
-      /(["']?(?:api[_ -]?key(?: provided)?|access[_-]?token|refresh[_-]?token|id[_-]?token|token|authorization|cookie|password|client_secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi,
+      /(["']?(?:api[_ -]?key(?: provided)?|access[_-]?token|refresh[_-]?token|id[_-]?token|token|authorization|cookie|password|client[_-]?secret)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)/gi,
       "$1[REDACTED]",
     )
     .replace(/([?&](?:code|state)=)[^&#\s]+/gi, "$1[REDACTED]")
@@ -90,7 +95,7 @@ export class ErrorLog {
       const fields = Object.fromEntries(
         Object.entries({ ...this.context, ...context }).map(([key, value]) => [
           key,
-          typeof value === "string" ? redact(value) : value,
+          sensitiveField.test(key.trim()) ? "[REDACTED]" : typeof value === "string" ? redact(value) : value,
         ]),
       );
       const entry = `${JSON.stringify({

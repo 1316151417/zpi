@@ -151,6 +151,58 @@ it("redacts common credentials from error messages, stacks and diagnostic contex
   expect(binary).toContain("data:font/woff2;base64,[OMITTED]");
 });
 
+it("redacts complete cookie and authorization lines and preserves adjacent diagnostics", async () => {
+  const log = new ErrorLog(await directory());
+  const error = new Error(
+    [
+      "Request failed",
+      "Authorization: Token synthetic-private-auth",
+      "cOoKiE: a=synthetic-private-first; b=synthetic-private-second",
+      "Set-Cookie: sid=synthetic-private-id; extra=synthetic-private-extra",
+      "Proxy-Authorization: Digest realm=synthetic-private-realm, response=synthetic-private-response",
+      "Trace: keep-here",
+    ].join("\r\n"),
+  );
+  log.write("provider.headers", error, {
+    headers: "request cookie=a=synthetic-private-a; b=synthetic-private-b\nstatus=403",
+  });
+  const text = await readFile(log.path, "utf8");
+  expect(text).not.toContain("synthetic-private-");
+  const entry = JSON.parse(text);
+  expect(entry.message).toContain("Request failed");
+  expect(entry.message).toContain("Trace: keep-here");
+  expect(entry.stack).toContain("Trace: keep-here");
+  expect(entry.headers).toContain("status=403");
+});
+
+it("redacts sensitive header context keys and escaped header values in serialized diagnostics", async () => {
+  const log = new ErrorLog(await directory(), { AUTHORIZATION: "Token synthetic-private-auth" });
+  log.write("provider.context", "failure", {
+    Cookie: "a=synthetic-private-cookie; b=synthetic-private-cookie2",
+    "Set-Cookie": "session=synthetic-private-session",
+    "Proxy-Authorization": "Negotiate synthetic-private-proxy",
+    apiKey: "synthetic-private-apikey",
+    "X-API-Key": "synthetic-private-x",
+    accessToken: "synthetic-private-token",
+    refresh_token: "synthetic-private-refresh",
+    clientSecret: "synthetic-private-client",
+    password: "synthetic-private-password",
+    apiKeyLength: 18,
+    headers: JSON.stringify({
+      Authorization: 'Digest realm="synthetic-private-name", response="synthetic-private-reply"',
+      Cookie: "id=synthetic-private-1; id2=synthetic-private-2",
+      trace: "visible",
+    }),
+    status: 403,
+  });
+  const text = await readFile(log.path, "utf8");
+  expect(text).not.toContain("synthetic-private-");
+  const entry = JSON.parse(text);
+  expect(entry.headers).toContain('"trace":"visible"');
+  expect(entry.status).toBe(403);
+  expect(entry.apiKeyLength).toBe(18);
+});
+
 it("rotates a full log and retains only the most recent backup", async () => {
   const log = new ErrorLog(await directory());
   await writeFile(log.path, "a".repeat(maxErrorLogBytes));
