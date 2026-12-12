@@ -79,13 +79,15 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function errorHeaders(value: unknown): Headers {
-  return value instanceof Headers
-    ? value
-    : new Headers(
-        Object.entries(record(value)).filter(
-          (entry): entry is [string, string] => typeof entry[1] === "string",
-        ),
-      );
+  if (value instanceof Headers) return value;
+  // Embedded JSON is not a validated HTTP header block. A bad field must not break error handling.
+  const headers = new Headers();
+  for (const [name, field] of Object.entries(record(value))) {
+    const key = name.toLowerCase();
+    if (key !== "retry-after" && key !== "retry-after-ms" && key !== "x-should-retry") continue;
+    if (typeof field === "string" && /^[\t\x20-\x7e]*$/u.test(field)) headers.set(key, field);
+  }
+  return headers;
 }
 
 function retryAfter(headers: Headers, strict: boolean): number | undefined {

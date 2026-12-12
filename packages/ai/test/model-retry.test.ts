@@ -81,6 +81,43 @@ it("reserves the retry control code for local errors even when wrapped", () => {
   expect(modelFailure({ cause: { error: { type: local.code } } }).code).toBeUndefined();
 });
 
+it("preserves valid retry advice when a streamed overload embeds malformed headers", async () => {
+  const failure = {
+    code: "server_is_overloaded",
+    message: "Busy",
+    headers: { "bad header": "bad", "retry-after-ms": "0\ninvalid", "Retry-After": "9" },
+  };
+  const model = {
+    ...fakeModel("https://example.invalid/v1"),
+    api: "openai-responses",
+    auth: "chatgpt",
+  } as const;
+  const expected = { code: failure.code, retryAfterMs: 9000 };
+  expect(modelFailure({ error: failure }, undefined, model)).toMatchObject(expected);
+  const event = { type: "response.failed", response: { error: failure } };
+  const result = await streamSimple(model, normalizeContext({ messages: [] }), {
+    apiKey: "fake",
+    fetch: async () =>
+      new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      }),
+  }).result();
+  expect(result).toMatchObject({ stopReason: "error", errorDetails: expected });
+});
+
+it("keeps an explicit retry prohibition despite unusable header fields", () => {
+  const headers = {
+    "x-should-retry": "false",
+    "retry-after": "请稍后",
+    "retry-after-ms": "1\0",
+    "invalid key": "x",
+  };
+  expect(modelFailure({ code: "rate_limit_exceeded", headers })).toEqual({
+    code: "rate_limit_exceeded",
+    retryable: false,
+  });
+});
+
 it("uses Pi deterministic agent backoff and excludes subscription/billing limits", () => {
   expect([1, 2, 3, 4, 5, 6, 10].map((n) => retryDelayMs(policy, n))).toEqual([
     2000, 4000, 8000, 16000, 32000, 60000, 60000,
