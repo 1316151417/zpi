@@ -136,6 +136,7 @@ it.each(["user", "assistant"])(
     const reader = SessionManager.open(writer.getSessionFile() as string);
     const db = sessionDatabase(writer.getDatabasePath() as string);
     const assistant = emptyAssistant(fakeModel(""));
+    await writer.beginCompaction("current", "manual");
     if (role === "assistant") await writer.beginAssistantStep(assistant);
     db.exec(`create temp trigger fail_publish before insert on session_entry
     when new.type='zpi/transcript/message' begin select raise(abort,'failed publication'); end`);
@@ -143,6 +144,8 @@ it.each(["user", "assistant"])(
     expect(() => reader.discardResumedInputs()).toThrow(/active writer/i);
     writer.settleInputs(["queued"], "cancelled");
     expect(storedRows(writer)[4]).toMatchObject([{ id: "queued", status: "cancelled" }]);
+    await writer.failCompaction("current", "cancelled");
+    expect(db.prepare("select 1 from session_entry where type='zpi/compacting'").get()).toBeUndefined();
     await expect(writer.flushAsync()).rejects.toThrow(/failed publication/);
   },
 );
@@ -154,6 +157,19 @@ it("rejects a duplicate native step without stranding the original writer", asyn
   expect(storedRows(writer)).toEqual(before);
   writer.appendMessage({ ...emptyAssistant(model), content: [{ type: "text", text: "finished" }] });
   expect(JSON.stringify(storedRows(writer))).not.toContain("zpi/pending_write");
+});
+
+it("refuses a native replacement until compaction has settled", async () => {
+  const cwd = await directory();
+  const writer = SessionManager.create(cwd, cwd);
+  writer.appendMessage({ role: "user", content: "retained", timestamp: 1 });
+  await writer.beginCompaction("compact", "manual");
+  const before = storedRows(writer);
+  expect(() => writer.replaceEntries([])).toThrow(/active writer/i);
+  expect(storedRows(writer)).toEqual(before);
+  await writer.failCompaction("compact", "cancelled");
+  writer.replaceEntries([]);
+  expect(writer.getEntries()).toEqual([]);
 });
 
 it.each([

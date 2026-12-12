@@ -9,8 +9,10 @@ import type { SessionEntry, SessionHeader } from "./session-manager.ts";
 import { preservePinnedHistory } from "./session-sqlite/copy.ts";
 import { entryKey, openSessionDatabase, withTransaction } from "./session-sqlite/database.ts";
 import {
+  ActiveWriterError,
   appendEntry,
   createSession,
+  hasActiveWriter,
   readEntry,
   readEntryById,
   readHeader,
@@ -335,18 +337,38 @@ export class SqliteTranscriptStore implements TranscriptStore {
     );
     yield Array.from(this.readRange(first, view.endSeq, view), ({ entry }: IndexedSessionEntry) => entry);
   }
+  // The desktop history worker writes this store directly. Check ownership at
+  // the source, after the write lock, before publishing or changing native rows.
+  private write<T>(operation: () => T, owner?: string, entry?: SessionEntry): T {
+    const run = () => {
+      if (hasActiveWriter(this.db, this.sessionId, owner)) throw new ActiveWriterError();
+      return operation();
+    };
+    // Preserve independently committed message parts. An unqueued user claims
+    // its marker inside appendEntry's first transaction. A live assistant holds one.
+    const message = entry?.type === "message" ? entry.message : undefined;
+    if (
+      (message?.role === "user" && !message.synthetic && !message.inputId) ||
+      (message?.role === "assistant" && owner && hasActiveWriter(this.db, this.sessionId))
+    )
+      return run();
+    return withTransaction(this.db, run);
+  }
   promptSnapshot(
     provider: string,
     model: string,
     system: import("./transcript-store.ts").PromptSystemMessage[],
   ) {
-    return promptSnapshot(this.db, this.sessionId, provider, model, system);
+    return this.write(
+      () => promptSnapshot(this.db, this.sessionId, provider, model, system),
+      this.assistantId,
+    );
   }
   beginCompaction(id: string, trigger: "auto" | "manual" | "reactive", midTurn?: boolean) {
-    beginCompaction(this.db, this.sessionId, id, trigger, midTurn);
+    this.write(() => beginCompaction(this.db, this.sessionId, id, trigger, midTurn), this.assistantId);
   }
   failCompaction(id: string, reason: string) {
-    failCompaction(this.db, this.sessionId, id, reason);
+    this.write(() => failCompaction(this.db, this.sessionId, id, reason), this.assistantId);
   }
   private assistantId?: string;
   get activeAssistantId() {
@@ -356,13 +378,15 @@ export class SqliteTranscriptStore implements TranscriptStore {
     recoverAssistantSteps(this.db, this.sessionId);
   }
   beginAssistantStep(message: AssistantMessage) {
-    this.assistantId = beginAssistantStep(this.db, this.sessionId, message);
+    this.assistantId = this.write(() => beginAssistantStep(this.db, this.sessionId, message));
   }
   startAssistantTool(call: ToolCall, index?: number) {
-    if (this.assistantId) startAssistantTool(this.db, this.sessionId, this.assistantId, call, index);
+    const id = this.assistantId;
+    if (id) this.write(() => startAssistantTool(this.db, this.sessionId, id, call, index), id);
   }
   settleAssistantTool(result: ToolResultMessage) {
-    if (this.assistantId) settleAssistantTool(this.db, this.sessionId, this.assistantId, result);
+    const id = this.assistantId;
+    if (id) this.write(() => settleAssistantTool(this.db, this.sessionId, id, result), id);
   }
   admitInput(message: UserMessage, delivery: "startNow" | "guide" | "queue") {
     const id = message.inputId;
@@ -404,6 +428,9 @@ export class SqliteTranscriptStore implements TranscriptStore {
   settleInputs(ids: readonly string[], status: "cancelled" | "discarded" | "failed", reason?: string) {
     if (!ids.length) return;
     withTransaction(this.db, () => {
+      // A turn can start after the desktop reads its resume candidates.
+      if (reason === "session_resumed" && hasActiveWriter(this.db, this.sessionId))
+        throw new ActiveWriterError();
       const stmt = this.db.prepare(
         "update session_input set status=?,status_reason=?,time_updated=? where session_id=? and id=? and status='admitted'",
       );
@@ -415,33 +442,40 @@ export class SqliteTranscriptStore implements TranscriptStore {
       throw new Error("Session database no longer exists");
     const input =
       entry.type === "message" && entry.message.role === "user" ? entry.message.inputId : undefined;
-    if (entry.type === "compaction") {
-      withTransaction(this.db, () => {
-        appendEntry(this.db, this.sessionId, entry);
-        clearPromptSnapshot(this.db, this.sessionId);
-      });
-      return;
-    }
-    if (!input) {
-      appendEntry(this.db, this.sessionId, entry, this.assistantId);
-      return;
-    }
-    withTransaction(this.db, () => {
-      appendEntry(this.db, this.sessionId, entry);
-      const messageID = this.latest(this.snapshot(), ["message"])?.messageId;
-      const promotion = this.db
-        .prepare(`update session_input set status='promoted',promoted_message_id=?,promoted_sequence=(
+    this.write(
+      () => {
+        appendEntry(this.db, this.sessionId, entry, this.assistantId);
+        if (entry.type === "compaction") clearPromptSnapshot(this.db, this.sessionId);
+        if (!input) return;
+        const messageID = this.latest(this.snapshot(), ["message"])?.messageId;
+        const promotion = this.db
+          .prepare(`update session_input set status='promoted',promoted_message_id=?,promoted_sequence=(
         select coalesce(max(promoted_sequence),-1)+1 from session_input where session_id=?),time_updated=?
         where session_id=? and id=? and status='admitted'`)
-        .run(messageID ?? entry.id, this.sessionId, Date.now(), this.sessionId, input);
-      // Imported history can carry IDs without admissions. If an admission
-      // exists, promotion and publication must succeed in the same transaction.
-      if (
-        !promotion.changes &&
-        this.db.prepare("select 1 from session_input where session_id=? and id=?").get(this.sessionId, input)
-      )
-        throw new Error("Input ID already consumed");
-    });
+          .run(messageID ?? entry.id, this.sessionId, Date.now(), this.sessionId, input);
+        // Imported history can carry IDs without admissions. If an admission
+        // exists, promotion and publication must succeed in the same transaction.
+        if (
+          !promotion.changes &&
+          this.db
+            .prepare("select 1 from session_input where session_id=? and id=?")
+            .get(this.sessionId, input)
+        )
+          throw new Error("Input ID already consumed");
+      },
+      this.assistantId,
+      entry,
+    );
+  }
+  private assertRewindable() {
+    if (
+      this.db
+        .prepare(
+          "select 1 from session_entry where session_id=? and type in ('zpi/pending_write','zpi/compacting') limit 1",
+        )
+        .get(this.sessionId)
+    )
+      throw new Error("Cannot rewind a session with an active writer");
   }
   /** Rewind a desktop run at its start marker. Keep native identities in the surviving prefix. */
   truncateRun(view: TranscriptSnapshot, startId: string, runId: string, generation: string = randomUUID()) {
@@ -462,14 +496,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
           .get(id, start.rowid)
       )
         throw new Error("Stale run boundary");
-      if (
-        db
-          .prepare(
-            "select 1 from session_entry where session_id=? and type in ('zpi/pending_write','zpi/compacting') limit 1",
-          )
-          .get(id)
-      )
-        throw new Error("Cannot rewind a session with an active writer");
+      this.assertRewindable();
       preservePinnedHistory(this, Number(start.seq));
       clearPromptSnapshot(db, id);
       // A result can be published separately from its assistant declaration. Strip the result
@@ -517,6 +544,7 @@ export class SqliteTranscriptStore implements TranscriptStore {
   replace(header: SessionHeader, entries: Iterable<SessionEntry>) {
     if (header.id !== this.getHeader().id) throw new Error("Cannot replace another session's transcript");
     withTransaction(this.db, () => {
+      this.assertRewindable();
       // A rewind can read its own source. Finish that read before replacing any rows.
       this.db.exec(
         "create temp table if not exists zpi_replace_entries (seq integer primary key, data text not null)",

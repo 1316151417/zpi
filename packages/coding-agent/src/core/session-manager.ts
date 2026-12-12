@@ -12,6 +12,7 @@ import { applyMicrocompactBoundary, microcompactClearedIds } from "./microcompac
 import { isSessionEntry, maxSessionEntryBytes, validateMessage } from "./record-validation.ts";
 import { withTransaction } from "./session-sqlite/database.ts";
 import { ActiveWriterError, hasActiveWriter, recoverAssistantSteps } from "./session-sqlite/entries.ts";
+import { failCompaction } from "./session-sqlite/messages.ts";
 import {
   parseSessionLocator,
   SqliteTranscriptStore,
@@ -81,32 +82,26 @@ export class SessionManager {
   private storageError?: Error;
   private assistantId?: string;
   private failedUserEntryId?: string;
-  private writeStore<T>(write: (store: TranscriptStore) => T, entry?: SessionEntry) {
+  private writeStore<T>(write: (store: TranscriptStore) => T, guard: "store" | "manager" = "store") {
     // A failed writer may still need to settle its queue or compaction. A second reader owns neither.
     if (this.storageError instanceof ActiveWriterError) throw this.storageError;
     const store = this.store;
     if (!store) return;
     if (!(store instanceof SqliteTranscriptStore)) return write(store);
+    // The native store guards its transcript writes. Managers sharing a store
+    // must not borrow another manager's step, even in the same process.
+    if (guard === "store" && store.activeAssistantId === this.assistantId) return write(store);
     const { db, sessionId } = store;
     const run = () => {
-      // Managers can share a store or open before streaming. Only the one that
-      // started this step owns it, even when both run in the same process.
       if (hasActiveWriter(db, sessionId, this.assistantId, this.failedUserEntryId)) {
         this.storageError = new ActiveWriterError();
         throw this.storageError;
       }
       return write(store);
     };
-    // Keep partial message checkpoints durable. An unqueued user claims its marker
-    // inside its first transaction. A live assistant already holds its marker.
-    const message = entry?.type === "message" ? entry.message : undefined;
-    if (
-      (message?.role === "user" && !message.synthetic && !message.inputId) ||
-      (message?.role === "assistant" && this.assistantId && hasActiveWriter(db, sessionId))
-    )
-      return run();
-    // Native store operations are synchronous. Check after acquiring the write lock.
-    return withTransaction(db, run);
+    // Direct managers also guard the queue and current state. Desktop queue
+    // maintenance may legitimately use a separate connection during streaming.
+    return guard === "manager" ? withTransaction(db, run) : run();
   }
   private appendQueue: Promise<unknown> = Promise.resolve();
   private lastEntry?: SessionEntry;
@@ -271,6 +266,12 @@ export class SessionManager {
     await this.writeStore((store) => store.beginCompaction?.(id, trigger, midTurn));
   }
   async failCompaction(id: string, reason: string) {
+    const store = this.store;
+    if (this.failedUserEntryId && store instanceof SqliteTranscriptStore) {
+      // Only this manager can identify its unpublished user entry after a failed append.
+      this.writeStore(() => failCompaction(store.db, store.sessionId, id, reason), "manager");
+      return;
+    }
     await this.writeStore((store) => store.failCompaction?.(id, reason));
   }
   async prepareRequest(
@@ -306,15 +307,7 @@ export class SessionManager {
     return { ...context, messages: [...messages, ...context.messages.slice(prefix.length)] };
   }
   async beginAssistantStep(message: import("@zpi-dev/ai").AssistantMessage) {
-    const started = this.writeStore((store) => {
-      if (
-        store instanceof SqliteTranscriptStore &&
-        this.assistantId &&
-        hasActiveWriter(store.db, store.sessionId)
-      )
-        throw new ActiveWriterError();
-      return store.beginAssistantStep?.(message);
-    });
+    const started = this.writeStore((store) => store.beginAssistantStep?.(message));
     if (this.store instanceof SqliteTranscriptStore) this.assistantId = this.store.activeAssistantId;
     await started;
   }
@@ -325,10 +318,10 @@ export class SessionManager {
     await this.writeStore((store) => store.settleAssistantTool?.(result));
   }
   admitInput(message: import("@zpi-dev/ai").UserMessage, delivery: "startNow" | "guide" | "queue") {
-    this.writeStore((store) => store.admitInput?.(message, delivery));
+    this.writeStore((store) => store.admitInput?.(message, delivery), "manager");
   }
   settleInputs(ids: readonly string[], status: "cancelled" | "discarded" | "failed", reason?: string) {
-    this.writeStore((store) => store.settleInputs?.(ids, status, reason));
+    this.writeStore((store) => store.settleInputs?.(ids, status, reason), "manager");
   }
   discardResumedInputs() {
     if (this.storageError) throw this.storageError;
@@ -536,7 +529,7 @@ export class SessionManager {
     const state = this.currentState;
     if (!this.store || (this.store instanceof SqliteTranscriptStore && !state)) return false;
     if (!state) throw new Error("Indexed session requires current-state writer");
-    this.writeStore(() => update(state));
+    this.writeStore(() => update(state), "manager");
     return true;
   }
   appendModelChange(provider: string, modelId: string): string {
@@ -611,7 +604,7 @@ export class SessionManager {
     const line = JSON.stringify(entry);
     if (Buffer.byteLength(line) > maxSessionEntryBytes) throw new Error("Session entry exceeds 8 MiB");
     try {
-      this.writeStore((store) => store.append(entry), entry);
+      this.writeStore((store) => store.append(entry));
     } catch (e) {
       if (entry.type === "message" && entry.message.role === "user") this.failedUserEntryId = entry.id;
       this.storageError =
