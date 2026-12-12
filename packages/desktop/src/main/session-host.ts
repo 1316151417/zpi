@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { assertSupportedOptions, contentText, isJsonObject, type Model } from "@zpi-dev/ai";
 import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
@@ -107,6 +107,7 @@ import { HistoryStorage, type WorkerHistoryIndex } from "./history-storage.ts";
 import { SessionInputQueue } from "./input-queue.ts";
 import { localFileCandidate } from "./local-file-path.ts";
 import { modelRuntimeConfig } from "./model-runtime-config.ts";
+import { isPathInside } from "./path-bounds.ts";
 import { ConfiguredHooks } from "./plugins/configured-hooks.ts";
 import { pluginHookGroups } from "./plugins/hook-catalog.ts";
 import { LocalPlugins } from "./plugins/local-plugins.ts";
@@ -1716,12 +1717,7 @@ export class SessionHost {
           : this.projects.find((project) => project.id === other.projectId)?.path);
       if (!cwd) continue;
       const paths = [cwd, other.worktree?.sourceCwd].filter((value) => value !== undefined);
-      if (
-        paths.some((otherPath) => {
-          const nested = relative(path, otherPath);
-          return nested === "" || (!nested.startsWith("..") && !isAbsolute(nested));
-        })
-      )
+      if (paths.some((otherPath) => isPathInside(path, otherPath)))
         throw new Error("busy: 工作树仍被其他任务引用");
     }
   }

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { basename, isAbsolute, relative } from "node:path";
+import { basename } from "node:path";
 import { type BrowserWindow, session, type WebContents, type WebPreferences, webContents } from "electron";
 import type { IPty } from "node-pty";
 import type { BrowserState, PaneEvent } from "../shared/bridge.ts";
 import type { ShortcutKeyEvent } from "../shared/shortcuts.ts";
 import { browserUrl } from "./browser-url.ts";
+import { isPathInside } from "./path-bounds.ts";
 import type { ShortcutModifier } from "./shortcut-modifier.ts";
 import { readTerminalProfile } from "./terminal-profile.ts";
 import { terminalShell } from "./terminal-shell.ts";
@@ -90,10 +91,7 @@ export class PaneServices {
     pty?.kill();
   }
   hasTerminalInDirectory(directory: string): boolean {
-    return [...this.terminalDirectories.values()].some((cwd) => {
-      const path = relative(directory, cwd);
-      return path === "" || (!path.startsWith("..") && !isAbsolute(path));
-    });
+    return [...this.terminalDirectories.values()].some((cwd) => isPathInside(directory, cwd));
   }
   createBrowser(input: string): BrowserState {
     if (this.disposed) throw new Error("not_found: 窗口已关闭");

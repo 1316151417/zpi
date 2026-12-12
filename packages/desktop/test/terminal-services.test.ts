@@ -46,6 +46,16 @@ it("returns the inherited profile without changing PTY creation, environment, ev
   expect(emit).toHaveBeenCalledOnce();
 });
 
+it("protects the worktree containing a terminal in a dot-prefixed directory until it closes", async () => {
+  const services = new PaneServices({} as never, vi.fn());
+  const { id } = await services.createTerminal("/workspace/..draft");
+  expect(services.hasTerminalInDirectory("/workspace")).toBe(true);
+  expect(services.hasTerminalInDirectory("/workspace/..draft")).toBe(true);
+  expect(services.hasTerminalInDirectory("/workspace/sibling")).toBe(false);
+  services.closeTerminal(id);
+  expect(services.hasTerminalInDirectory("/workspace")).toBe(false);
+});
+
 it("waits for profile detection before starting a PTY and preserves the terminal limit across concurrent opens", async () => {
   const pending = Promise.withResolvers<TerminalProfile | undefined>();
   vi.mocked(readTerminalProfile).mockReturnValue(pending.promise);

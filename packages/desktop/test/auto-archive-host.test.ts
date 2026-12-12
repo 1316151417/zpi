@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { piTemplate } from "@zpi-dev/coding-agent";
@@ -189,17 +189,22 @@ it("keeps dirty worktrees and their tasks visible with a useful result", async (
   expect(await readFile(join(f.tree.path, "tracked.txt"), "utf8")).toBe("unsaved user changes");
 });
 
-it("does not clean a worktree still referenced by an independent task", async () => {
-  const f = await treeFixture();
-  const host = await reopen(f);
-  const other = await host.createSession(f.a.id, { cwd: f.tree.path });
-  const result = await host.runAutoArchive(true);
-  expect(result).toMatchObject({ archived: 0, skipped: 1 });
-  expect(result.details[0]?.reason).toContain("其他任务引用");
-  expect(existsSync(f.tree.path)).toBe(true);
-  expect(host.workspaceInfo(other.id).cwd).toBe(f.tree.path);
-  expect(f.settings.state.getTask(f.task.id)?.archivedAt).toBeUndefined();
-});
+it.each([".", "..draft"])(
+  "does not clean a worktree referenced by an independent task in %s",
+  async (relative) => {
+    const f = await treeFixture();
+    const host = await reopen(f);
+    const cwd = join(f.tree.path, relative);
+    await mkdir(cwd, { recursive: true });
+    const other = await host.createSession(f.a.id, { cwd });
+    const result = await host.runAutoArchive(true);
+    expect(result).toMatchObject({ archived: 0, skipped: 1 });
+    expect(result.details[0]?.reason).toContain("其他任务引用");
+    expect(existsSync(f.tree.path)).toBe(true);
+    expect(host.workspaceInfo(other.id).cwd).toBe(cwd);
+    expect(f.settings.state.getTask(f.task.id)?.archivedAt).toBeUndefined();
+  },
+);
 
 it("keeps a worktree while an app terminal uses it and cleans it after the terminal closes", async () => {
   const f = await treeFixture();
