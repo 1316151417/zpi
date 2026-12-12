@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentToolUpdateCallback } from "@zpi-dev/agent";
@@ -32,7 +32,7 @@ async function fixture() {
     if (!task) throw new Error("Missing background task");
     return task;
   };
-  return { dir, runtime, port, invoke, launch };
+  return { dir, runtime, port, invoke, launch, logs: join(dir, "agent", "tool-output", "owner") };
 }
 
 test.skipIf(process.platform === "win32")(
@@ -127,6 +127,68 @@ test("sleep deadlines and foreground cancellation terminate instead of backgroun
   setTimeout(() => abort.abort(), 30);
   await expect(run).rejects.toThrow();
   expect(f.runtime.list("owner")).toHaveLength(0);
+  expect(await readdir(f.logs)).toEqual([]);
+});
+
+test.each(["configuration", "abort", "spawn"])(
+  "Bash discards an unpublished log after %s failure",
+  async (stage) => {
+    const f = await fixture();
+    const sessionManager = SessionManager.inMemory();
+    const abort = new AbortController();
+    vi.spyOn(sessionManager, "getSessionFile").mockImplementation(() => {
+      if (stage === "configuration") throw new Error("configuration failed");
+      if (stage === "abort") abort.abort();
+      return undefined;
+    });
+    const cwd = stage === "spawn" ? `${f.dir}\0` : f.dir;
+    await expect(
+      f.runtime.tool("owner", cwd).execute("call", { command: "echo hello" }, abort.signal, undefined, {
+        cwd,
+        model: fakeModel(""),
+        sessionManager,
+        isIdle: () => false,
+        getSystemPrompt: () => "",
+      }),
+    ).rejects.toThrow();
+    expect(f.port.publish).not.toHaveBeenCalled();
+    expect(f.port.error).not.toHaveBeenCalled();
+    expect(await readdir(f.logs)).toEqual([]);
+  },
+);
+
+test("discarding a cancelled foreground log leaves a same-name replacement alone", async () => {
+  const f = await fixture();
+  const abort = new AbortController();
+  const run = f.invoke({ command: "echo ready; sleep 30" }, abort.signal);
+  try {
+    await expect.poll(async () => readdir(f.logs)).toHaveLength(1);
+    const path = join(f.logs, (await readdir(f.logs))[0]);
+    await expect.poll(async () => readFile(path, "utf8")).toContain("ready");
+    await rename(path, `${path}.old`);
+    await writeFile(path, "unrelated");
+    abort.abort();
+    await expect(run).rejects.toThrow();
+    expect(await readFile(path, "utf8")).toBe("unrelated");
+  } finally {
+    abort.abort();
+    await run.catch(() => {});
+  }
+});
+
+test("close waits for foreground cancellation to release its log", async () => {
+  const f = await fixture();
+  const abort = new AbortController();
+  const run = f.invoke({ command: "echo ready; sleep 30" }, abort.signal);
+  const cancelled = expect(run).rejects.toThrow();
+  await expect
+    .poll(async () => readFile(join(f.logs, (await readdir(f.logs))[0]), "utf8"))
+    .toContain("ready");
+  abort.abort();
+  await f.runtime.close();
+  const logs = await readdir(f.logs);
+  await cancelled;
+  expect(logs).toEqual([]);
 });
 
 test("foreground commands publish previews and retain turn cancellation", async () => {
@@ -141,6 +203,7 @@ test("foreground commands publish previews and retain turn cancellation", async 
   });
   expect(f.runtime.list("owner")).toHaveLength(0);
   expect(f.port.error).not.toHaveBeenCalled();
+  expect(await readdir(f.logs)).toEqual([]);
 });
 
 test.each([false, true])(

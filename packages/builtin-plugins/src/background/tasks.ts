@@ -1,7 +1,7 @@
 // Local Bash lifecycle and TaskOutput semantics follow ZCode (Apache-2.0).
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, rm, stat } from "node:fs/promises";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -156,7 +156,6 @@ export class BackgroundTasks {
         await mkdir(directory, { recursive: true });
         const taskId = `exec_${randomUUID()}`;
         const outputPath = join(directory, `${taskId}.log`);
-        const file = await open(outputPath, "wx", 0o600);
         const environment = getShellEnv();
         for (const key of [
           "PI_SESSION_LOCATOR",
@@ -183,17 +182,29 @@ export class BackgroundTasks {
           environment.ZPI_PROVIDER = context.model.provider;
           environment.ZPI_MODEL = context.model.id;
         }
-        let shell: ReturnType<typeof getShellConfig>;
+        signal?.throwIfAborted();
+        if (this.closing) throw new Error("busy: 后台任务正在关闭");
+        const shell = getShellConfig();
+        const file = await open(outputPath, "wx", 0o600);
+        const closeOutput = async (keep: boolean) => {
+          try {
+            if (!keep) {
+              // A command may have moved or replaced the temporary log while it was running.
+              const owned = await file.stat({ bigint: true });
+              const current = await lstat(outputPath, { bigint: true });
+              if (current.dev === owned.dev && current.ino === owned.ino)
+                await rm(outputPath, { force: true });
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.port.error(error);
+          } finally {
+            await file.close().catch((error) => this.port.error(error));
+          }
+        };
+        let processChild: ReturnType<typeof spawn>;
         try {
           signal?.throwIfAborted();
           if (this.closing) throw new Error("busy: 后台任务正在关闭");
-          shell = getShellConfig();
-        } catch (error) {
-          await file.close();
-          throw error;
-        }
-        let processChild: ReturnType<typeof spawn>;
-        try {
           processChild = spawn(
             shell.shell,
             shell.commandTransport === "stdin" ? shell.args : [...shell.args, params.command],
@@ -206,7 +217,7 @@ export class BackgroundTasks {
             },
           );
         } catch (error) {
-          await file.close();
+          await closeOutput(false);
           throw error;
         }
         let finish!: () => void;
@@ -238,7 +249,10 @@ export class BackgroundTasks {
           notified: false,
           waiters: new Set(),
           done: new Promise<void>((resolve) => {
-            finish = resolve;
+            finish = () => {
+              this.executions.delete(taskId);
+              resolve();
+            };
           }),
           stop: () => {
             if (settled || stopped) return;
@@ -272,15 +286,18 @@ export class BackgroundTasks {
             exitCode: code,
             ...(error ? { error } : {}),
           };
-          await file.close().catch((failure) => this.port.error(failure));
-          if (execution.background) this.publish(execution.task);
+          if (!execution.background) {
+            // Foreground output stays owned until the preview has selected or discarded the log.
+            resolveOutcome(false);
+            return;
+          }
+          await closeOutput(true);
+          this.publish(execution.task);
           finish();
           for (const wake of execution.waiters) wake();
           execution.waiters.clear();
-          resolveOutcome(false);
           // Waiters reserve notification ownership before reading the final output file.
           this.notify(execution);
-          this.executions.delete(taskId);
         };
         const commitBackground = () => {
           if (settled || stopped || execution.background) return;
@@ -360,14 +377,19 @@ export class BackgroundTasks {
           return textResult(
             `Command running in background with ID: ${taskId}. Output is being written to: ${outputPath}\nUse TaskOutput to read output or TaskStop to stop it. Completion will be delivered automatically.`,
           );
-        signal?.throwIfAborted();
-        const preview = await this.readFile(execution.task, false, outputLimit());
-        if (!preview.truncated)
-          await rm(outputPath, { force: true }).catch((error) => this.port.error(error));
-        return textResult(
-          `${preview.output || "(no output)"}${preview.truncated ? `\n[Output truncated. Full output: ${outputPath}]` : ""}${execution.task.error ? `\n${execution.task.error}` : ""}${execution.task.status === "completed" ? "" : `\nCommand ${execution.task.status} (exit code ${execution.task.exitCode ?? "unknown"})`}`,
-          execution.task.status !== "completed",
-        );
+        let keep = false;
+        try {
+          signal?.throwIfAborted();
+          const preview = await this.readFile(execution.task, false, outputLimit());
+          signal?.throwIfAborted();
+          keep = preview.truncated;
+          return textResult(
+            `${preview.output || "(no output)"}${preview.truncated ? `\n[Output truncated. Full output: ${outputPath}]` : ""}${execution.task.error ? `\n${execution.task.error}` : ""}${execution.task.status === "completed" ? "" : `\nCommand ${execution.task.status} (exit code ${execution.task.exitCode ?? "unknown"})`}`,
+            execution.task.status !== "completed",
+          );
+        } finally {
+          await closeOutput(keep).finally(finish);
+        }
       },
     };
   }
