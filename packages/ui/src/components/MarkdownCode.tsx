@@ -1,9 +1,10 @@
 import { code, type HighlightOptions, type HighlightResult } from "@streamdown/code";
 import { WrapText } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppearance } from "../appearance.ts";
 import { MarkdownCopy, useMarkdown } from "./MarkdownActions.tsx";
 import { FileIcon } from "./Reference.tsx";
+import { useSelectionStableValue } from "./use-selection-stable-value.ts";
 
 const displayFiles: Record<string, string> = {
   bash: "script.sh",
@@ -53,7 +54,9 @@ export function MarkdownCode({
   const { streaming } = useMarkdown();
   const { theme } = useAppearance();
   const [wrap, setWrap] = useState(false);
-  const [highlight, setHighlight] = useState<{ source: string; language: string; result: HighlightResult }>();
+  const root = useRef<HTMLElement>(null);
+  const [incoming, setHighlight] = useState<{ source: string; language: string; result: HighlightResult }>();
+  const highlight = useSelectionStableValue(incoming, language, root);
   useEffect(() => {
     // Wait for the message to finish; asynchronous highlighting must not compete with streaming updates.
     if (
@@ -111,7 +114,7 @@ export function MarkdownCode({
       </div>
       <div data-streamdown="code-block-body" className="markdown-code-body">
         <pre>
-          <code>
+          <code ref={root}>
             {tokens
               ? tokens.map((line, index) => (
                   <span key={index}>

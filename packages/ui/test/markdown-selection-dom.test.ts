@@ -51,6 +51,30 @@ it("keeps oversized code readable and copyable without tokenizing it", async () 
   expect(highlight).toHaveBeenCalledOnce();
 });
 
+it("applies late syntax colors only after the reader releases the code selection", async () => {
+  const highlight = vi.spyOn(code, "highlight").mockReturnValue(null);
+  const source = "const example = 1;";
+  await act(async () => {
+    root.render(createElement(MarkdownCode, { source, language: "typescript", incomplete: false }));
+  });
+  const block = container.querySelector("pre code");
+  if (!block?.firstChild) throw new Error("missing code");
+  const range = document.createRange();
+  range.setStart(block.firstChild, 6);
+  range.setEnd(block.firstChild, 13);
+  document.getSelection()?.addRange(range);
+  await act(async () => {
+    highlight.mock.calls[0][1]?.({ tokens: [[{ content: source, color: "#123456", offset: 0 }]] });
+  });
+  expect(document.getSelection()?.toString()).toBe("example");
+  expect(block.querySelector("span")).toBeNull();
+  await act(async () => {
+    document.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  expect(block.querySelector("span")?.textContent).toBe(source);
+});
+
 it("preserves selected Markdown nodes across callback and workspace updates and uses current routing", async () => {
   const render = async (cwd: string, onFile = vi.fn(), onLink = vi.fn()) => {
     await act(async () => {
