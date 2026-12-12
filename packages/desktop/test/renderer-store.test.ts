@@ -1073,6 +1073,7 @@ it.each(["response", "event"])(
       f.emit({ sessionId: f.session.id, runId: "reset", seq: 6, event: { type: "history_reset", view } });
       f.frame();
     }
+    expect(f.store.useStore.getState().historyLoading.has(f.session.id)).toBe(false);
     gate.resolve();
     await loading;
     expect(f.store.useStore.getState().views.get(f.session.id)?.runs).toEqual([]);
@@ -1192,6 +1193,12 @@ it.each(["eviction", "replacement"])(
       }),
     });
     const loading = f.store.loadEarlier(f.session.id);
+    const suggestions = deferred();
+    f.bridge.listCommands.mockImplementationOnce(async () => {
+      await suggestions.promise;
+      return { ok: true, value: [{ name: "old", description: "Outdated" }] };
+    });
+    const lookup = f.store.refreshSuggestions(f.session.id);
     for (let index = 0; mode === "eviction" && index < 9; index++) {
       const id = `other-${index}`;
       f.bridge.getSessionSnapshot.mockResolvedValueOnce({
@@ -1200,9 +1207,18 @@ it.each(["eviction", "replacement"])(
       });
       await f.store.selectSession(id);
     }
-    if (mode === "eviction") expect(f.store.useStore.getState().views.has(f.session.id)).toBe(false);
+    suggestions.resolve();
+    await lookup;
+    if (mode === "eviction") {
+      const state = f.store.useStore.getState();
+      for (const cache of [state.views, state.suggestions, state.resourceDiagnostics, state.historyCursors])
+        expect(cache.has(f.session.id)).toBe(false);
+      expect(f.store.drafts.has(f.session.id)).toBe(true);
+    }
     Object.assign(f.snapshot, { seq: 6, view: { ...f.snapshot.view, seq: 6 }, historyCursor: 3 });
     await f.store.selectSession(f.session.id);
+    expect(f.store.useStore.getState().historyLoading.has(f.session.id)).toBe(false);
+    expect(f.store.useStore.getState().suggestions.get(f.session.id)).toEqual([]);
     gate.resolve();
     await loading;
     expect(f.store.useStore.getState().views.get(f.session.id)?.runs).toEqual([]);
@@ -1529,6 +1545,7 @@ it("discards navigator pages after a history reset and preserves the replacement
     event: { type: "history_reset", view: replacement },
   });
   f.frame();
+  expect(f.store.useStore.getState().historyLoading.has(f.session.id)).toBe(false);
   gate.resolve();
   expect(await request).toBe("stale");
   expect(f.store.useStore.getState().views.get(f.session.id)?.seq).toBe(3);

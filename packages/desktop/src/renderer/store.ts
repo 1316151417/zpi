@@ -171,11 +171,12 @@ export async function loadDraft(id: string): Promise<void> {
 }
 export const retainedSessionViews = new Set<string>();
 function trimViews(keep?: string): void {
-  const state = useStore.getState(),
-    views = new Map(state.views);
+  const state = useStore.getState();
+  const { views } = state;
+  const evicted: string[] = [];
   let size = [...views.values()].reduce((n, view) => n + sessionViewBytes(view), 0);
   for (const [id, view] of views) {
-    if (views.size <= 8 && size <= 64 * 1024 * 1024) break;
+    if (views.size - evicted.length <= 8 && size <= 64 * 1024 * 1024) break;
     if (
       id === keep ||
       id === state.selected ||
@@ -186,15 +187,21 @@ function trimViews(keep?: string): void {
     )
       continue;
     size -= sessionViewBytes(view);
-    views.delete(id);
-    historyGenerations.set(id, (historyGenerations.get(id) ?? 0) + 1);
-    loadedSessions.delete(id);
+    evicted.push(id);
   }
-  if (views.size !== state.views.size) useStore.setState({ views });
+  if (evicted.length) evictViews(evicted);
 }
 const loadedSessions = new Set<string>();
 const historyGenerations = new Map<string, number>();
 const historyRequests = new Map<string, object>();
+function invalidateHistory(id: string, loading: Set<string>): Set<string> {
+  historyGenerations.set(id, historyRevision(id) + 1);
+  historyRequests.delete(id);
+  if (!loading.has(id)) return loading;
+  const next = new Set(loading);
+  next.delete(id);
+  return next;
+}
 function finishHistoryRequest(id: string, request: object): void {
   if (historyRequests.get(id) !== request) return;
   historyRequests.delete(id);
@@ -241,23 +248,28 @@ export function forgetDeletedSession(id: string): void {
   }
 }
 function releaseSessionView(id: string): void {
-  suggestionRequests.delete(id);
-  historyGenerations.set(id, (historyGenerations.get(id) ?? 0) + 1);
-  historyRequests.delete(id);
   discardDraft(id);
   retainedSessionViews.delete(id);
   questionDrafts.delete(id);
   previewLoader.clear(id);
+  evictViews([id]);
+  trimViews(useStore.getState().selected);
+}
+// Only evict data rebuilt on selection. Drafts and their undo history outlive the view.
+function evictViews(ids: string[]): void {
   const state = useStore.getState();
   const views = new Map(state.views),
     historyCursors = new Map(state.historyCursors),
-    historyLoading = new Set(state.historyLoading),
     suggestions = new Map(state.suggestions),
     resourceDiagnostics = new Map(state.resourceDiagnostics);
-  for (const cache of [views, historyCursors, historyLoading, suggestions, resourceDiagnostics])
-    cache.delete(id);
+  let historyLoading = state.historyLoading;
+  for (const id of ids) {
+    loadedSessions.delete(id);
+    suggestionRequests.delete(id);
+    historyLoading = invalidateHistory(id, historyLoading);
+    for (const cache of [views, historyCursors, suggestions, resourceDiagnostics]) cache.delete(id);
+  }
   useStore.setState({ views, historyCursors, historyLoading, suggestions, resourceDiagnostics });
-  trimViews(useStore.getState().selected);
 }
 let queue: DesktopEventEnvelope[] = [];
 let queueChars = 0;
@@ -304,6 +316,7 @@ function reduceSessionRecord(
 function apply(events: DesktopEventEnvelope[]): void {
   const state = useStore.getState();
   let views = state.views,
+    historyLoading = state.historyLoading,
     records = state.sessions;
   for (const e of coalesceSessionEvents(events, (id) =>
     pendingSnapshots.has(id) ? Number.POSITIVE_INFINITY : (state.views.get(id)?.seq ?? 0),
@@ -322,8 +335,7 @@ function apply(events: DesktopEventEnvelope[]): void {
     if (view) {
       const next = reduceSession(view, e);
       if (next !== view) {
-        if (e.event.type === "history_reset")
-          historyGenerations.set(e.sessionId, (historyGenerations.get(e.sessionId) ?? 0) + 1);
+        if (e.event.type === "history_reset") historyLoading = invalidateHistory(e.sessionId, historyLoading);
         if (views === state.views) views = new Map(views);
         views.set(e.sessionId, next);
       }
@@ -337,7 +349,8 @@ function apply(events: DesktopEventEnvelope[]): void {
       }
     }
   }
-  if (views !== state.views || records !== state.sessions) useStore.setState({ views, sessions: records });
+  if (views !== state.views || records !== state.sessions)
+    useStore.setState({ views, sessions: records, historyLoading });
 }
 export type ReportScope = "window" | { input: string; revision?: number };
 export function report(error: unknown, scope: ReportScope = "window"): void {
@@ -623,7 +636,7 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
         historyCursors = new Map(state.historyCursors),
         sessions = new Map(state.sessions);
       // 权威快照替换视图时，旧生命周期的分页响应必须失效。
-      historyGenerations.set(id, (historyGenerations.get(id) ?? 0) + 1);
+      const historyLoading = invalidateHistory(id, state.historyLoading);
       views.delete(id);
       views.set(id, view);
       historyCursors.set(id, cursor);
@@ -631,7 +644,7 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
       for (const e of buffered) if (e.seq > snapshot.seq) record = reduceSessionRecord(record, e.event, e);
       sessions.set(id, record);
       retainQuestionDraft(id, view.question?.id);
-      useStore.setState({ views, sessions, historyCursors });
+      useStore.setState({ views, sessions, historyCursors, historyLoading });
       trimViews(id);
     } catch (error) {
       const buffered = [
@@ -656,7 +669,7 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
   })();
   snapshotRequests.set(id, request);
   await request;
-  await refreshSuggestions(id);
+  if (loadedSessions.has(id)) await refreshSuggestions(id);
 }
 export async function loadEarlier(id: string): Promise<void> {
   const state = useStore.getState(),
@@ -857,9 +870,9 @@ export function addConversationSelection(
 }
 export function resetSession(snapshot: import("../shared/bridge.ts").SessionSnapshot): void {
   if (deletedSessionIds.has(snapshot.session.id)) return;
-  historyGenerations.set(snapshot.session.id, (historyGenerations.get(snapshot.session.id) ?? 0) + 1);
   previewLoader.clear(snapshot.session.id);
   const state = useStore.getState();
+  const historyLoading = invalidateHistory(snapshot.session.id, state.historyLoading);
   const views = new Map(state.views),
     sessions = new Map(state.sessions),
     cursors = new Map(state.historyCursors);
@@ -871,7 +884,7 @@ export function resetSession(snapshot: import("../shared/bridge.ts").SessionSnap
     sessions.set(snapshot.session.id, snapshot.session);
   }
   cursors.set(snapshot.session.id, snapshot.historyCursor ?? null);
-  useStore.setState({ views, sessions, historyCursors: cursors });
+  useStore.setState({ views, sessions, historyCursors: cursors, historyLoading });
 }
 
 export async function prepareDiscardDraft(id: string): Promise<void> {
