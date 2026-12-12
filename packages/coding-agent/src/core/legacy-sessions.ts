@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import {
   closeSync,
+  constants,
   existsSync,
   fstatSync,
   openSync,
@@ -102,9 +103,11 @@ function* transcriptLines(
       throw new Error(`Invalid UTF-8 at line ${line}`, { cause });
     }
   }
-  const fd = openSync(path, "r");
+  // A path can become a FIFO between directory discovery and open. Validate the opened file.
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const before = fstatSync(fd);
+    if (!before.isFile()) throw new Error("Transcript requires a regular file");
     const buffer = Buffer.allocUnsafe(64 * 1024);
     const pieces: Buffer[] = [];
     let length = 0;
