@@ -1298,7 +1298,7 @@ export class SessionHost {
         const loader = this.resourceLoader(id);
         // Settle all discovery work before retry cleanup can forget partially prepared state.
         const [builtin, loaded] = await Promise.allSettled([
-          this.plugins.captureResources(id, config, this.localPlugins.agents(config.plugins)),
+          this.plugins.captureResources(id, config, () => this.localPlugins.agents(config.plugins)),
           loader.reload(),
         ]);
         if (builtin.status === "rejected") throw builtin.reason;

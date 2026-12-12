@@ -378,12 +378,14 @@ export class BuiltinPluginRuntime {
   async captureResources(
     id: string,
     config: PluginConfiguration,
-    imported: SubagentProfile[],
+    imported: SubagentProfile[] | (() => SubagentProfile[]),
   ): Promise<SessionBuiltinResources> {
+    const discoverAgents = !config.subagentProfile && collaborationEnabled(config.plugins);
+    const external = discoverAgents ? (typeof imported === "function" ? imported() : imported) : [];
     const [profiles, memory] = await Promise.allSettled([
-      config.subagentProfile
-        ? { agents: [], diagnostics: [] }
-        : this.collaboration.profiles.listAsync(this.ports.sessions.cwd(id)),
+      discoverAgents
+        ? this.collaboration.profiles.listAsync(this.ports.sessions.cwd(id))
+        : { agents: [], diagnostics: [] },
       config.plugins.some((plugin) => plugin.id === desktopPluginIds.memory)
         ? this.memory.capture(id)
         : undefined,
@@ -393,7 +395,7 @@ export class BuiltinPluginRuntime {
     const catalog = profiles.value;
     const agents = [
       ...new Map(
-        [...catalog.agents, ...imported].map((agent) => [agent.name, summarizeSubagent(agent)]),
+        [...catalog.agents, ...external].map((agent) => [agent.name, summarizeSubagent(agent)]),
       ).values(),
     ];
     return { agents, memory: this.memory.snapshot(id), diagnostics: catalog.diagnostics };

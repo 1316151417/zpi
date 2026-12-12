@@ -187,6 +187,31 @@ test("parallel profile discovery preserves user-before-workspace ordering and wo
   ]);
 });
 
+test.each(["disabled", "child"])(
+  "resource snapshots skip %s agents and preserve memory capture",
+  async (mode) => {
+    const { runtime, ports } = await fixture();
+    const config = ports.sessions.configuration("owner");
+    const profile = runtime.listSubagents("owner", []).agents[0];
+    if (!profile) throw new Error("Missing agent");
+    const scan = vi.spyOn(runtime.collaboration.profiles, "listAsync");
+    const capture = vi.spyOn(runtime.memory, "capture");
+    const result = await runtime.captureResources(
+      "owner",
+      mode === "disabled"
+        ? {
+            ...config,
+            plugins: config.plugins.filter((plugin) => plugin.runtime !== "desktop.collaboration"),
+          }
+        : { ...config, subagentProfile: profile },
+      [profile],
+    );
+    expect(scan).not.toHaveBeenCalled();
+    expect(result.agents).toEqual([]);
+    expect(capture).toHaveBeenCalledOnce();
+  },
+);
+
 test("ordinary messages skip Agent parsing while mentions still resolve", async () => {
   const { runtime } = await fixture();
   const imported = vi.fn(() => []);
