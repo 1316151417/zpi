@@ -12,11 +12,12 @@ import {
   sdkChildSessionId,
 } from "@zpi-dev/coding-agent";
 import { afterEach, expect, test } from "vitest";
-import { fakeModel } from "../../../tests/fake-server.ts";
+import { deferred, fakeModel } from "../../../tests/fake-server.ts";
 import { storedRows } from "../../coding-agent/test/helpers/session-database.ts";
 import { messageUuids, stableUuid } from "../src/messages.ts";
 import { InMemorySessionStore, projectKey, transcriptEntries } from "../src/session-store.ts";
 import {
+  deleteSession,
   getSessionInfo,
   getSessionMessages,
   getSubagentMessages,
@@ -354,6 +355,118 @@ test.each(["zpi.run", "zpi.agent_call"])(
       await resumed.cleanup();
     }
     expect(storedRows(legacy)).toEqual(before);
+  },
+);
+
+async function openedHistory(options: Parameters<typeof openSession>[0], cwd: string) {
+  const opened = await openSession(options, cwd);
+  try {
+    return {
+      id: opened.manager.getSessionId(),
+      cwd: opened.manager.getCwd(),
+      entries: opened.manager.getEntries(),
+    };
+  } finally {
+    await opened.cleanup();
+  }
+}
+
+test.each([true, false])(
+  "remote continue checks the transcript directory for a colliding key (older match=%s)",
+  async (older) => {
+    const f = await fixture();
+    const cwd = join(f.root, "a-b"),
+      other = join(f.root, "a_b");
+    expect(projectKey(cwd)).toBe(projectKey(other));
+    await mkdir(cwd);
+    const foreign = SessionManager.inMemory(other, { id: "foreign" });
+    foreign.appendMessage({ role: "user", content: "Other project", timestamp: 1 });
+    const local = SessionManager.inMemory(cwd, { id: "local" });
+    local.appendMessage({ role: "user", content: "Current project", timestamp: 2 });
+    const loaded: string[] = [];
+    const sessionStore = {
+      append: async () => {},
+      listSessions: async () => [
+        ...(older ? [{ sessionId: "local", mtime: 1 }] : []),
+        { sessionId: "foreign", mtime: 3 },
+        { sessionId: "deleted", mtime: 2 },
+      ],
+      load: async ({ sessionId }: { sessionId: string }) => {
+        loaded.push(sessionId);
+        return sessionId === "deleted" ? null : transcriptEntries(sessionId === "foreign" ? foreign : local);
+      },
+    };
+    const options = { sessionStore, zpi: f.zpi };
+    const selected = await openedHistory({ ...options, continue: true }, cwd);
+    expect(selected.cwd).toBe(cwd);
+    expect(selected.id).not.toBe("foreign");
+    expect(JSON.stringify(selected.entries)).not.toContain("Other project");
+    if (older) {
+      expect(selected.id).toBe("local");
+      expect(JSON.stringify(selected.entries)).toContain("Current project");
+    } else expect(selected.entries).toEqual([]);
+    expect(loaded).toEqual(older ? ["foreign", "deleted", "local"] : ["foreign", "deleted"]);
+    await expect(openedHistory({ ...options, resume: "foreign" }, cwd)).rejects.toThrow("does not belong");
+  },
+);
+
+test("an explicit project key can restore a conversation from a different runtime directory", async () => {
+  const f = await fixture();
+  const sessionStore = new InMemorySessionStore();
+  await sessionStore.append({ projectKey: "shared", sessionId: "target" }, transcriptEntries(f.target));
+  const cwd = join(f.root, "runtime");
+  await mkdir(cwd);
+  for (const mode of [{ resume: "target" }, { continue: true }]) {
+    const selected = await openedHistory(
+      { ...mode, sessionStore, zpi: { ...f.zpi, projectKey: "shared" } },
+      cwd,
+    );
+    expect(selected).toMatchObject({ id: "target", cwd });
+    expect(JSON.stringify(selected.entries)).toContain("First request");
+  }
+});
+
+test("remote continue reserves a candidate before loading its snapshot", async () => {
+  const f = await fixture();
+  const sessionStore = new InMemorySessionStore();
+  await sessionStore.append(
+    { projectKey: projectKey(f.root), sessionId: "target" },
+    transcriptEntries(f.target),
+  );
+  const started = deferred(),
+    release = deferred();
+  const load = sessionStore.load.bind(sessionStore);
+  sessionStore.load = async (key) => {
+    const rows = await load(key);
+    sessionStore.load = load;
+    started.resolve();
+    await release.promise;
+    return rows;
+  };
+  const options = { zpi: f.zpi, sessionStore };
+  const continuing = openedHistory({ ...options, continue: true }, f.root);
+  await started.promise;
+  try {
+    await expect(deleteSession("target", { ...options, dir: f.root })).rejects.toThrow("Session is active");
+  } finally {
+    release.resolve();
+    await continuing;
+  }
+  await deleteSession("target", { ...options, dir: f.root });
+  expect(await getSessionInfo("target", { ...options, dir: f.root })).toBeUndefined();
+});
+
+test.each([null, [], {}, undefined])(
+  "remote resume cannot recover a stale local copy on load returning %j",
+  async (value) => {
+    const f = await fixture();
+    const sessionStore = { append: async () => {}, load: async () => value as never };
+    const options = { zpi: f.zpi, resume: "target" };
+    await expect(openedHistory({ ...options, sessionStore }, f.root)).rejects.toThrow(
+      value === null || Array.isArray(value) ? "Session not found" : "Invalid sessionStore.load result",
+    );
+    const local = await openedHistory(options, f.root);
+    expect(JSON.stringify(local.entries)).toContain("First request");
   },
 );
 

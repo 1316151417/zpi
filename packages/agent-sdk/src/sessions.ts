@@ -218,9 +218,18 @@ function writeTranscript(
     return store;
   });
 }
-function decode(records: SessionStoreEntry[], id: string): SessionManager {
-  const { header, entries } = validateTranscript(records, id);
-  return SessionManager.inMemory(header.cwd, { id }, entries);
+async function loadStoredTranscript(
+  store: SessionStore,
+  key: SessionKey,
+  timeoutMs?: number,
+  signal?: AbortSignal,
+) {
+  const entries = await storeCall("sessionStore.load", () => store.load({ ...key }), timeoutMs, signal);
+  if (entries === null || (Array.isArray(entries) && !entries.length)) return undefined;
+  if (!Array.isArray(entries)) throw new Error("Invalid sessionStore.load result");
+  const headerId = key.subpath === undefined ? key.sessionId : entries[0]?.id;
+  if (typeof headerId !== "string") throw new Error("Invalid subagent header");
+  return validateTranscript(entries, headerId);
 }
 async function load(
   id: string,
@@ -233,16 +242,14 @@ async function load(
   let manager: SessionManager;
   const store = options.sessionStore;
   if (store) {
-    const entries = await storeCall(
-      "sessionStore.load",
-      () => store.load(storeKey(id, options, agentId)),
+    const transcript = await loadStoredTranscript(
+      store,
+      storeKey(id, options, agentId),
       options.loadTimeoutMs,
     );
-    if (entries === null || (Array.isArray(entries) && entries.length === 0)) return undefined;
-    if (!Array.isArray(entries)) throw new Error("Invalid sessionStore.load result");
-    const headerId = agentId === undefined ? id : entries[0]?.id;
-    if (typeof headerId !== "string") throw new Error("Invalid subagent header");
-    manager = decode(entries, headerId);
+    if (!transcript) return undefined;
+    const { header, entries } = transcript;
+    manager = SessionManager.inMemory(header.cwd, { id: header.id }, entries);
   } else {
     try {
       const local = localStore(id, options.zpi, agentId);
@@ -926,6 +933,10 @@ export async function openSession(
     return { manager: SessionManager.inMemory(cwd, { id: options.sessionId }), cleanup: async () => {} };
   }
   let id = options.resume;
+  let continued: { transcript: ReturnType<typeof validateTranscript>; release(): void } | undefined;
+  // Sanitized default keys can collide. An explicit project key is portable between runtimes.
+  const inProject = (directory: string) =>
+    options.zpi?.projectKey !== undefined || resolve(directory) === resolve(cwd);
   if (options.continue && id) throw new Error("Use resume or continue, not both");
   if (options.continue) {
     const store = options.sessionStore;
@@ -942,9 +953,25 @@ export async function openSession(
         validateId(row.sessionId);
         if (!Number.isSafeInteger(row.mtime) || row.mtime < 0) throw new Error("Invalid session mtime");
       }
-      id = rows
-        .slice()
-        .sort((a, b) => b.mtime - a.mtime || a.sessionId.localeCompare(b.sessionId))[0]?.sessionId;
+      for (const row of rows.toSorted(
+        (a, b) => b.mtime - a.mtime || a.sessionId.localeCompare(b.sessionId),
+      )) {
+        const release = reserve(row.sessionId, helper);
+        try {
+          const transcript = await loadStoredTranscript(
+            store,
+            storeKey(row.sessionId, helper),
+            options.loadTimeoutMs,
+            signal,
+          );
+          if (!transcript || !inProject(transcript.header.cwd)) continue;
+          id = row.sessionId;
+          if (!options.forkSession) continued = { transcript, release };
+          break;
+        } finally {
+          if (!continued) release();
+        }
+      }
     } else {
       for (const [candidateId] of localSessionCandidates(helper)) {
         const candidate = await load(candidateId, helper);
@@ -959,7 +986,7 @@ export async function openSession(
   if (options.forkSession && id)
     id = (await forkSession(id, { ...helper, upToMessageId: options.resumeSessionAt })).sessionId;
   const recordId = child?.parentSessionId ?? id ?? options.sessionId ?? randomUUID();
-  const release = child ? () => {} : reserve(recordId, helper);
+  const release = continued?.release ?? (child ? () => {} : reserve(recordId, helper));
   let temporary: string | undefined;
   let restoredDb: ReturnType<typeof openSessionDatabase> | undefined;
   const cleanup = async () => {
@@ -975,20 +1002,15 @@ export async function openSession(
     const key = options.sessionStore ? storeKey(recordId, helper, child?.agentId) : undefined;
     const store = options.sessionStore;
     if (options.sessionId && store && key) {
-      const existing = await storeCall(
-        "sessionStore.load",
-        () => store.load(key),
-        options.loadTimeoutMs,
-        signal,
-      );
-      if (existing?.length) throw new Error("Session already exists in sessionStore; use resume");
+      const existing = await loadStoredTranscript(store, key, options.loadTimeoutMs, signal);
+      if (existing) throw new Error("Session already exists in sessionStore; use resume");
     }
-    const entries =
-      id && store && key
-        ? await storeCall("sessionStore.load", () => store.load(key), options.loadTimeoutMs, signal)
-        : undefined;
-    if (id && store && key && entries?.length) {
-      const { header, entries: records } = validateTranscript(entries, id);
+    if (id && store && key) {
+      const transcript =
+        continued?.transcript ?? (await loadStoredTranscript(store, key, options.loadTimeoutMs, signal));
+      if (!transcript || !inProject(transcript.header.cwd))
+        throw new Error("Session not found or does not belong to dir");
+      const { header, entries: records } = transcript;
       temporary = await mkdtemp(join(tmpdir(), "zpi-sdk-restore-"));
       const dbPath = join(temporary, "db.sqlite");
       restoredDb = openSessionDatabase(dbPath);
@@ -1004,16 +1026,8 @@ export async function openSession(
         for (const subpath of subkeys) {
           const childKey = { ...key, subpath };
           validateKey(childKey);
-          const childRecords = await storeCall(
-            "sessionStore.load",
-            () => store.load(childKey),
-            options.loadTimeoutMs,
-            signal,
-          );
-          if (!childRecords?.length) continue;
-          const childHeaderId = childRecords[0].id;
-          if (typeof childHeaderId !== "string") throw new Error("Invalid subagent header");
-          const child = validateTranscript(childRecords, childHeaderId);
+          const child = await loadStoredTranscript(store, childKey, options.loadTimeoutMs, signal);
+          if (!child) continue;
           writeTranscript(
             restoredDb,
             dbPath,

@@ -1262,6 +1262,24 @@ test.each([false, true])(
   },
 );
 
+test.each(["deleted", "different key"])(
+  "resume never mirrors stale local data into a %s store record",
+  async (mode) => {
+    const f = await fixture();
+    const sessionStore = new InMemorySessionStore();
+    const options = { ...f.options, sessionStore };
+    const { session_id: resume } = result(await collect(options, "Original history"));
+    if (mode === "deleted") await deleteSession(resume, { sessionStore, dir: f.dir });
+    const zpi = mode === "deleted" ? options.zpi : { ...options.zpi, projectKey: "new-project" };
+    const append = vi.spyOn(sessionStore, "append");
+    await expect(collect({ ...options, zpi, resume }, "Not sent")).rejects.toThrow("Session not found");
+    expect(f.server.requests).toHaveLength(1);
+    expect(append).not.toHaveBeenCalled();
+    expect(await getSessionInfo(resume, { zpi, sessionStore, dir: f.dir })).toBeUndefined();
+    expect(await getSessionInfo(resume, { zpi, dir: f.dir })).toBeDefined();
+  },
+);
+
 test("mirrors report append failure, but load errors do not fall back to local sessions", async () => {
   const f = await fixture(),
     store = new InMemorySessionStore();
