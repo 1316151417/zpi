@@ -1933,20 +1933,9 @@ export function ChatComposer({
   const promptHistory = useRef<string[]>([]);
   const currentWorkspace = useRef(workspace);
   const recalled = useRef<{ index: number; text: string } | null>(null);
-  const [pending, setPending] = useState(() => new Map<string, "submit" | "edit">());
-  const submitting = pending.get(sessionId) === "submit";
-  const editing = pending.get(sessionId) === "edit";
-  const setAction = (id: string, action?: "submit" | "edit") => {
-    // Keep the synchronous guard shared across mounts, including duplicate key events.
-    if (action) drafts.current.submitting.add(id);
-    else drafts.current.submitting.delete(id);
-    setPending((previous) => {
-      const next = new Map(previous);
-      if (action) next.set(id, action);
-      else next.delete(id);
-      return next;
-    });
-  };
+  const pending = useSyncExternalStore(subscribe, () => drafts.current.submitting.get(sessionId));
+  const submitting = pending?.kind === "submit";
+  const editing = pending?.kind === "edit";
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepth = useRef(0);
   useEffect(() => {
@@ -2005,6 +1994,7 @@ export function ChatComposer({
     sessionsEnabled && Boolean(context?.listSessionMentions) && sessionCatalog?.id !== sessionId;
   const sessionError = sessionsEnabled && sessionCatalog?.id === sessionId ? sessionCatalog.error : undefined;
   const updateValue = (id: string, change: (old: ComposerDraft) => ComposerDraft) => {
+    if (drafts.current.submitting.get(id)?.kind === "edit") return;
     const old = drafts.current.get(id);
     if (!old) return;
     const next = change(old);
@@ -2110,6 +2100,7 @@ export function ChatComposer({
   };
   const addAttachments = async (operation: () => Promise<import("@zpi-dev/coding-agent").Attachment[]>) => {
     const id = sessionId;
+    if (drafts.current.submitting.get(id)?.kind === "edit") return;
     updateValue(id, (old) => ({ ...old, pending: old.pending + 1, error: undefined }));
     try {
       const images = await operation();
@@ -2299,7 +2290,7 @@ export function ChatComposer({
     const submittedSession = sessionId,
       submittedRevision = drafts.current.revision(sessionId),
       submittedHistory = promptHistory.current;
-    setAction(submittedSession, "submit");
+    const action = drafts.current.beginAction(submittedSession, "submit");
     updateValue(sessionId, (old) => ({ ...old, error: undefined }));
     try {
       const result = await onSubmit(
@@ -2320,6 +2311,7 @@ export function ChatComposer({
         },
         { draftRevision: submittedRevision },
       );
+      if (drafts.current.submitting.get(submittedSession) !== action) return;
       if (result === "confirmationRequired") {
         if (currentSession.current === submittedSession) setQueueConfirmation(true);
         return;
@@ -2360,7 +2352,7 @@ export function ChatComposer({
     } catch {
       /* Caller displays the business error; preserve the complete draft. */
     } finally {
-      setAction(submittedSession);
+      drafts.current.finishAction(submittedSession, action);
     }
   };
   const editQueued = async (itemId: string) => {
@@ -2376,9 +2368,10 @@ export function ChatComposer({
         current.pending)
     )
       throw new Error("请先发送或清空当前草稿，再编辑队列消息。");
-    setAction(id, "edit");
+    const action = drafts.current.beginAction(id, "edit");
     try {
       const restored = await queueActions.edit(itemId);
+      if (drafts.current.submitting.get(id) !== action) return;
       drafts.current.set(id, restored);
       if (currentSession.current === id) {
         requestAnimationFrame(() => {
@@ -2388,7 +2381,7 @@ export function ChatComposer({
         });
       }
     } finally {
-      setAction(id);
+      drafts.current.finishAction(id, action);
     }
   };
   const showModifiedAction = busy && modifierPressed && !editing && !submitting && hasDraft && !value.pending;

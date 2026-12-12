@@ -26,13 +26,13 @@ const labels = {
   ignored: "已忽略",
 };
 export function addFileToChat(sessionId: string, path: string, name: string, directory: boolean) {
-  const draft = drafts.get(sessionId);
-  if (!draft) return;
-  drafts.set(sessionId, {
-    ...draft,
-    text: `${draft.text}${draft.text && !/\s$/.test(draft.text) ? " " : ""}${buildMentionMarkdown(name, path + (directory ? "/" : ""))} `,
+  drafts.afterEdit(sessionId, (draft) => {
+    drafts.set(sessionId, {
+      ...draft,
+      text: `${draft.text}${draft.text && !/\s$/.test(draft.text) ? " " : ""}${buildMentionMarkdown(name, path + (directory ? "/" : ""))} `,
+    });
+    focusComposer(sessionId);
   });
-  focusComposer(sessionId);
 }
 export function FileTreeRow({
   row,

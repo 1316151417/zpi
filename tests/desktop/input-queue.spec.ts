@@ -11,6 +11,82 @@ import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
 
+test("withdrawal stays locked across a cold project switch and returns the original text and file", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-queue-switch-"));
+  const server = await fakeServer((_body, response) => send(response, chunk({ content: "waiting" })));
+  let app: ElectronApplication | undefined;
+  try {
+    const ids: string[] = [];
+    for (const projectId of ["left", "right"]) {
+      const cwd = join(dir, projectId);
+      await mkdir(cwd);
+      ids.push(seedHistory(dir, cwd, 1, { projectId }).id);
+    }
+    app = await launchDesktop({ dir, url: server.url });
+    const page = await app.firstWindow();
+    const editor = page.getByLabel("消息", { exact: true });
+    await expect(editor).toBeVisible();
+    const current = await page.evaluate(() => localStorage.getItem("zpi.selectedSession"));
+    const other = ids.find((id) => id !== current);
+    if (!current || !ids.includes(current) || !other) throw new Error("Missing seeded sessions");
+    await editor.fill("hold");
+    await editor.press("Enter");
+    await expect.poll(() => server.requests.length).toBe(1);
+    const queued = await page.evaluate(async (id) => {
+      const file = await window.zpi.importAttachment(id, new File(["only this file"], "note.txt"));
+      if (!file.ok) throw new Error(file.error.message);
+      return window.zpi.submitInput({ sessionId: id, text: "原始队列正文", attachments: [file.value.id] });
+    }, current);
+    if (!queued.ok) throw new Error(queued.error.message);
+    await app.evaluate(({ ipcMain }, other) => {
+      const internal = ipcMain as unknown as {
+        _invokeHandlers: Map<string, (event: unknown, method: string, args: unknown[]) => Promise<unknown>>;
+      };
+      const original = internal._invokeHandlers.get("zpi:call");
+      if (!original) throw new Error("Missing IPC handler");
+      const { promise, resolve } = Promise.withResolvers<void>();
+      Object.assign(globalThis, { releaseQueueEdit: resolve });
+      ipcMain.removeHandler("zpi:call");
+      ipcMain.handle("zpi:call", async (event, method, args) => {
+        const result = await original(event, method, args);
+        if (method === "editQueuedInput" || (method === "getSessionSnapshot" && args[0] === other))
+          await promise;
+        return result;
+      });
+    }, other);
+    const row = page.getByTestId("queue-item");
+    const selectProjectTask = (id: string) =>
+      page.locator(`.project-task-list .session-row[data-session-id="${id}"] .session-name`).click();
+    try {
+      await row.getByLabel("编辑", { exact: true }).click();
+      await expect(row).toHaveCount(0);
+      await selectProjectTask(other);
+      await expect(editor).toHaveCount(0);
+      await selectProjectTask(current);
+      await expect(editor).toHaveAttribute("contenteditable", "false");
+    } finally {
+      await app.evaluate(() => (globalThis as unknown as { releaseQueueEdit(): void }).releaseQueueEdit());
+    }
+    await expect(editor).toHaveAttribute("contenteditable", "true");
+    await expect(editor).toHaveText("原始队列正文");
+    await expect(page.locator(".composer-container")).toContainText("note.txt");
+    await editor.press("Enter");
+    await expect(row).toHaveCount(1);
+    const snapshot = await page.evaluate((id) => window.zpi.getSessionSnapshot(id), current);
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    expect(snapshot.value.view.queue?.items).toMatchObject([
+      { text: "原始队列正文", attachments: [{ name: "note.txt" }] },
+    ]);
+    expect(server.requests).toHaveLength(1);
+  } finally {
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
 test("editing a queued quoted message preserves its reference cards and resubmitted context", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-queue-quotes-"));
   const server = await fakeServer((_body, response) => {

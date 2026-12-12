@@ -203,6 +203,7 @@ export class SessionHost {
   private readonly diffAbort = new AbortController();
   private readonly diffJobs = new Set<Promise<DiffItem[]>>();
   private deleting = new Set<string>();
+  private withdrawing = new Set<string>();
   private updating = new Set<string>();
   private readonly rewinds = new Map<string, Promise<void>>();
   private workspaceReaders = new Map<string, number>();
@@ -3022,8 +3023,14 @@ export class SessionHost {
   }
   async editQueuedInput(id: string, itemId: string) {
     this.record(id);
-    const item = await this.inputQueue.remove(id, itemId, true);
-    return { item, draft: this.drafts.get(id) };
+    if (this.withdrawing.has(id)) throw new Error("busy: 正在取回队列消息");
+    this.withdrawing.add(id);
+    try {
+      const item = await this.inputQueue.remove(id, itemId, true);
+      return { item, draft: this.drafts.get(id) };
+    } finally {
+      this.withdrawing.delete(id);
+    }
   }
   async startRun(
     input: RunInput & { deliveryId?: string },
@@ -3510,6 +3517,7 @@ export class SessionHost {
   saveDraft(id: string, draft: import("./draft-store.ts").TextDraft): void {
     this.record(id);
     if (this.deleting.has(id)) throw new Error("busy: 会话正在删除");
+    if (this.withdrawing.has(id)) throw new Error("busy: 正在取回队列消息");
     this.drafts.save(id, draft);
   }
   private configure(

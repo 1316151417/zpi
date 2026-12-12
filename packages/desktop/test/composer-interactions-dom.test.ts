@@ -486,6 +486,168 @@ it("undo and redo after switching tasks only use the selected draft's edits", as
   expect(drafts.get("empty")?.text).toBe("");
 });
 
+it.each(["remount", "references", "files", "deleted", "failed"])(
+  "keeps a queue withdrawal scoped to its draft through %s",
+  async (mode) => {
+    const store = await import("../src/renderer/store.ts");
+    const { drafts } = store;
+    const id = `withdraw-${mode}`;
+    const initial = { text: "", fileReferences: [], selection: [0, 0], revision: 4 };
+    const file = { id: "file", name: "sample.txt", size: 1, mimeType: "text/plain", path: "/sample.txt" };
+    const item = {
+      id: "queued",
+      state: "queued" as const,
+      text: "queued original",
+      attachments: [file],
+      fileReferences: [],
+      selection: { provider: "fake", modelId: "fake", reasoning: "none" },
+    };
+    const release = Promise.withResolvers<void>();
+    const saveDraft = vi.fn(async () => ({ ok: true }));
+    const editQueuedInput = vi.fn(async () => {
+      await release.promise;
+      if (mode === "failed") throw new Error("withdraw failed");
+      return { ok: true, value: { item, draft: { ...initial, text: item.text, revision: 5 } } };
+    });
+    vi.stubGlobal("zpi", {
+      getDraft: async () => ({ ok: true, value: initial }),
+      saveDraft,
+      editQueuedInput,
+    });
+    await store.loadDraft(id);
+    const render = (sessionId: string, queued = false) =>
+      act(async () =>
+        root.render(
+          createElement(ChatComposer, {
+            sessionId,
+            busy: false,
+            draftStorage: drafts,
+            queue: { autoDrain: false, items: queued ? [item] : [] },
+            queueActions: store.queueActions(sessionId),
+            onSubmit: async () => {},
+            onStop() {},
+          }),
+        ),
+      );
+    try {
+      await render(id, true);
+      vi.useFakeTimers();
+      await act(async () => element('[aria-label="编辑"]').click());
+      expect(editQueuedInput).toHaveBeenCalledExactlyOnceWith(id, item.id);
+      if (mode === "remount") {
+        await act(async () => root.render(null));
+        await render("other");
+        await act(async () => editText(element(".mention-editor"), "independent"));
+        expect(drafts.get("other")?.text).toBe("independent");
+        await render(id);
+        const editor = element(".mention-editor");
+        expect(editor.getAttribute("contenteditable")).toBe("false");
+        const input = new InputEvent("beforeinput", {
+          inputType: "insertText",
+          data: "late",
+          bubbles: true,
+          cancelable: true,
+        });
+        await act(async () => {
+          editor.dispatchEvent(input);
+        });
+        expect(input.defaultPrevented).toBe(true);
+      } else if (mode === "files") {
+        const { addFileToChat } = await import("../src/renderer/workspace-file-tree/FileTreeRow.tsx");
+        const { addFileCommentToDraft } = await import("../src/renderer/file-comments.ts");
+        await act(async () => {
+          addFileToChat(id, "/other.ts", "other.ts", false);
+          expect(() =>
+            addFileCommentToDraft(drafts, id, "a.ts", "one", { start: 1, end: 1 }, "keep note", "c"),
+          ).toThrow("取回");
+        });
+      } else {
+        await act(async () => {
+          store.addConversationSelection({ text: "one" }, id, false);
+          store.addConversationSelection({ text: "two" }, id, false);
+        });
+      }
+      if (mode === "deleted") {
+        await act(async () => root.render(null));
+        store.forgetDiscardedDraft(id);
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(saveDraft).not.toHaveBeenCalled();
+      await act(async () => {
+        release.resolve();
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      if (mode === "deleted") {
+        expect(drafts.has(id)).toBe(false);
+        expect(saveDraft).not.toHaveBeenCalled();
+        return;
+      }
+      const text =
+        mode === "failed"
+          ? ""
+          : mode === "files"
+            ? expect.stringMatching(/^queued original .*other\.ts/)
+            : item.text;
+      const expected = {
+        text,
+        ...(mode === "remount" || mode === "files" ? {} : { selections: [{ text: "one" }, { text: "two" }] }),
+      };
+      expect(drafts.get(id)).toMatchObject({ ...expected, attachments: mode === "failed" ? [] : [file] });
+      expect(element(".mention-editor").getAttribute("contenteditable")).toBe("true");
+      expect(saveDraft).toHaveBeenCalledExactlyOnceWith(id, expect.objectContaining(expected));
+    } finally {
+      await act(async () => {
+        release.resolve();
+        root.render(null);
+      });
+      store.forgetDiscardedDraft(id);
+      drafts.delete("other");
+    }
+  },
+);
+
+it("allows editing the next message through a remount while a normal send is pending", async () => {
+  const drafts = new ComposerDraftStore();
+  const id = "waiting";
+  drafts.set(id, { text: "sending", attachments: [], fileReferences: [], pending: 0 });
+  const accepted = Promise.withResolvers<void>();
+  const submit = vi.fn(() => accepted.promise);
+  const show = () =>
+    act(async () =>
+      root.render(
+        createElement(ChatComposer, {
+          sessionId: id,
+          busy: false,
+          draftStorage: drafts,
+          onSubmit: submit,
+          onStop() {},
+        }),
+      ),
+    );
+  const send = () =>
+    act(async () => {
+      element(".mention-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+  try {
+    await show();
+    await send();
+    await act(async () => root.render(null));
+    await show();
+    expect(element(".mention-editor").getAttribute("contenteditable")).toBe("true");
+    await act(async () => editText(element(".mention-editor"), "next"));
+    await send();
+    expect(submit).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => accepted.resolve());
+  }
+  expect(drafts.get(id)?.text).toBe("next");
+  await send();
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(drafts.get(id)?.text).toBe("");
+});
+
 it("a pending send only locks its own task across switches", async () => {
   const drafts = new ComposerDraftStore();
   for (const id of ["A", "B"]) drafts.set(id, { text: id, attachments: [], fileReferences: [], pending: 0 });

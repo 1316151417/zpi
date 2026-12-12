@@ -811,6 +811,51 @@ it.each([false, true])(
   },
 );
 
+it("keeps withdrawal receipts paired with their committed text until the attachment handoff finishes", async () => {
+  const f = await fixture((_, response) => done(response));
+  const id = (await f.host.createSession(f.a.id)).id;
+  const other = (await f.host.createSession(f.b.id)).id;
+  const file = await f.host.importAttachment(id, "note.txt", Buffer.from("attachment body"));
+  const item = {
+    id: "original",
+    state: "queued" as const,
+    text: "keep this input",
+    fileReferences: [],
+    attachments: [file],
+    selection: { provider: "custom", modelId: "fake", reasoning: "none" },
+  };
+  const queue = { items: [item], autoDrain: false };
+  f.settings.state.setQueue(id, queue);
+  f.host.inputQueue.restore(id, queue);
+  const entered = deferred();
+  const release = deferred();
+  const mark = f.host.attachments.markQueued.bind(f.host.attachments);
+  vi.spyOn(f.host.attachments, "markQueued").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return mark(...args);
+  });
+  const pending = f.host.editQueuedInput(id, item.id);
+  const later = { text: "later", fileReferences: [], selection: [5, 5] as [number, number], revision: 2 };
+  try {
+    await entered.promise;
+    expect(f.settings.state.getQueue(id)?.items).toEqual([]);
+    expect(f.host.drafts.get(id)).toMatchObject({ text: item.text, revision: 1 });
+    f.host.saveDraft(other, later);
+    expect(() => f.host.saveDraft(id, later)).toThrow("busy");
+    await expect(f.host.editQueuedInput(id, item.id)).rejects.toThrow("busy");
+  } finally {
+    release.resolve();
+  }
+  const receipt = await pending;
+  expect(receipt.draft).toMatchObject({ text: item.text, revision: 1 });
+  expect(receipt.item.attachments).toEqual([file]);
+  expect(f.host.drafts.get(id)).toEqual(receipt.draft);
+  f.host.saveDraft(id, later);
+  expect(f.host.drafts.get(id)).toEqual(later);
+  expect(f.host.drafts.get(other)).toEqual(later);
+});
+
 it("returns the committed draft and its attachment even when the cache cannot be unmarked", async () => {
   const gate = deferred();
   const f = await fixture(async (_body, response) => {

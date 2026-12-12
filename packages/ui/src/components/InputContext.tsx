@@ -21,12 +21,37 @@ export interface ComposerDraft {
   pending: number;
   error?: string;
 }
+type DraftAction = { kind: "submit" | "edit"; afterEdit?: (() => void)[] };
 export class ComposerDraftStore extends Map<string, ComposerDraft> {
-  readonly submitting = new Set<string>();
+  readonly submitting = new Map<string, DraftAction>();
   readonly histories = new Map<string, EditorHistory>();
   private listeners = new Set<(id: string, persistentChange: boolean) => void>();
   private contentRevisions = new Map<string, number>();
   private errorVersions = new Map<string, number>();
+  beginAction(id: string, kind: DraftAction["kind"]): DraftAction {
+    const action = { kind };
+    this.submitting.set(id, action);
+    for (const listener of this.listeners) listener(id, false);
+    return action;
+  }
+  finishAction(id: string, action: DraftAction): void {
+    if (this.submitting.get(id) !== action) return;
+    this.submitting.delete(id);
+    for (const listener of this.listeners) listener(id, false);
+    for (const apply of action.afterEdit ?? []) apply();
+  }
+  // A queue edit replaces an empty draft. Append outside references to its
+  // result, or to the original draft if withdrawal fails.
+  afterEdit(id: string, apply: (draft: ComposerDraft) => void): void {
+    const action = this.submitting.get(id);
+    if (action?.kind === "edit") {
+      action.afterEdit ??= [];
+      action.afterEdit.push(() => this.afterEdit(id, apply));
+      return;
+    }
+    const draft = this.get(id);
+    if (draft) apply(draft);
+  }
   errorVersion(id: string): number {
     return this.errorVersions.get(id) ?? 0;
   }
@@ -92,6 +117,7 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
   }
   override delete(id: string): boolean {
     const deleted = super.delete(id);
+    this.submitting.delete(id);
     this.histories.delete(id);
     this.contentRevisions.delete(id);
     this.errorVersions.delete(id);

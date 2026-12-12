@@ -80,10 +80,12 @@ const draftSaving = new Set<string>();
 const draftSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const draftSaveRequests = new Map<string, Promise<void>>();
 export async function withdrawQueuedInput(id: string, itemId: string) {
+  const owner = drafts.submitting.get(id);
   await saveDraft(id);
+  if (drafts.submitting.get(id) !== owner) throw new Error("会话已关闭");
   const { item, draft } = unwrap(await window.zpi.editQueuedInput(id, itemId));
   // Main saved the withdrawn text before removing it from the durable queue.
-  draftRevisions.set(id, draft.revision);
+  if (drafts.submitting.get(id) === owner) draftRevisions.set(id, draft.revision);
   return { ...draft, attachments: item.attachments, pending: 0 };
 }
 export function queueActions(id: string) {
@@ -797,18 +799,18 @@ export function addConversationSelection(
   focus = true,
 ): void {
   if (!sessionId) return;
-  const draft = drafts.get(sessionId);
-  if (!draft) return;
-  try {
-    drafts.set(sessionId, {
-      ...draft,
-      selections: appendSelection(draft.selections ?? [], reference),
-      error: undefined,
-    });
-    if (focus) focusComposer(sessionId);
-  } catch (error) {
-    drafts.set(sessionId, { ...draft, error: userErrorMessage(error) });
-  }
+  drafts.afterEdit(sessionId, (draft) => {
+    try {
+      drafts.set(sessionId, {
+        ...draft,
+        selections: appendSelection(draft.selections ?? [], reference),
+        error: undefined,
+      });
+      if (focus) focusComposer(sessionId);
+    } catch (error) {
+      drafts.set(sessionId, { ...draft, error: userErrorMessage(error) });
+    }
+  });
 }
 export function resetSession(snapshot: import("../shared/bridge.ts").SessionSnapshot): void {
   historyGenerations.set(snapshot.session.id, (historyGenerations.get(snapshot.session.id) ?? 0) + 1);
