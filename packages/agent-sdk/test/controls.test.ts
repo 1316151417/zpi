@@ -206,9 +206,31 @@ test("a supported budget reaches the Anthropic request and survives a rejected c
       { headers: { "content-type": "text/event-stream" } },
     );
   }, "anthropic-messages");
+  const provider = config.zpi?.providers?.fake;
+  if (!config.zpi || !provider) throw new Error("Missing fixture provider");
+  config.zpi.providers = { fake: provider, other: { ...provider, api: "openai-completions" } };
+  config.model = "fake/fake";
   const response = query({ prompt: "Hello", options: config });
   await response.setMaxThinkingTokens(2048);
   await expect(response.setMaxThinkingTokens(-1)).rejects.toThrow("Invalid maxThinkingTokens");
+  await expect(response.setModel("other/fake")).rejects.toThrow("maxThinkingTokens");
   expect((await collect(response)).at(-1)).toMatchObject({ result: "Done" });
   expect(payloads).toMatchObject([{ type: "enabled", budget_tokens: 2048 }]);
+});
+
+test.each([
+  { reasoning: false },
+  { compat: { forceAdaptiveThinking: true } },
+  { thinkingLevelMap: { medium: { thinking: { type: "enabled", budget_tokens: 1600 } } } },
+])("a model with %j cannot silently discard a thinking budget", async (overrides) => {
+  const config = await options(async () => reply(), "anthropic-messages");
+  const model = config.zpi?.providers?.fake.models?.[0];
+  if (!model) throw new Error("Missing fixture model");
+  Object.assign(model, overrides);
+  const response = query({ prompt: "Hello", options: config });
+  try {
+    await expect(response.setMaxThinkingTokens(2048)).rejects.toThrow("maxThinkingTokens");
+  } finally {
+    await response.return();
+  }
 });

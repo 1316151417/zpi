@@ -13,10 +13,13 @@ function reply(text: string) {
     },
   );
 }
-async function host(fetch: typeof globalThis.fetch) {
+async function host(
+  fetch: typeof globalThis.fetch,
+  api: "openai-completions" | "anthropic-messages" = "openai-completions",
+) {
   const cwd = await directory();
   const modelRuntime = await ModelRuntime.create({ fetch });
-  const { provider, baseUrl, api, ...model } = fakeModel("https://example.invalid/v1");
+  const { provider, baseUrl, api: _, ...model } = fakeModel("https://example.invalid/v1");
   modelRuntime.registerProvider(provider, { baseUrl, api, apiKey: "test", models: [model] });
   const sessionManager = SessionManager.inMemory(cwd);
   const { session } = await createAgentSession({
@@ -37,6 +40,32 @@ async function collect(response: Query) {
   for await (const message of response) messages.push(message);
   return messages;
 }
+
+test("a borrowed query cannot promise request budgets controlled by its host", async () => {
+  const zpi = await host(async () => reply("unused"), "anthropic-messages");
+  const initial = zpi.session.thinkingLevel;
+  const configured = query({ prompt: "Hello", options: { zpi, maxThinkingTokens: 2048 } });
+  try {
+    await expect(configured.initializationResult()).rejects.toThrow("host-owned");
+  } finally {
+    await configured.return();
+  }
+  const response = query({ prompt: "Hello", options: { zpi } });
+  try {
+    await expect(response.setMaxThinkingTokens(2048)).rejects.toThrow("host-owned");
+    expect(zpi.session.thinkingLevel).toBe(initial);
+  } finally {
+    await response.return();
+  }
+});
+
+test("a completed query cannot change its borrowed session", async () => {
+  const zpi = await host(async () => reply("done"));
+  const response = query({ prompt: "Hello", options: { zpi } });
+  await collect(response);
+  await expect(response.setModel("fake")).rejects.toThrow("Query is closed");
+  await expect(response.setMaxThinkingTokens(0)).rejects.toThrow("Query is closed");
+});
 
 test.each([
   "completed close",

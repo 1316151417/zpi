@@ -105,6 +105,25 @@ function agentSkills(requested: string[], allowed: Options["skills"]) {
   return Array.isArray(allowed) ? requested.filter((name) => allowed.includes(name)) : requested;
 }
 
+function thinkingBudget(options: Options) {
+  return (
+    options.maxThinkingTokens ??
+    (options.thinking?.type === "enabled" ? options.thinking.budgetTokens : undefined)
+  );
+}
+
+function checkThinkingBudget(model: AgentSession["model"], level: AgentSession["thinkingLevel"]) {
+  // Adaptive and explicitly mapped reasoning settings own their request parameters.
+  if (
+    model.api !== "anthropic-messages" ||
+    level === "off" ||
+    model.compat?.forceAdaptiveThinking ||
+    model.reasoningConfig ||
+    typeof model.thinkingLevelMap?.[level] === "object"
+  )
+    throw new Error(`maxThinkingTokens is not supported by ${model.provider}/${model.id} (${model.api})`);
+}
+
 class AgentQuery implements Query {
   readonly [Symbol.toStringTag] = "AsyncGenerator";
   private options: Options;
@@ -207,6 +226,8 @@ class AgentQuery implements Query {
         throw new Error("A host-owned session requires sessionManager and modelRuntime");
       if (options.zpi.session.sessionId !== options.zpi.sessionManager.getSessionId())
         throw new Error("Host session and sessionManager identities do not match");
+      if (thinkingBudget(options) !== undefined)
+        throw new Error("Configure maxThinkingTokens when creating a host-owned SDK session");
       if (
         options.hooks ||
         options.allowedTools ||
@@ -385,9 +406,9 @@ class AgentQuery implements Query {
             typeof this.options.zpi?.requestOptions === "function"
               ? this.options.zpi.requestOptions()
               : this.options.zpi?.requestOptions;
-          const budget =
-            this.options.maxThinkingTokens ??
-            (this.options.thinking?.type === "enabled" ? this.options.thinking.budgetTokens : undefined);
+          const budget = thinkingBudget(this.options);
+          if (budget && this.session?.model.api === "anthropic-messages")
+            checkThinkingBudget(this.session.model, this.session.thinkingLevel);
           return budget && budget > 0
             ? {
                 ...request,
@@ -1091,18 +1112,22 @@ class AgentQuery implements Query {
     await this.abortCurrentInput();
     return undefined;
   }
-  async getContextUsage() {
+  private assertOpen() {
     if (this.closed || this.done) throw new Error("Query is closed");
-    await this.initialize();
     this.controller.signal.throwIfAborted();
+  }
+  async getContextUsage() {
+    this.assertOpen();
+    await this.initialize();
+    this.assertOpen();
     if (!this.session) throw new Error("Session unavailable");
     return this.session.getContextUsage();
   }
   async stopTask(taskId: string): Promise<void> {
     validateId(taskId, "task ID");
-    if (this.closed || this.done) throw new Error("Query is closed");
-    this.controller.signal.throwIfAborted();
+    this.assertOpen();
     await this.initialize();
+    this.assertOpen();
     if (this.owns) return this.tasks.stop(taskId, this.controller.signal);
     const port = this.options.zpi?.taskControl;
     if (!port) throw new Error("Host task control is not supported");
@@ -1110,23 +1135,33 @@ class AgentQuery implements Query {
     await port.stopTask(this.session.sessionId, taskId, this.controller.signal);
   }
   async setModel(model?: string): Promise<void> {
+    this.assertOpen();
     await this.initialize();
-    if (this.runtime && this.session) await this.session.setModel(await selectModel(this.runtime, model));
+    if (!this.runtime || !this.session) throw new Error("Session unavailable");
+    const next = await selectModel(this.runtime, model);
+    this.assertOpen();
+    if (thinkingBudget(this.options))
+      checkThinkingBudget(next, clampThinkingLevel(next, this.session.thinkingLevel));
+    await this.session.setModel(next);
   }
   async setMaxThinkingTokens(tokens: number | null): Promise<void> {
     if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < 0))
       throw new Error("Invalid maxThinkingTokens");
+    this.assertOpen();
     await this.initialize();
+    this.assertOpen();
     const session = this.session;
     if (!session) throw new Error("Session unavailable");
     if (!session.isIdle) throw new Error("Session busy");
-    if (tokens && session.model.api !== "anthropic-messages")
-      throw new Error(`maxThinkingTokens is not supported by ${session.model.api}`);
+    if (tokens && !this.owns)
+      throw new Error("Configure maxThinkingTokens when creating a host-owned SDK session");
     const maxThinkingTokens = tokens ?? undefined;
     const thinking: Options["thinking"] =
       tokens === 0 ? { type: "disabled" } : { type: "enabled", budgetTokens: maxThinkingTokens };
-    const level = thinkingLevel({ ...this.options, maxThinkingTokens, thinking });
-    session.setThinkingLevel(level === "off" ? level : clampThinkingLevel(session.model, level));
+    const requested = thinkingLevel({ ...this.options, maxThinkingTokens, thinking });
+    const level = requested === "off" ? requested : clampThinkingLevel(session.model, requested);
+    if (tokens) checkThinkingBudget(session.model, level);
+    session.setThinkingLevel(level);
     this.options.maxThinkingTokens = maxThinkingTokens;
     this.options.thinking = thinking;
   }
