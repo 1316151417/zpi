@@ -1,9 +1,8 @@
-import { readFile } from "node:fs/promises";
 import { contentText } from "@zpi-dev/ai";
 import {
   createBashTool,
   createCodingTools,
-  resolveToCwd,
+  replaceAllEdit,
   type ToolContext,
   type ToolDefinition,
 } from "@zpi-dev/coding-agent";
@@ -83,16 +82,11 @@ export function canonicalTools(
         new_string: Type.String(),
         replace_all: Type.Optional(Type.Boolean()),
       }),
-      execute: async (id, input, signal, update) => {
-        let oldText = input.old_string as string,
+      execute: (id, input, signal, update) => {
+        const oldText = input.old_string as string,
           newText = input.new_string as string;
-        if (input.replace_all) {
-          const source = await readFile(resolveToCwd(input.file_path as string, cwd), "utf8");
-          if (!source.includes(oldText)) throw new Error("old_string was not found");
-          newText = source.split(oldText).join(newText);
-          oldText = source;
-        }
-        return call("edit", id, { path: input.file_path, edits: [{ oldText, newText }] }, signal, update);
+        const edit = input.replace_all ? replaceAllEdit(oldText, newText) : { oldText, newText };
+        return call("edit", id, { path: input.file_path, edits: [edit] }, signal, update);
       },
     },
     {

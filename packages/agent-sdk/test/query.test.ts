@@ -31,6 +31,7 @@ import {
 } from "../src/index.ts";
 import { runtimeFor } from "../src/runtime.ts";
 import { projectKey } from "../src/session-store.ts";
+import { rewindFiles, sessionPath } from "../src/sessions.ts";
 import type { Options, SDKMessage, SDKResultMessage } from "../src/types.ts";
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -456,6 +457,35 @@ test("Edit replace_all reads and writes the same approved native file", async ()
   });
   expect(result(messages).permission_denials).toEqual([]);
   expect(await readFile(file, "utf8")).toBe("after after");
+});
+
+test("approved replace_all runs against the original bytes after validation and remains checkpointed", async () => {
+  const f = await fixture();
+  const file = join(f.dir, "sample.txt");
+  const original = "\ufeffold\r\nunchanged\nold\r";
+  await writeFile(file, original);
+  const canUseTool = vi.fn(async () => ({
+    behavior: "allow" as const,
+    updatedInput: { file_path: "sample.txt", old_string: "old", new_string: "$&\nline", replace_all: true },
+  }));
+  const messages = await requestTool(
+    {
+      ...f.options,
+      canUseTool,
+      enableFileCheckpointing: true,
+      disallowedTools: ["Edit(private.txt)"],
+    },
+    "Edit",
+    { file_path: "sample.txt", old_string: "old", new_string: "not approved" },
+  );
+  expect(canUseTool).toHaveBeenCalledOnce();
+  expect(result(messages).permission_denials).toEqual([]);
+  expect(await readFile(file, "utf8")).toBe("\ufeff$&\nline\r\nunchanged\n$&\nline\r");
+  const stored = SessionManager.open(sessionPath(result(messages).session_id, f.options.zpi));
+  const userId = messages.find((message) => message.type === "user")?.uuid;
+  if (!userId) throw new Error("Missing user message");
+  await rewindFiles(stored, userId);
+  expect(await readFile(file, "utf8")).toBe(original);
 });
 
 test("an unrelated command cannot auto-approve a file write", async () => {

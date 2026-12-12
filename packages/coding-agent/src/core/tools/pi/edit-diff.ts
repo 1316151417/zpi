@@ -157,14 +157,17 @@ export function applyReplacementsPreservingUnchangedLines(
 
     const groupStartOffset = baseLines[group.startLine].start;
     const groupEndOffset = baseLines[group.endLine - 1].end;
-    result += restoreLineEndings(
-      applyReplacements(
-        baseContent.slice(groupStartOffset, groupEndOffset),
-        group.replacements,
-        groupStartOffset,
-      ),
-      detectLineEnding(originalLines[group.startLine]),
+    const rewritten = applyReplacements(
+      baseContent.slice(groupStartOffset, groupEndOffset),
+      group.replacements,
+      groupStartOffset,
     );
+    const lines = group.endLine - group.startLine;
+    const breaks = lines - (/[\r\n]$/.test(originalLines[group.endLine - 1]) ? 0 : 1);
+    if (lines > 1 && (rewritten.match(/\n/g)?.length ?? 0) === breaks) {
+      let line = group.startLine;
+      result += rewritten.replace(/\n/g, () => detectLineEnding(originalLines[line++]));
+    } else result += restoreLineEndings(rewritten, detectLineEnding(originalLines[group.startLine]));
     originalLineIndex = group.endLine;
   }
   result += originalLines.slice(originalLineIndex).join("");
@@ -191,6 +194,14 @@ export interface FuzzyMatchResult {
 export interface Edit {
   oldText: string;
   newText: string;
+}
+
+// Only the SDK adapter can opt into replace_all. A model-supplied JSON property
+// must never disable the native tool's uniqueness check.
+const replaceAllMarker = Symbol("replace_all");
+export function replaceAllEdit(oldText: string, newText: string): Edit {
+  const edit = { oldText, newText, [replaceAllMarker]: true };
+  return edit;
 }
 
 export interface AppliedEditsResult {
@@ -290,7 +301,7 @@ function getNoChangeError(path: string, totalEdits: number): Error {
  * fuzzy matching, the operation runs in fuzzy-normalized content space and then
  * overlays those line-level changes onto the original content so unchanged line
  * blocks keep their original bytes. Supply originalContent to also preserve its
- * line endings; changed blocks use the ending of their first original line.
+ * line endings. Resized blocks inherit the ending of their first original line.
  */
 export function applyEditsToNormalizedContent(
   normalizedContent: string,
@@ -298,6 +309,14 @@ export function applyEditsToNormalizedContent(
   path: string,
   originalContent = normalizedContent,
 ): AppliedEditsResult {
+  if (edits.length === 1 && replaceAllMarker in edits[0]) {
+    const { oldText, newText } = edits[0];
+    if (!oldText) throw getEmptyOldTextError(path, 0, 1);
+    if (!originalContent.includes(oldText)) throw new Error("old_string was not found");
+    const newContent = originalContent.replaceAll(oldText, () => newText);
+    if (newContent === originalContent) throw getNoChangeError(path, 1);
+    return { baseContent: originalContent, newContent };
+  }
   const normalizedEdits = edits.map((edit) => ({
     oldText: normalizeToLF(edit.oldText),
     newText: normalizeToLF(edit.newText),
