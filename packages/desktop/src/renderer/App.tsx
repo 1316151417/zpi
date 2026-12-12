@@ -219,6 +219,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [taskMenuOpen, setTaskMenuOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const visibleMain = useRef<HTMLElement>(null);
   const [environmentOpen, setEnvironmentOpen] = useState(false);
   useEffect(() => {
     setEnvironmentOpen(false);
@@ -894,6 +895,7 @@ export function App() {
           />
         )}
         <main
+          ref={!settingsOpen && !mainHidden ? visibleMain : null}
           className={`main ${record?.draft ? "draft-main" : ""}`}
           hidden={mainHidden}
           onPointerDownCapture={() => selected && paneTask(markSessionRead(selected))}
@@ -1082,7 +1084,11 @@ export function App() {
                           !view.controls?.selectionValid
                         ) {
                           const { selected, views } = useStore.getState();
-                          if (selected === view.sessionId && !views.get(selected)?.controls?.selectionValid)
+                          if (
+                            visibleMain.current &&
+                            selected === view.sessionId &&
+                            !views.get(selected)?.controls?.selectionValid
+                          )
                             setModelOpen(true);
                           throw new Error("selection_required");
                         }

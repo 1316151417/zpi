@@ -1,5 +1,5 @@
 import { ChatComposer } from "@zpi-dev/ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { inputContext } from "./composer-context.ts";
 import { composerShortcutCommand } from "./composer-shortcuts.ts";
 import { ModelPerformance } from "./ModelPerformance.tsx";
@@ -24,6 +24,7 @@ export function SideChatPane({
   const settings = useStore((state) => state.settings);
   const suggestions = useStore((state) => state.suggestions.get(sessionId));
   const [modelOpen, setModelOpen] = useState(false);
+  const visiblePane = useRef<HTMLElement>(null);
   const running = view?.runs.find((run) => run.status === "running");
   const stop = () => {
     if (running) paneTask(window.zpi.abortRun({ sessionId, runId: running.runId }).then(unwrap));
@@ -35,7 +36,12 @@ export function SideChatPane({
       </div>
     );
   return (
-    <section className="side-chat-pane" aria-label="辅助对话" data-side-chat-session={sessionId}>
+    <section
+      ref={visible ? visiblePane : null}
+      className="side-chat-pane"
+      aria-label="辅助对话"
+      data-side-chat-session={sessionId}
+    >
       <SessionConversation
         view={view}
         suggestions={suggestions ?? []}
@@ -83,10 +89,18 @@ export function SideChatPane({
             onStop={stop}
             onSubmit={async (text, input, { draftRevision }) => {
               try {
-                const result = unwrap(await window.zpi.submitInput({ sessionId, text, ...input }));
-                if (result.confirmationRequired) return "confirmationRequired";
+                const result = await window.zpi.submitInput({ sessionId, text, ...input });
+                // A retained tab can be hidden while the request is in flight.
+                if (
+                  !result.ok &&
+                  result.error.code === "configuration" &&
+                  visiblePane.current &&
+                  !view.controls?.selectionValid &&
+                  !useStore.getState().views.get(sessionId)?.controls?.selectionValid
+                )
+                  setModelOpen(true);
+                if (unwrap(result).confirmationRequired) return "confirmationRequired";
               } catch (error) {
-                if (!view.controls?.selectionValid) setModelOpen(true);
                 report(error, { input: sessionId, revision: draftRevision });
                 throw error;
               }

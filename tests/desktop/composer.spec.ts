@@ -1003,6 +1003,25 @@ test("a late model error keeps the picker closed in the newly selected task", as
     await expect(editor).toHaveText("no model selected");
     await editor.press("Enter");
     await expect(page.locator(".model-menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByLabel("展开右侧栏", { exact: true }).click();
+    await page.locator(".pane-empty-launcher").getByRole("button", { name: "辅助对话", exact: true }).click();
+    const side = page.locator(".side-chat-pane");
+    const sideEditor = side.getByLabel("消息", { exact: true });
+    const main = page.locator("main").getByLabel("消息", { exact: true });
+    const resumeSide = await holdSubmitReceipt(app);
+    await sideEditor.fill("side draft");
+    await sideEditor.press("Enter");
+    await page.getByLabel("收起右侧栏", { exact: true }).click();
+    await main.focus();
+    await resumeSide.evaluate((resume) => resume());
+    await expect(side.locator('[role="alert"]')).toHaveCount(1);
+    await expect(page.locator(".model-menu")).toHaveCount(0);
+    await expect(main).toBeFocused();
+    await page.getByLabel("展开右侧栏", { exact: true }).click();
+    await expect(sideEditor).toHaveText("side draft");
+    await sideEditor.press("Enter");
+    await expect(page.locator(".model-menu")).toBeVisible();
   } finally {
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app.close()]);
   }
