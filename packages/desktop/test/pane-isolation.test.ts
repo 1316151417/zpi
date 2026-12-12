@@ -21,6 +21,7 @@ import {
   selectReviewSource,
   setPaneOpen,
   terminalExited,
+  terminalListeners,
   terminalOutput,
   togglePaneFullView,
   updatePaneFullView,
@@ -111,6 +112,7 @@ afterEach(() => {
   retainedSessionViews.clear();
   terminalOutput.clear();
   terminalExited.clear();
+  terminalListeners.clear();
   vi.unstubAllGlobals();
 });
 
@@ -206,6 +208,8 @@ it("routes delayed browser, HTML and terminal opens to their source task without
 it("updates inactive browser state and terminal output without revealing that task", async () => {
   await openBrowser();
   const id = usePane.getState().active ?? "";
+  bridge.createTerminal.mockResolvedValueOnce(ok({ id: "terminal-a", shell: "zsh" }));
+  await openTerminal("A");
   select("B");
   event({ type: "browser", state: browser(id, "https://example.test/next") });
   event({ type: "terminal", id: "terminal-a", data: "still running" });
@@ -579,9 +583,62 @@ it("reports cleanup failures separately after successful deletion and still clos
   });
   await expect(deleteSessionWithPanes("A")).resolves.toBeUndefined();
   expect(bridge.closeTerminal).toHaveBeenCalledTimes(1);
+  expect(visiblePaneTabs("A")).toEqual([]);
   expect(report).toHaveBeenCalledWith(
     expect.objectContaining({ message: expect.stringContaining("任务已删除") }),
   );
+});
+
+it("keeps a failed explicit close retryable but drops its late output after the owner is deleted", async () => {
+  await openTerminal("A");
+  const id = visiblePaneTabs("A")[0].id;
+  const output = vi.fn();
+  terminalListeners.set(id, output);
+  bridge.closeTerminal
+    .mockRejectedValueOnce(new Error("kill failed"))
+    .mockRejectedValueOnce(new Error("kill failed"));
+  await expect(closeTab(id)).rejects.toThrow("kill failed");
+  event({ type: "terminal", id, data: "still live" });
+  expect(visiblePaneTabs("A")[0]?.id).toBe(id);
+  expect(terminalOutput.get(id)).toBe("still live");
+  expect(output).toHaveBeenCalledOnce();
+  await deleteSessionWithPanes("A");
+  expect(report).toHaveBeenCalledOnce();
+  expect(visiblePaneTabs("A")).toEqual([]);
+  expect(usePane.getState().active).toBeUndefined();
+  expect(usePane.getState().recentClosed).toEqual([]);
+  expect(terminalListeners.has(id)).toBe(false);
+  event({ type: "terminal", id, data: "late" });
+  event({ type: "terminal", id, data: "exited", exited: true });
+  expect(terminalOutput.has(id)).toBe(false);
+  expect(terminalExited.has(id)).toBe(false);
+  expect(output).toHaveBeenCalledOnce();
+});
+
+it("ignores a failed orphan while another terminal awaits its own early output and exit", async () => {
+  const first = Promise.withResolvers<Result<{ id: string; shell: string }>>();
+  const second = Promise.withResolvers<Result<{ id: string; shell: string }>>();
+  bridge.createTerminal.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  bridge.closeTerminal.mockRejectedValueOnce(new Error("kill failed"));
+  const orphan = openTerminal("A");
+  const live = openTerminal("B");
+  await Promise.resolve();
+  expect(bridge.createTerminal).toHaveBeenCalledTimes(2);
+  await deleteSessionWithPanes("A");
+  event({ type: "terminal", id: "old", data: "before reply" });
+  first.resolve(ok({ id: "old", shell: "zsh" }));
+  await expect(orphan).rejects.toThrow("kill failed");
+  event({ type: "terminal", id: "old", data: "after failure" });
+  event({ type: "terminal", id: "live", data: "before reply" });
+  expect(terminalOutput.has("old")).toBe(false);
+  event({ type: "terminal", id: "old", data: "late exit", exited: true });
+  event({ type: "terminal", id: "live", data: " exited", exited: true });
+  second.resolve(ok({ id: "live", shell: "zsh" }));
+  await live;
+  expect(visiblePaneTabs("A")).toEqual([]);
+  expect(visiblePaneTabs("B")[0]?.id).toBe("live");
+  expect(terminalOutput).toEqual(new Map([["live", "before reply exited"]]));
+  expect(terminalExited).toEqual(new Set(["live"]));
 });
 
 it("disposes native panes whose creation finishes after their task is deleted", async () => {

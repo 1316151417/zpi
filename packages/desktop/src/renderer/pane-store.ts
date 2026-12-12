@@ -237,9 +237,22 @@ export function reorderPaneTab(id: string, targetId: string) {
 export const terminalOutput = new Map<string, string>();
 export const terminalExited = new Set<string>();
 export const terminalListeners = new Map<string, (event: Extract<PaneEvent, { type: "terminal" }>) => void>();
+const orphanedTerminals = new Set<string>();
 function clearTerminalState(id: string) {
   terminalOutput.delete(id);
   terminalExited.delete(id);
+  terminalListeners.delete(id);
+}
+async function closeTerminal(id: string, owner: string | undefined) {
+  if (ownerDeleted(owner)) {
+    // A failed kill leaves the PTY protecting its workspace until it exits.
+    // Drop only that owner's events, including those racing the close reply.
+    if (!terminalExited.has(id)) orphanedTerminals.add(id);
+    clearTerminalState(id);
+  }
+  unwrap(await window.zpi.closeTerminal(id));
+  orphanedTerminals.delete(id);
+  clearTerminalState(id);
 }
 export function listenPanes() {
   restorePane();
@@ -273,6 +286,10 @@ export function listenPanes() {
   });
   const offEvents = window.zpi.onPaneEvent((event) => {
     if (event.type === "terminal") {
+      if (orphanedTerminals.has(event.id)) {
+        if (event.exited) orphanedTerminals.delete(event.id);
+        return;
+      }
       terminalOutput.set(event.id, ((terminalOutput.get(event.id) ?? "") + event.data).slice(-524288));
       if (event.exited) terminalExited.add(event.id);
       terminalListeners.get(event.id)?.(event);
@@ -595,15 +612,7 @@ export async function openTerminal(sessionId: string, ownerSessionId = paneOwner
   const cwd = unwrap(await window.zpi.getWorkspaceInfo(sessionId)).cwd;
   if (ownerDeleted(ownerSessionId)) return;
   const created = unwrap(await window.zpi.createTerminal(sessionId));
-  if (ownerDeleted(ownerSessionId)) {
-    try {
-      unwrap(await window.zpi.closeTerminal(created.id));
-    } finally {
-      // This terminal never acquired a tab. Its output may arrive before the create reply.
-      clearTerminalState(created.id);
-    }
-    return;
-  }
+  if (ownerDeleted(ownerSessionId)) return closeTerminal(created.id, ownerSessionId);
   const title = terminalTitle(
     cwd,
     usePane
@@ -811,12 +820,17 @@ export async function deleteSessionWithPanes(sessionId: string) {
         ),
       ),
   );
-  const preferences = new Map(usePane.getState().preferences);
+  // A failed native close cannot leave a tab owned by a permanently deleted task.
+  const current = usePane.getState();
+  const tabs = current.tabs.filter((tab) => tabOwner(tab) !== sessionId);
+  const preferences = new Map(current.preferences);
   preferences.delete(sessionId);
   usePane.setState({
+    tabs,
     preferences,
-    recentClosed: usePane.getState().recentClosed.filter(({ tab }) => tabOwner(tab) !== sessionId),
+    recentClosed: current.recentClosed.filter(({ tab }) => tabOwner(tab) !== sessionId),
   });
+  if (tabs.length !== current.tabs.length) restorePane();
 }
 async function releaseSideChatTab(parent: string, child: string) {
   if (ownerDeleted(parent)) retainedSessionViews.delete(child);
@@ -841,10 +855,7 @@ export async function closeTab(id: string) {
       fileOpenVersions.set(`file:${tab.sessionId}:${tab.preview.path}`, ++fileOpenVersion);
     if (tab.type === "browser" && tab.fileKey) fileOpenVersions.set(tab.fileKey, ++fileOpenVersion);
   }
-  if (tab.type === "terminal") {
-    unwrap(await window.zpi.closeTerminal(id));
-    clearTerminalState(id);
-  }
+  if (tab.type === "terminal") await closeTerminal(id, tabOwner(tab));
   if (tab.type === "browser") unwrap(await window.zpi.closeBrowser(id));
   if (tab.type === "subagent") {
     subagentRequests.delete(tab.childSessionId);
