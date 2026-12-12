@@ -426,11 +426,18 @@ export class SqliteTranscriptStore implements TranscriptStore {
     withTransaction(this.db, () => {
       appendEntry(this.db, this.sessionId, entry);
       const messageID = this.latest(this.snapshot(), ["message"])?.messageId;
-      this.db
+      const promotion = this.db
         .prepare(`update session_input set status='promoted',promoted_message_id=?,promoted_sequence=(
         select coalesce(max(promoted_sequence),-1)+1 from session_input where session_id=?),time_updated=?
         where session_id=? and id=? and status='admitted'`)
         .run(messageID ?? entry.id, this.sessionId, Date.now(), this.sessionId, input);
+      // Imported history can carry IDs without admissions. If an admission
+      // exists, promotion and publication must succeed in the same transaction.
+      if (
+        !promotion.changes &&
+        this.db.prepare("select 1 from session_input where session_id=? and id=?").get(this.sessionId, input)
+      )
+        throw new Error("Input ID already consumed");
     });
   }
   /** Rewind a desktop run at its start marker. Keep native identities in the surviving prefix. */

@@ -116,6 +116,7 @@ export class AgentSession {
   private hooks: SessionHooks;
   private manager: SessionManager;
   private steering: UserMessage[] = [];
+  private activeInputIds = new Set<string>();
   private guidedRequest?: { model: Model; thinkingLevel: ThinkingLevel };
   private guideSelections = new WeakMap<UserMessage, GuideSelection>();
   private inboxInputs = new WeakSet<import("@zpi-dev/ai").UserMessage>();
@@ -1015,6 +1016,7 @@ export class AgentSession {
       ...(options.inputId ? { inputId: options.inputId } : {}),
     };
     this.active = "prompt";
+    if (input.inputId) this.activeInputIds.add(input.inputId);
     this.hooks.beginRun();
     this.performance.begin();
     this.abortRequested = false;
@@ -1077,6 +1079,7 @@ export class AgentSession {
         this.retryCurrentRequest = undefined;
         this.active = undefined;
         this.running = undefined;
+        this.activeInputIds.clear();
         const unconsumed = [input, ...this.steering, ...this.pendingMessages].flatMap((message) =>
           message.inputId && !this.inboxInputs.has(message) ? [message.inputId] : [],
         );
@@ -1125,13 +1128,17 @@ export class AgentSession {
     )
       throw new Error("Invalid steering input");
     if (this.active !== "prompt" || this.disposed || this.abortRequested) return false;
+    // Desktop may have admitted this ID before dispatch. Only reject an ID
+    // already accepted by this run, even after its message left the queue.
+    const inputId = options.inputId ?? randomUUID();
+    if (this.activeInputIds.has(inputId)) return false;
     const message: import("@zpi-dev/ai").UserMessage = {
       role: "user",
       content: options.images?.length
         ? [{ type: "text", text: withReferences(text, options.fileReferences) }, ...options.images]
         : withReferences(text, options.fileReferences),
       timestamp: Date.now(),
-      inputId: options.inputId ?? randomUUID(),
+      inputId,
       ...(options.userGuide ? { userGuide: options.userGuide } : {}),
     };
     if (options.fromInbox) this.inboxInputs.add(message);
@@ -1141,6 +1148,7 @@ export class AgentSession {
       // supplied to steer(queueOnly) is consumed only if the current turn continues.
       if (options.queueOnly && options.inputId) this.queuedFollowUps.add(message);
     }
+    this.activeInputIds.add(inputId);
     if (!options.queueOnly && options.selectForNextRequest)
       this.guideSelections.set(message, options.selectForNextRequest);
     (options.queueOnly ? this.pendingMessages : this.steering).push(message);
