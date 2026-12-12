@@ -69,6 +69,9 @@ export type SessionEntryInput = SessionEntry extends infer Entry
     ? Omit<Entry, keyof EntryBase>
     : never
   : never;
+
+class ActiveWriterError extends Error {}
+
 export class SessionManager {
   private header: SessionHeader;
   private store?: TranscriptStore;
@@ -77,6 +80,11 @@ export class SessionManager {
   private entries: SessionEntry[] = [];
 
   private storageError?: Error;
+  // A failed writer may still need to settle its queue or compaction. A second reader owns neither.
+  private get writableStore() {
+    if (this.storageError instanceof ActiveWriterError) throw this.storageError;
+    return this.store;
+  }
   private appendQueue: Promise<unknown> = Promise.resolve();
   private lastEntry?: SessionEntry;
   private appendListeners = new Set<(entry: SessionEntry) => void>();
@@ -109,7 +117,7 @@ export class SessionManager {
     manager.currentState = currentState;
     if (recover) {
       if (store instanceof SqliteTranscriptStore && recoverAssistantSteps(store.db, store.sessionId)) {
-        manager.storageError = new Error(
+        manager.storageError = new ActiveWriterError(
           "storage: Session has an active writer. Reopen it after the turn ends.",
         );
         return manager;
@@ -239,10 +247,10 @@ export class SessionManager {
     return join(agentDir, "tool-output", key);
   }
   async beginCompaction(id: string, trigger: "auto" | "manual" | "reactive", midTurn?: boolean) {
-    await this.store?.beginCompaction?.(id, trigger, midTurn);
+    await this.writableStore?.beginCompaction?.(id, trigger, midTurn);
   }
   async failCompaction(id: string, reason: string) {
-    await this.store?.failCompaction?.(id, reason);
+    await this.writableStore?.failCompaction?.(id, reason);
   }
   async prepareRequest(
     model: Pick<Model, "provider" | "id"> & Partial<Pick<Model, "api" | "compat">>,
@@ -250,13 +258,14 @@ export class SessionManager {
   ) {
     const projected = projectUserGuides(context.messages, model);
     if (projected !== context.messages) context = { ...context, messages: projected };
-    if (!this.store?.promptSnapshot) return context;
+    const store = this.writableStore;
+    if (!store?.promptSnapshot) return context;
     const prefix: SystemMessage[] = [];
     for (const message of context.messages) {
       if (message.role !== "system") break;
       prefix.push(message);
     }
-    const system = await this.store.promptSnapshot(
+    const system = await store.promptSnapshot(
       model.provider,
       model.id,
       prefix.map(({ role, content, cacheControl }) => ({
@@ -274,19 +283,19 @@ export class SessionManager {
     return { ...context, messages: [...messages, ...context.messages.slice(prefix.length)] };
   }
   async beginAssistantStep(message: import("@zpi-dev/ai").AssistantMessage) {
-    await this.store?.beginAssistantStep?.(message);
+    await this.writableStore?.beginAssistantStep?.(message);
   }
   async startAssistantTool(call: import("@zpi-dev/ai").ToolCall, index?: number) {
-    await this.store?.startAssistantTool?.(call, index);
+    await this.writableStore?.startAssistantTool?.(call, index);
   }
   async settleAssistantTool(result: import("@zpi-dev/ai").ToolResultMessage) {
-    await this.store?.settleAssistantTool?.(result);
+    await this.writableStore?.settleAssistantTool?.(result);
   }
   admitInput(message: import("@zpi-dev/ai").UserMessage, delivery: "startNow" | "guide" | "queue") {
-    this.store?.admitInput?.(message, delivery);
+    this.writableStore?.admitInput?.(message, delivery);
   }
   settleInputs(ids: readonly string[], status: "cancelled" | "discarded" | "failed", reason?: string) {
-    this.store?.settleInputs?.(ids, status, reason);
+    this.writableStore?.settleInputs?.(ids, status, reason);
   }
   discardResumedInputs() {
     if (this.storageError) throw this.storageError;
@@ -491,7 +500,7 @@ export class SessionManager {
     return this.append({ type: "message", message });
   }
   appendModelChange(provider: string, modelId: string): string {
-    if (this.store && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
+    if (this.writableStore && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
       if (!this.currentState) throw new Error("Indexed session requires current-state writer");
       this.currentState.setModel(provider, modelId);
       return "";
@@ -499,7 +508,7 @@ export class SessionManager {
     return this.append({ type: "model_change", provider, modelId });
   }
   appendThinkingLevelChange(thinkingLevel: ThinkingLevel): string {
-    if (this.store && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
+    if (this.writableStore && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
       if (!this.currentState) throw new Error("Indexed session requires current-state writer");
       this.currentState.setThinkingLevel(thinkingLevel);
       return "";
@@ -507,7 +516,7 @@ export class SessionManager {
     return this.append({ type: "thinking_level_change", thinkingLevel });
   }
   appendSessionInfo(name: string): string {
-    if (this.store && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
+    if (this.writableStore && !(this.store instanceof SqliteTranscriptStore && !this.currentState)) {
       if (!this.currentState) throw new Error("Indexed session requires current-state writer");
       this.currentState.setName(name);
       return "";

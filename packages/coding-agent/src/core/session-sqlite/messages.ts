@@ -135,11 +135,11 @@ export function writerFileId(db: DatabaseSync) {
   return id;
 }
 
-export interface ToolWriter {
+export interface AssistantWriter {
   messageId: string;
-  journalId: string;
-  ownerPid: number;
   fileId: string;
+  journalId?: string;
+  ownerPid?: number;
   checkpointId?: string;
 }
 
@@ -162,18 +162,12 @@ export function trackToolJournal(
     return;
   }
   if (!messageId || !Array.isArray(data.results) || data.results.length) return;
-  const writer: ToolWriter = {
-    messageId,
-    journalId: data.id,
-    ownerPid: process.pid,
-    fileId: writerFileId(db),
-    checkpointId: data.responseComplete === true ? entry.id : undefined,
-  };
+  const checkpoint = data.responseComplete === true ? entry.id : null;
   statement(
     db,
-    `update session_entry set data=? where id=? and session_id=?
-    and (json_type(data)='text' or ?)`,
-  ).run(JSON.stringify(writer), pendingWriteId(messageId), sessionId, writer.checkpointId ? 1 : 0);
+    `update session_entry set data=json_set(data,'$.journalId',?,'$.ownerPid',?,'$.checkpointId',?)
+    where id=? and session_id=? and (data->>'$.journalId' is null or ? is not null)`,
+  ).run(data.id, process.pid, checkpoint, pendingWriteId(messageId), sessionId, checkpoint);
 }
 
 function removeFinishedWrite(db: DatabaseSync, messageId: string) {
@@ -191,7 +185,7 @@ function removeFinishedWrite(db: DatabaseSync, messageId: string) {
     ).get(messageId)
   )
     return;
-  statement(db, "delete from session_entry where id=? and json_type(data)='text'").run(
+  statement(db, "delete from session_entry where id=? and data->>'$.journalId' is null").run(
     pendingWriteId(messageId),
   );
 }
@@ -204,15 +198,18 @@ function insertMessage(
   sessionId: string,
   time: number,
   data: object,
-  recoverable = false,
+  recoverable?: "user" | "assistant",
 ): string {
   if (recoverable)
     return withTransaction(db, () => {
       const id = insertMessage(db, sessionId, time, data);
+      // A snapshot can be taken after a tool starts but before its first journal record.
+      const marker: AssistantWriter | string =
+        recoverable === "assistant" ? { messageId: id, fileId: writerFileId(db) } : id;
       statement(
         db,
         "insert into session_entry (id,session_id,type,time_created,time_updated,data) values(?,?,'zpi/pending_write',?,?,?)",
-      ).run(pendingWriteId(id), sessionId, time, time, JSON.stringify(id));
+      ).run(pendingWriteId(id), sessionId, time, time, JSON.stringify(marker));
       return id;
     });
   const id = sortableId("msg");
@@ -331,7 +328,7 @@ function insertAssistantStep(db: DatabaseSync, sessionId: string, info: ReturnTy
       time: { created: info.time.created },
       zpi: { ...partial.zpi, writingPid: process.pid },
     },
-    true,
+    "assistant",
   );
   insertPart(db, sessionId, id, Date.now(), { type: "step-start" });
   return id;
@@ -557,7 +554,7 @@ export function writeMessage(
         ? visibility("agent_runtime", "system_reminder", false)
         : visibility("real_user", "user_prompt", true),
   };
-  const messageId = insertMessage(db, sessionId, timestamp, info, Boolean(unpublishedEntry));
+  const messageId = insertMessage(db, sessionId, timestamp, info, unpublishedEntry ? "user" : undefined);
   const blocks: Block[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
   for (const block of blocks) insertPart(db, sessionId, messageId, timestamp, nativePart(block, timestamp));
   return { role, messageId, ...(typeof content === "string" ? { stringContent: true } : {}) };

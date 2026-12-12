@@ -8,6 +8,7 @@ import { interruptedToolResult } from "../streaming-tool-journal.ts";
 import type { IndexedSessionEntry } from "../transcript-store.ts";
 import { entryKey, statement, withTransaction } from "./database.ts";
 import {
+  type AssistantWriter,
   currentSelection,
   decodeToolResult,
   type MessageReference,
@@ -18,7 +19,6 @@ import {
   restoreCheckpointTools,
   stageAssistantCompletion,
   type ToolResultParts,
-  type ToolWriter,
   touchSession,
   trackToolJournal,
   writeCompaction,
@@ -427,14 +427,15 @@ function publishInterruptedTool(db: DatabaseSync, sessionId: string, partId: str
   );
 }
 
-function pendingWrites(db: DatabaseSync, sessionId: string): (ToolWriter | string)[] {
+function pendingWrites(db: DatabaseSync, sessionId: string): (AssistantWriter | string)[] {
   return statement(db, "select data from session_entry where session_id=? and type='zpi/pending_write'")
     .all(sessionId)
     .map((row) => JSON.parse(String(row.data)));
 }
 
-function ownsWrite(db: DatabaseSync, writer: ToolWriter) {
-  return writer.fileId === writerFileId(db) && processIsAlive(writer.ownerPid);
+function ownsWrite(db: DatabaseSync, writer: AssistantWriter | undefined, nativePid?: number) {
+  const pid = writer?.ownerPid ?? nativePid;
+  return (!writer || writer.fileId === writerFileId(db)) && (pid === undefined || processIsAlive(pid));
 }
 
 /** Native recovery has already removed interrupted legacy (string) markers at this point. */
@@ -449,16 +450,17 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
     "select coalesce(data->>'$.messageId',data->>'$') from session_entry where session_id=? and type='zpi/pending_write'";
   const markers = pendingWrites(db, sessionId);
   if (!markers.length) return false;
-  const writers = new Map<string, ToolWriter>();
+  const writers = new Map<string, AssistantWriter>();
   const active = new Set<string>();
   for (const writer of markers) {
     if (typeof writer === "string") continue;
     writers.set(writer.messageId, writer);
-    if (ownsWrite(db, writer)) active.add(writer.messageId);
+    if (writer.ownerPid !== undefined && ownsWrite(db, writer)) active.add(writer.messageId);
   }
   // Older databases and steps without a tool journal only have per-message PID markers.
   function isActive(messageId: string, pid: number) {
-    if (!writers.has(messageId) && processIsAlive(pid)) active.add(messageId);
+    const writer = writers.get(messageId);
+    if (writer?.ownerPid === undefined && ownsWrite(db, writer, pid)) active.add(messageId);
     return active.has(messageId);
   }
   const unpublished = statement(
@@ -546,7 +548,7 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
           // Aborted declarations are dropped from provider context, orphaning completed tool effects.
           message: completed
             ? { ...completed, content: message.content }
-            : writer && message.content.some((block) => block.type === "toolCall")
+            : writer?.journalId && message.content.some((block) => block.type === "toolCall")
               ? { ...message, stopReason: "toolUse" }
               : { ...message, stopReason: "aborted", errorMessage: "Assistant step interrupted" },
         },
