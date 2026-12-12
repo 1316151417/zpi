@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { chunk, fakeModel } from "../../../tests/fake-server.ts";
 import { directory } from "../../coding-agent/test/helpers/session-fixture.ts";
 import { type Options, type Query, query, type SDKMessage } from "../src/index.ts";
+import { runtimeFor } from "../src/runtime.ts";
 
 function reply(api = "openai-completions") {
   const output = [
@@ -40,6 +41,31 @@ async function collect(response: Query) {
   for await (const message of response) messages.push(message);
   return messages;
 }
+
+test.each([
+  ["custom provider", "user"],
+  ["host runtime", "user"],
+  ["environment", "env"],
+  ["environment alongside a custom provider", "env"],
+])("initialization reports a consistent credential source for %s", async (source, expected) => {
+  const config = await options(async () => reply());
+  if (source === "host runtime") {
+    config.zpi = { agentDir: config.cwd, modelRuntime: await runtimeFor(config) };
+  } else if (source.startsWith("environment")) {
+    config.model = "anthropic/environment-model";
+    config.env = { ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: "https://example.invalid" };
+    if (source === "environment") config.zpi = { ...config.zpi, providers: undefined };
+  }
+  const response = query({ prompt: "Hello", options: config });
+  try {
+    const init = await response.initializationResult();
+    const first = await response.next();
+    expect(init.account.apiKeySource).toBe(expected);
+    expect(first.value).toMatchObject({ type: "system", subtype: "init", apiKeySource: expected });
+  } finally {
+    await response.return();
+  }
+});
 
 test("a busy thinking budget change leaves the pending and following turns unchanged", async () => {
   const fetch = vi.fn(async () => reply());

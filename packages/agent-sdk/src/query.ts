@@ -109,6 +109,7 @@ class AgentQuery implements Query {
   private session?: AgentSession;
   private manager?: SessionManager;
   private runtime?: ModelRuntime;
+  private apiKeySource: "user" | "env" = "env";
   private loader?: ResourceLoader;
   private initialized?: Promise<void>;
   private producing?: Promise<void>;
@@ -440,6 +441,9 @@ class AgentQuery implements Query {
       this.session = created.session;
     }
     if (this.owns) this.unsubscribe = this.session.subscribe((event) => this.observe(event));
+    const { modelRuntime, providers } = options.zpi ?? {};
+    this.apiKeySource =
+      modelRuntime || (providers && Object.hasOwn(providers, this.session.model.provider)) ? "user" : "env";
     this.push({
       type: "system",
       subtype: "init",
@@ -448,7 +452,7 @@ class AgentQuery implements Query {
       cwd: this.manager.getCwd(),
       model: this.session.model.id,
       tools: this.session.state.tools.map((tool) => tool.name),
-      apiKeySource: options.zpi?.providers || options.zpi?.modelRuntime ? "user" : "env",
+      apiKeySource: this.apiKeySource,
       claude_code_version: `zpi/${sdkVersion}`,
       mcp_servers: [],
       slash_commands: this.session.listCommands().map((command) => command.name),
@@ -1148,7 +1152,7 @@ class AgentQuery implements Query {
       commands: await this.supportedCommands(),
       models: await this.supportedModels(),
       agents: await this.supportedAgents(),
-      account: { apiKeySource: this.options.zpi?.modelRuntime ? "user" : "env" },
+      account: { apiKeySource: this.apiKeySource },
     };
   }
   async rewindFiles(id: string, options: { dryRun?: boolean } = {}) {
