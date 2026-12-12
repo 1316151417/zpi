@@ -106,9 +106,8 @@ export const questionDrafts = new Map<string, QuestionDraft>();
 function retainQuestionDraft(id: string, requestId?: string) {
   if (questionDrafts.get(id)?.requestId !== requestId) questionDrafts.delete(id);
 }
-drafts.subscribe((id) => {
-  const draft = drafts.get(id);
-  if (!draft || !draftLoaded.has(id)) return;
+drafts.subscribe((id, persistentChange) => {
+  if (!persistentChange || !draftLoaded.has(id)) return;
   const revision = (draftRevisions.get(id) ?? 0) + 1;
   draftRevisions.set(id, revision);
   draftSaving.add(id);

@@ -571,7 +571,7 @@ export class StateStore {
     this.transaction("draft.save", taskId, () => {
       this.db
         .prepare(`INSERT INTO drafts(task_id,revision,data) VALUES (?,?,?) ON CONFLICT(task_id)
-        DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision >= drafts.revision`)
+        DO UPDATE SET revision=excluded.revision,data=excluded.data WHERE excluded.revision > drafts.revision`)
         .run(taskId, value.revision, encode(value));
     });
   }

@@ -811,6 +811,94 @@ it.each([false, true])(
   },
 );
 
+it("returns the committed draft and its attachment even when the cache cannot be unmarked", async () => {
+  const gate = deferred();
+  const f = await fixture(async (_body, response) => {
+    await gate.promise;
+    if (!response.destroyed) done(response);
+  });
+  const id = (await f.host.createSession(f.a.id)).id;
+  try {
+    await f.host.submitInput({ sessionId: id, text: "hold" });
+    await expect.poll(() => f.server.requests.length).toBe(1);
+    const file = await f.host.importAttachment(id, "note.txt", Buffer.from("attachment body"));
+    const receipt = await f.host.submitInput({
+      sessionId: id,
+      text: "keep this input",
+      attachments: [file.id],
+    });
+    if (!("queueItemId" in receipt) || !receipt.queueItemId) throw new Error("missing queue receipt");
+    const release = vi
+      .spyOn(f.host.attachments, "markQueued")
+      .mockRejectedValueOnce(new Error("cache release failed"));
+    const edited = await f.host.editQueuedInput(id, receipt.queueItemId);
+    expect(release).toHaveBeenCalledExactlyOnceWith(id, [file.id], false);
+    expect(edited.item.attachments).toEqual([file]);
+    expect(edited.draft).toMatchObject({ text: "keep this input", revision: 1 });
+    expect(f.host.drafts.get(id)).toEqual(edited.draft);
+    expect(f.host.inputQueue.get(id).items).toEqual([]);
+    expect(f.settings.state.getQueue(id)?.items).toEqual([]);
+    expect((await f.host.attachments.load(id, [file.id])).fileContext).toContain("attachment body");
+    expect(await readFile(join(f.dir, "agent", "logs", "error.log"), "utf8")).toContain(
+      "cache release failed",
+    );
+    gate.resolve();
+    await expect.poll(() => f.host.activeRuns.size).toBe(0);
+    expect(f.server.requests).toHaveLength(1);
+  } finally {
+    gate.resolve();
+  }
+});
+
+it.each(["remove", "clear", "archive"] as const)(
+  "reports attachment cleanup errors after %s without undoing the receipt",
+  async (action) => {
+    const report = vi.fn();
+    const failure = new Error("cache cleanup failed");
+    let running = true;
+    const queue = new SessionInputQueue(
+      queueRuntime({
+        running: () => running,
+        discard: vi.fn().mockRejectedValue(failure),
+        report,
+      }),
+    );
+    const receipt = await queue.submit({ sessionId: "s", text: "discard" });
+    if (!("queueItemId" in receipt) || !receipt.queueItemId) throw new Error("missing queue receipt");
+    running = false;
+    if (action === "archive") await queue.archive("s", () => {});
+    if (action === "remove") await queue.remove("s", receipt.queueItemId);
+    if (action === "clear") {
+      queue.restore("s", queue.get("s"));
+      await expect(queue.submit({ sessionId: "s", text: "instead" }, "clear")).resolves.toEqual({
+        runId: "accepted",
+      });
+    }
+    expect(queue.get("s").items).toEqual([]);
+    expect(report).toHaveBeenCalledExactlyOnceWith("s", failure);
+  },
+);
+
+it("preserves the enqueue error when releasing its attachment also fails", async () => {
+  const report = vi.fn();
+  const failure = new Error("cache cleanup failed");
+  const queue = new SessionInputQueue(
+    queueRuntime({
+      running: () => true,
+      retain: async (_id, _item, keep) => {
+        if (!keep) throw failure;
+      },
+      save: () => {
+        throw new Error("enqueue failed");
+      },
+      report,
+    }),
+  );
+  await expect(queue.submit({ sessionId: "s", text: "retry" })).rejects.toThrow("enqueue failed");
+  expect(queue.get("s").items).toEqual([]);
+  expect(report).toHaveBeenCalledExactlyOnceWith("s", failure);
+});
+
 it("rolls back draft and queue changes if editing a queued input cannot be persisted", async () => {
   const gate = deferred();
   const f = await fixture(async (body, response) => {

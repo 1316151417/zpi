@@ -142,7 +142,7 @@ export class SessionInputQueue {
             autoDrain: true,
           });
           if (updated && disposition === "clear")
-            for (const item of queue.items) await this.runtime.discard(id, item).catch(() => {});
+            for (const item of queue.items) await this.releaseAttachments(id, item);
         }
         return result;
       }
@@ -167,7 +167,7 @@ export class SessionInputQueue {
         const current = this.get(id);
         this.commit(id, { ...current, items: [...current.items, item] });
       } catch (error) {
-        await this.runtime.retain(id, item, false);
+        await this.releaseAttachments(id, item, true);
         throw error;
       }
       if (steer) this.offerGuide(id, item, steer);
@@ -205,6 +205,15 @@ export class SessionInputQueue {
     if (item.state !== "queued") throw new Error("busy: 待发送消息正在提交");
     return item;
   }
+  // Cache metadata cannot undo a durable withdrawal or replace the original save error.
+  private async releaseAttachments(id: string, item: QueuedInput, keep = false): Promise<void> {
+    try {
+      if (keep) await this.runtime.retain(id, item, false);
+      else await this.runtime.discard(id, item);
+    } catch (error) {
+      this.runtime.report?.(id, error);
+    }
+  }
   remove(id: string, itemId: string, edit = false): Promise<QueuedInput> {
     return this.serial(id, async () => {
       const item = this.item(id, itemId),
@@ -214,8 +223,7 @@ export class SessionInputQueue {
         { ...queue, items: queue.items.filter((item) => item.id !== itemId) },
         edit ? item : undefined,
       );
-      if (edit) await this.runtime.retain(id, item, false);
-      else await this.runtime.discard(id, item).catch(() => {});
+      await this.releaseAttachments(id, item, edit);
       return item;
     });
   }
@@ -318,7 +326,7 @@ export class SessionInputQueue {
       const items = this.get(id).items;
       await persist();
       this.commit(id, { items: [], autoDrain: false });
-      for (const item of items) await this.runtime.discard(id, item).catch(() => {});
+      for (const item of items) await this.releaseAttachments(id, item);
     });
   }
   async close(): Promise<void> {

@@ -648,6 +648,35 @@ it("a failed quit flush keeps the draft dirty so the next attempt can retry", as
   f.unsubscribe();
 });
 
+it("does not overwrite a withdrawn draft with an error-only notification or its dismissal", async () => {
+  const f = await setup();
+  const id = f.session.id;
+  await f.store.selectSession(id);
+  vi.useFakeTimers();
+  const draft = f.store.drafts.get(id);
+  if (!draft) throw new Error("draft missing");
+  const failed = { ...draft, error: "receipt unavailable" };
+  f.store.drafts.set(id, failed);
+  expect(f.store.drafts.get(id)?.error).toBe(failed.error);
+  await vi.advanceTimersByTimeAsync(200);
+  f.store.drafts.set(id, { ...draft, pending: 1, warnings: ["checking"] });
+  await f.beforeQuit();
+  expect(f.bridge.saveDraft).not.toHaveBeenCalled();
+  f.store.drafts.set(id, { ...draft, text: "恢复" });
+  await f.beforeQuit();
+  expect(f.bridge.saveDraft.mock.calls[0]).toEqual([
+    id,
+    expect.objectContaining({ text: "恢复", revision: 1 }),
+  ]);
+  f.store.drafts.set(id, { ...draft, text: "恢复", selection: [1, 2] });
+  await f.beforeQuit();
+  expect(f.bridge.saveDraft.mock.calls[1]).toEqual([
+    id,
+    expect.objectContaining({ selection: [1, 2], revision: 2 }),
+  ]);
+  f.unsubscribe();
+});
+
 it("typing batches draft writes and hiding or closing the window flushes the latest text", async () => {
   const f = await setup();
   await f.store.selectSession(f.session.id);

@@ -2,6 +2,27 @@ import { expect, it, vi } from "vitest";
 import { DraftStore } from "../src/main/draft-store.ts";
 import { StateStore } from "../src/main/state-store.ts";
 
+it("does not overwrite a queue withdrawal with a late renderer save of the same revision", () => {
+  const state = new StateStore(":memory:");
+  try {
+    state.upsertTask({ id: "task", title: "Task", projectId: null, createdAt: 1, updatedAt: 1 });
+    const store = new DraftStore(state);
+    const value = {
+      text: "taken from queue",
+      fileReferences: [],
+      selection: [0, 0] as [number, number],
+      revision: 1,
+    };
+    store.save("task", value);
+    store.save("task", { ...value, text: "" });
+    expect(store.get("task")).toEqual(value);
+    store.save("task", { ...value, text: "newer", revision: 2 });
+    expect(store.get("task").text).toBe("newer");
+  } finally {
+    state.close();
+  }
+});
+
 it("persists draft selection and revisions, rejects stale writes, and deletes current state", () => {
   const state = new StateStore(":memory:");
   try {

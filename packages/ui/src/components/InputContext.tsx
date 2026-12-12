@@ -19,7 +19,7 @@ export interface ComposerDraft {
 export class ComposerDraftStore extends Map<string, ComposerDraft> {
   readonly submitting = new Set<string>();
   readonly histories = new Map<string, EditorHistory>();
-  private listeners = new Set<(id: string) => void>();
+  private listeners = new Set<(id: string, persistentChange: boolean) => void>();
   private contentRevisions = new Map<string, number>();
   private errorVersions = new Map<string, number>();
   errorVersion(id: string): number {
@@ -36,7 +36,7 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
     }
     return history;
   }
-  subscribe(listener: (id: string) => void): () => void {
+  subscribe(listener: (id: string, persistentChange: boolean) => void): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -53,18 +53,25 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
     const previous = this.get(id);
     // Clearing and reporting an identical error can be batched into one React render.
     if (draft.error && draft.error !== previous?.error) this.errorVersions.set(id, this.errorVersion(id) + 1);
-    if (
+    const textChanged =
       !previous ||
       previous.text !== draft.text ||
       JSON.stringify(previous.fileReferences) !== JSON.stringify(draft.fileReferences) ||
-      JSON.stringify(previous.selections) !== JSON.stringify(draft.selections) ||
+      JSON.stringify(previous.selections) !== JSON.stringify(draft.selections);
+    if (
+      textChanged ||
       // Attachments are part of the draft; late submit results must see them as a newer revision.
       JSON.stringify(previous.attachments.map((attachment) => attachment.id)) !==
         JSON.stringify(draft.attachments.map((attachment) => attachment.id))
     )
       this.contentRevisions.set(id, this.revision(id) + 1);
     super.set(id, draft);
-    for (const listener of this.listeners) listener(id);
+    // Notices, pending imports and attachment metadata are not part of a saved text draft.
+    const persistentChange =
+      textChanged ||
+      previous.selection?.[0] !== draft.selection?.[0] ||
+      previous.selection?.[1] !== draft.selection?.[1];
+    for (const listener of this.listeners) listener(id, persistentChange);
     return this;
   }
   override delete(id: string): boolean {
@@ -72,7 +79,7 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
     this.histories.delete(id);
     this.contentRevisions.delete(id);
     this.errorVersions.delete(id);
-    for (const listener of this.listeners) listener(id);
+    for (const listener of this.listeners) listener(id, false);
     return deleted;
   }
 }
