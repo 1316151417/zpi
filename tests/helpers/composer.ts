@@ -1,5 +1,10 @@
 import type { Page } from "@playwright/test";
 import { expect } from "@playwright/test";
+export async function addProjectDraft(page: Page, name = "project") {
+  await page.getByRole("button", { name: "添加项目", exact: true }).click();
+  // The previous draft stays editable while Electron creates and selects the project's first task.
+  await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText(name);
+}
 export async function create(page: Page) {
   await page.locator(".sidebar-global").getByRole("button", { name: "新建任务", exact: true }).click();
   await expect(page.locator("main .draft-greeting")).toBeVisible();

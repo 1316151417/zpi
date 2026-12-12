@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -23,7 +24,7 @@ test("an absolute Java link outside the task workspace can be sent, while a rela
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     const composer = page.getByLabel("消息", { exact: true });
     const text = `[BasicMetric.java](<${path}>) 看看这个文件`;
     await composer.fill(text);

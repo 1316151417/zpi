@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -65,7 +66,7 @@ test("Office, PDF and media cards preview actual existing files without turn cha
       packaged: Boolean(process.env.ZPI_TEST_PACKAGED_APP),
     });
     const page = await app.firstWindow();
-    await page.getByLabel("添加项目", { exact: true }).first().click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("预览已有文件");
     await editor.press("Enter");

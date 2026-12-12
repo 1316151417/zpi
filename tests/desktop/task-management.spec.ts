@@ -7,6 +7,7 @@ import { parseSessionLocator } from "@zpi-dev/coding-agent";
 import sharp from "sharp";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { testStorageDirectory } from "../helpers/storage.ts";
 import { expect, test } from "../helpers/test.ts";
@@ -54,7 +55,7 @@ test("running task menu, directory actions, Escape dismissal/IME priority and ar
       });
       if (!saved.ok) throw new Error(saved.error.message);
     });
-    await page.getByLabel("添加项目", { exact: true }).first().click();
+    await addProjectDraft(page, "中文 项目");
     await expect(editor(page)).toBeFocused();
     await openMenu(page);
     await expect(page.getByRole("menuitem")).toHaveText(["Finder", "用其他应用打开", "复制路径"]);

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -29,7 +30,7 @@ test("interactive: source comments accept typing in a focused native window", as
     await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
     const main = page.locator("main");
     const composer = main.getByLabel("消息", { exact: true });
-    await page.getByLabel("添加项目", { exact: true }).first().click();
+    await addProjectDraft(page);
     await composer.fill("显示文件");
     await composer.press("Enter");
     await expect(main.getByTestId("run").last()).toHaveAttribute("data-status", "completed");

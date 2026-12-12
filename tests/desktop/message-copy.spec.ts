@@ -5,6 +5,7 @@ import type { ElectronApplication, Locator } from "@playwright/test";
 import sharp from "sharp";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -100,7 +101,7 @@ test("message context menus copy a complete link and target the displayed image 
       expect(copiedSrc).toBe(await image.evaluate((element: HTMLImageElement) => element.currentSrc));
     };
 
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("添加上下文", { exact: true }).click();
     await page.getByRole("option", { name: "附件", exact: true }).click();
     await expect(page.locator(".composer .image-chip img")).toHaveCount(1);

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -163,7 +164,7 @@ for (const target of ["main", "side"] as const) {
       app = await launchDesktop({ dir, url: server.url, project });
       const page = await app.firstWindow();
       const main = page.locator("main");
-      await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+      await addProjectDraft(page);
       await main.getByLabel("消息", { exact: true }).fill("显示文件");
       await main.getByLabel("发送", { exact: true }).click();
       await expect(main.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
@@ -287,7 +288,7 @@ test("text preview menu reflects wrap state, copies exact paths and dismisses on
   try {
     app = await launchDesktop({ dir, url: server.url, project });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("显示文件");
     await page.getByLabel("发送", { exact: true }).click();
     await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");

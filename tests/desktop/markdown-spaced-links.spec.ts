@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -41,7 +42,7 @@ test("spaced Markdown file links open the actual file in chat, previews and the 
     const page = await app.firstWindow();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.evaluate(async () => {
       const projects = await window.zpi.listProjects();
       if (!projects.ok) throw new Error(projects.error.message);

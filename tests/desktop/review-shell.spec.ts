@@ -5,6 +5,7 @@ import sharp from "sharp";
 import { runGit } from "../../packages/desktop/src/main/workspace-files.ts";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -37,7 +38,7 @@ test("review tabs support overview, closure restoration and complete-view conver
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1512, 893));
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     const composer = page.getByLabel("消息", { exact: true });
     // 等待项目草稿初始化完成；迟到的快照会覆盖过早填写的测试输入。
     await expect(composer).toBeFocused();
@@ -157,7 +158,7 @@ test("full-view tabs preserve the draft editor and its attachments at different 
   try {
     app = await launchDesktop({ dir, project, images: [image], url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     const input = page.locator(".main .composer");
     await expect(editor).toBeFocused();

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -62,7 +63,7 @@ test("expanding a streaming Markdown write keeps the conversation footer near th
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("生成排查说明");
     await page.getByLabel("发送", { exact: true }).click();
     const write = page.locator('[data-tool-name="write"]');
@@ -163,7 +164,7 @@ test("streaming Markdown previews wrap prose and inline code while wide blocks s
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(920, 760));
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("生成预览");
     await page.getByLabel("发送", { exact: true }).click();
     await page.locator('[data-tool-name="write"] .tool-file-chip').click();
@@ -360,7 +361,7 @@ test("write previews hide partial parameters and show streamed content and the f
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("验证流式参数展示");
     await page.getByLabel("发送", { exact: true }).click();
     const write = page.locator('[data-tool-name="write"]');

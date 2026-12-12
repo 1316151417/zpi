@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expectZCodeSystemFont } from "../helpers/rendered-fonts.ts";
 import { expect, test } from "../helpers/test.ts";
@@ -351,7 +352,7 @@ test("tasks appear in one section and return to their original group after unpin
         await expect(taskName(section)).toHaveCount(section === group ? 1 : 0);
       }
     };
-    await page.getByLabel("添加项目", { exact: true }).click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("项目任务");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
@@ -580,7 +581,7 @@ test("project hover backgrounds center folder icons, titles and actions alongsid
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByLabel("添加项目", { exact: true }).click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("项目任务");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");

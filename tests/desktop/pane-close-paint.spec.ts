@@ -7,6 +7,7 @@ import sharp from "sharp";
 import type { PaneTab } from "../../packages/desktop/src/renderer/pane-store.ts";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -230,7 +231,7 @@ async function withWorkspace(
     await page.reload();
     await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
     if (scenario === "side-chat-loading") await holdSideChatCreation(app);
-    await button(page, "添加项目").click();
+    await addProjectDraft(page, "files");
     for (const title of ["First paint check", "Second paint check"]) {
       await button(page, "新建任务").first().click();
       await expect(editor(page)).toBeFocused();

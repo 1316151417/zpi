@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { runGit } from "../../packages/desktop/src/main/workspace-files.ts";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -53,7 +54,7 @@ test("review matches source menu, compact collapsible rows, find, context action
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900));
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("write notes");
     await page.getByLabel("发送", { exact: true }).click();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
@@ -200,7 +201,7 @@ test("modified Java review retains ZCode's real expandable leading, middle and t
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1512, 893));
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("review context");
     await page.getByLabel("发送", { exact: true }).click();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");

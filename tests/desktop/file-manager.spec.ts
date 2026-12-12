@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { ElectronApplication, Locator, Page } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -231,7 +232,7 @@ test("file launcher, preview/navigation layout, search, Git filtering, refresh a
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000));
-    await page.getByLabel("添加项目", { exact: true }).click();
+    await addProjectDraft(page);
     await page.getByLabel("展开右侧栏", { exact: true }).click();
     const pane = page.locator(".right-pane");
     const launcher = pane.locator(".pane-empty-launcher");

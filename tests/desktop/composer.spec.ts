@@ -5,7 +5,7 @@ import type { ElectronApplication } from "@playwright/test";
 import sharp from "sharp";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
-import { clipboardText, select } from "../helpers/composer.ts";
+import { addProjectDraft, clipboardText, select } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
@@ -22,7 +22,7 @@ test("add panel shares the composer width, lists files and preserves the inserti
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByLabel("添加项目", { exact: true }).click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     const add = page.getByRole("button", { name: "添加上下文", exact: true });
     const panel = page.getByRole("listbox", { name: "添加上下文", exact: true });
@@ -154,7 +154,7 @@ for (const pane of ["main", "side"] as const) {
       app = await launchDesktop({ dir, project, images, url: server.url });
       const page = await app.firstWindow();
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000));
-      await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+      await addProjectDraft(page);
       const main = page.locator("main");
       await main.getByLabel("消息", { exact: true }).fill("主问题");
       await main.getByLabel("发送", { exact: true }).click();
@@ -364,7 +364,7 @@ test("mixed file attachments work through picker, paste and drop, and file menti
   try {
     app = await launchDesktop({ dir, project, images: files, url: server.url });
     const page = await app.firstWindow();
-    await page.getByLabel("添加项目", { exact: true }).click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     await page.getByRole("button", { name: "添加上下文", exact: true }).click();
     await page.getByRole("option", { name: "附件", exact: true }).click();

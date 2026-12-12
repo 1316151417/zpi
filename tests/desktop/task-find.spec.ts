@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
-import { create, select } from "../helpers/composer.ts";
+import { addProjectDraft, create, select } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
@@ -371,7 +371,7 @@ test("file scope searches lazy patches across files, highlights split diffs and 
   try {
     app = await launchDesktop({ dir, url: server.url, project });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("更新两个文件");
     await editor.press("Enter");

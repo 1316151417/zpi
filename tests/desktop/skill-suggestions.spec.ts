@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -111,7 +112,7 @@ test("skills preserve names beside long descriptions and match ZCode icons, sear
   try {
     app = await launchDesktop({ dir, project: cwd, url: server.url });
     let page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page, "workspace");
     await page.getByRole("button", { name: "收起项目 workspace", exact: true }).hover();
     await page.getByRole("button", { name: "新建任务 workspace", exact: true }).click();
     const sessionId = () =>

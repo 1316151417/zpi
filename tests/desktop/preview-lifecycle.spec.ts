@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -39,7 +40,7 @@ test("references from earlier assistant segments produce one card below the fina
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByLabel("添加项目", { exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("检查");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
@@ -99,7 +100,7 @@ test("delayed file checks stay with their task, stable projections share checks 
         return result;
       });
     });
-    await page.getByLabel("添加项目", { exact: true }).first().click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("A");
     await editor.press("Enter");
@@ -194,7 +195,7 @@ test("rewind removes old turn cards and failed change reads suppress only gated 
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByLabel("添加项目", { exact: true }).first().click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("生成");
     await editor.press("Enter");

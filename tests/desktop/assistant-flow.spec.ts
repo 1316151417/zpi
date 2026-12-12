@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -46,7 +47,7 @@ test("assistant prose stays in order with reasoning and tools, then only the las
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     let page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     await page.getByLabel("消息", { exact: true }).fill("检查说明");
     await page.getByLabel("发送", { exact: true }).click();
     let run = page.getByTestId("run");
@@ -151,7 +152,7 @@ for (const ending of ["completed", "aborted", "error"] as const) {
     try {
       app = await launchDesktop({ dir, project, url: server.url });
       let page = await app.firstWindow();
-      await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+      await addProjectDraft(page);
       await page.getByLabel("消息", { exact: true }).fill("检查说明");
       await page.getByLabel("发送", { exact: true }).click();
       let run = page.getByTestId("run");

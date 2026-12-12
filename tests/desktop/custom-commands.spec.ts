@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -99,7 +100,7 @@ test("slash searches start at the first visible option and omit empty groups", a
     }
     app = await launchDesktop({ dir, project, url: "" });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     const panel = page.getByRole("listbox", { name: "指令", exact: true });
     const selected = panel.getByRole("option", { selected: true }).locator("strong");
@@ -143,7 +144,7 @@ test("project commands appear in slash picker, insert without sending, and execu
   try {
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await addProjectDraft(page);
     const editor = page.getByLabel("消息", { exact: true });
     await page.getByRole("button", { name: "收起项目 project", exact: true }).hover();
     await page.getByRole("button", { name: "新建任务 project", exact: true }).click();
