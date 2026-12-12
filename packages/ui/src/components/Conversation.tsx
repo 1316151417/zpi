@@ -2823,6 +2823,12 @@ export function ChatComposer({
           }}
           onKeyDown={(e) => {
             const isComposing = composing.current || e.nativeEvent.isComposing || e.keyCode === 229;
+            const plainEnter =
+              e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !isComposing;
+            if (plainEnter && e.repeat) {
+              e.preventDefault();
+              return;
+            }
             if (!isComposing && (fileQuery || inputQuery)) {
               const options = fileQuery ? fileOptions : matches;
               if (e.key === "Escape") {
@@ -2842,11 +2848,7 @@ export function ChatComposer({
                 });
                 return;
               }
-              if (
-                options.length &&
-                ((e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) ||
-                  e.key === "Tab")
-              ) {
+              if (options.length && (plainEnter || e.key === "Tab")) {
                 e.preventDefault();
                 if (fileQuery) chooseFileOption();
                 else {
@@ -2888,7 +2890,7 @@ export function ChatComposer({
               textarea.current?.setSelectionRange(text.length, text.length);
               return;
             }
-            if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !isComposing) {
+            if (plainEnter) {
               e.preventDefault();
               void submit();
             }

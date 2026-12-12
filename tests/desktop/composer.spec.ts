@@ -681,7 +681,15 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       "aria-selected",
       "true",
     );
-    await editor.press("Enter");
+    await page.keyboard.down("Enter");
+    try {
+      await expect(editor.locator(".inline-mention.skill")).toHaveText("review");
+      // A held selection key must not send the newly inserted reference.
+      await page.keyboard.down("Enter");
+    } finally {
+      await page.keyboard.up("Enter");
+    }
+    await editor.pressSequentially("now");
     await expect(editor.locator(".inline-mention.skill")).toHaveText("review");
     expect(server.requests).toHaveLength(count);
     await editor.press("Enter");
@@ -689,7 +697,7 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
     expect(server.requests[count].messages).toContainEqual(
       expect.objectContaining({
         role: "user",
-        content: `[$review](${await realpath(join(skillDir, "SKILL.md"))}) `,
+        content: `[$review](${await realpath(join(skillDir, "SKILL.md"))}) now`,
       }),
     );
     await expect(editor).toHaveText("");

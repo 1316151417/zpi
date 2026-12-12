@@ -748,6 +748,52 @@ it.each([
   else expect(onSubmit).not.toHaveBeenCalled();
 });
 
+it("ignores Enter auto-repeat while selecting a suggestion or retrying a failed submission", async () => {
+  const drafts = new ComposerDraftStore();
+  const onSubmit = vi.fn(async () => {
+    throw new Error("send failed");
+  });
+  await act(async () =>
+    root.render(
+      createElement(ChatComposer, {
+        sessionId: "enter-repeat",
+        busy: false,
+        draftStorage: drafts,
+        suggestions: [
+          { name: "alpha", description: "a", insert: "@alpha ", group: "子智能体" },
+          { name: "alpine", description: "b", insert: "@alpine ", group: "子智能体" },
+        ],
+        onSubmit,
+        onStop() {},
+      }),
+    ),
+  );
+  const editor = element(".mention-editor");
+  const key = async (key: string, repeat: boolean, shiftKey = false) => {
+    const event = new KeyboardEvent("keydown", { key, repeat, shiftKey, bubbles: true, cancelable: true });
+    await act(async () => {
+      editor.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+  };
+  await act(async () => editText(editor, "@al"));
+  await key("ArrowDown", true);
+  await key("Enter", true);
+  expect(drafts.get("enter-repeat")?.text).toBe("@al");
+  await key("Enter", false);
+  expect(drafts.get("enter-repeat")?.text).toBe("@alpine ");
+  await key("Enter", true);
+  expect(onSubmit).not.toHaveBeenCalled();
+  await key("Enter", false);
+  await key("Enter", true);
+  await key("Enter", true);
+  expect(onSubmit).toHaveBeenCalledOnce();
+  await key("Enter", false);
+  expect(onSubmit).toHaveBeenCalledTimes(2);
+  await key("Enter", true, true);
+  expect(drafts.get("enter-repeat")?.text).toContain("\n");
+});
+
 it("bot suggestions work without a file service and ignore IME Enter until selection is committed", async () => {
   const drafts = new ComposerDraftStore();
   const onSubmit = vi.fn(async () => {});
