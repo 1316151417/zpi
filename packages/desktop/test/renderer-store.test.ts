@@ -681,6 +681,52 @@ it("a failed quit flush keeps the draft dirty so the next attempt can retry", as
   f.unsubscribe();
 });
 
+it("only a successful permanent deletion releases a dirty draft and its retained view", async () => {
+  const f = await setup();
+  const { deleteSessionWithPanes } = await import("../src/renderer/pane-store.ts");
+  const id = f.session.id;
+  const remove = vi.fn(async () => ({ ok: true, value: undefined }));
+  Object.assign(f.bridge, { deleteSession: remove });
+  await f.store.selectSession(id);
+  f.store.drafts.set(id, { text: "unsaved", fileReferences: [], attachments: [], pending: 0 });
+  f.bridge.saveDraft.mockRejectedValue(new Error("disk full"));
+  remove.mockRejectedValueOnce(new Error("delete failed"));
+  await expect(deleteSessionWithPanes(id)).rejects.toThrow("delete failed");
+  expect(f.store.drafts.get(id)?.text).toBe("unsaved");
+  await expect(f.beforeQuit()).rejects.toThrow("disk full");
+  await deleteSessionWithPanes(id);
+  await f.beforeQuit();
+  expect(f.bridge.saveDraft).toHaveBeenCalledOnce();
+  expect(f.store.drafts.has(id)).toBe(false);
+  expect(f.store.useStore.getState().views.has(id)).toBe(false);
+  expect(f.store.useStore.getState().suggestions.has(id)).toBe(false);
+  f.unsubscribe();
+});
+
+it("a late draft or recent-list response cannot restore a permanently deleted task", async () => {
+  const f = await setup();
+  const { deleteSessionWithPanes } = await import("../src/renderer/pane-store.ts");
+  const id = f.session.id;
+  Object.assign(f.bridge, { deleteSession: async () => ({ ok: true }) });
+  const release = deferred();
+  const draft = await f.bridge.getDraft();
+  f.bridge.getDraft.mockImplementation(() => release.promise.then(() => draft));
+  f.bridge.listRecentSessions.mockImplementation(() =>
+    release.promise.then(() => ({ ok: true, value: [f.session] })),
+  );
+  const pending = Promise.all([f.store.selectSession(id), f.store.refresh()]);
+  await deleteSessionWithPanes(id);
+  release.resolve();
+  await pending;
+  const state = f.store.useStore.getState();
+  expect(state.sessions.has(id)).toBe(false);
+  expect(state.views.has(id)).toBe(false);
+  expect(state.suggestions.has(id)).toBe(false);
+  expect(f.store.drafts.has(id)).toBe(false);
+  expect(state.selected).toBeUndefined();
+  f.unsubscribe();
+});
+
 it("does not overwrite a withdrawn draft with an error-only notification or its dismissal", async () => {
   const f = await setup();
   const id = f.session.id;

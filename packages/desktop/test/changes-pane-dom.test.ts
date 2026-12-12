@@ -144,7 +144,6 @@ beforeEach(() => {
     active: undefined,
     tabs: [],
     preferences: new Map(),
-    deletedSessionIds: new Set(),
   });
   useStore.setState({
     selected: "A",

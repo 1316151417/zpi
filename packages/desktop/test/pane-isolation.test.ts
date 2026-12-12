@@ -28,7 +28,7 @@ import {
   usePane,
   visiblePaneTabs,
 } from "../src/renderer/pane-store.ts";
-import { accept, report, retainedSessionViews, useStore } from "../src/renderer/store.ts";
+import { accept, deletedSessionIds, report, retainedSessionViews, useStore } from "../src/renderer/store.ts";
 import type { BrowserState, FilePreview, PaneEvent, Result } from "../src/shared/bridge.ts";
 
 vi.mock("../src/renderer/store.ts", async () => {
@@ -39,6 +39,8 @@ vi.mock("../src/renderer/store.ts", async () => {
     accept: vi.fn(),
     report: vi.fn(),
     closeSideChat: actual.closeSideChat,
+    deletedSessionIds: actual.deletedSessionIds,
+    forgetDeletedSession: actual.forgetDeletedSession,
     retainedSessionViews: actual.retainedSessionViews,
   };
 });
@@ -78,6 +80,7 @@ beforeEach(() => {
   bridge.readFilePreview.mockReset();
   serial = 0;
   vi.stubGlobal("window", { zpi: bridge });
+  deletedSessionIds.clear();
   usePane.setState({
     open: false,
     active: undefined,
@@ -85,7 +88,6 @@ beforeEach(() => {
     recentClosed: [],
     fullView: null,
     preferences: new Map(),
-    deletedSessionIds: new Set(),
   });
   useStore.setState({
     selected: "A",
@@ -547,7 +549,7 @@ it("does not close task panes when permanent deletion fails", async () => {
     cause: { code: "storage", message: "delete failed" },
   });
   expect(visiblePaneTabs("A")).toEqual(tabs);
-  expect(usePane.getState().deletedSessionIds.has("A")).toBe(false);
+  expect(deletedSessionIds.has("A")).toBe(false);
   expect(bridge.closeTerminal).not.toHaveBeenCalled();
   expect(bridge.closeBrowser).not.toHaveBeenCalled();
 });

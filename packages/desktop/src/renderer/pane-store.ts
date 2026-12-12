@@ -22,7 +22,9 @@ import {
   accept,
   addConversationSelection,
   closeSideChat,
+  deletedSessionIds,
   focusComposer,
+  forgetDeletedSession,
   loadDraft,
   refreshSuggestions,
   report,
@@ -96,7 +98,6 @@ interface PaneState {
   active?: string;
   ratio: number;
   preferences: Map<string | undefined, PanePreference>;
-  deletedSessionIds: Set<string>;
 }
 let savedRatio = 0.45;
 try {
@@ -112,7 +113,6 @@ export const usePane = create<PaneState>(() => ({
   fullView: null,
   ratio: savedRatio,
   preferences: new Map(),
-  deletedSessionIds: new Set(),
 }));
 export function useSideChatBlocked(parentId: string | undefined) {
   const childId = usePane((state) => {
@@ -167,7 +167,7 @@ function tabOwner(tab: PaneTabSummary) {
   return tab.ownerSessionId ?? paneOwner(tab.sessionId);
 }
 function ownerDeleted(id: string | undefined) {
-  return id !== undefined && usePane.getState().deletedSessionIds.has(id);
+  return id !== undefined && deletedSessionIds.has(id);
 }
 function restorePane() {
   const sessionId = useStore.getState().selected;
@@ -807,7 +807,7 @@ async function openFileTab(
 export async function deleteSessionWithPanes(sessionId: string) {
   unwrap(await window.zpi.deleteSession(sessionId));
   const state = usePane.getState();
-  usePane.setState({ deletedSessionIds: new Set(state.deletedSessionIds).add(sessionId) });
+  forgetDeletedSession(sessionId);
   for (const [child, request] of subagentRequests) {
     if (request.owner === sessionId) subagentRequests.delete(child);
   }

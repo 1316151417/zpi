@@ -73,6 +73,7 @@ export const useStore = create<Store>(() => ({
   suggestions: new Map(),
   resourceDiagnostics: new Map(),
 }));
+export const deletedSessionIds = new Set<string>();
 export const drafts = new ComposerDraftStore();
 const draftRevisions = new Map<string, number>();
 const draftLoaded = new Set<string>();
@@ -160,8 +161,10 @@ async function flushDrafts(): Promise<void> {
   while (draftSaving.size) await Promise.all([...draftSaving].map(saveDraft));
 }
 export async function loadDraft(id: string): Promise<void> {
-  if (draftLoaded.has(id)) return;
-  const draft = unwrap(await window.zpi.getDraft(id));
+  if (draftLoaded.has(id) || deletedSessionIds.has(id)) return;
+  const result = await window.zpi.getDraft(id);
+  if (deletedSessionIds.has(id) || draftLoaded.has(id)) return;
+  const draft = unwrap(result);
   draftRevisions.set(id, draft.revision);
   if (!drafts.has(id)) drafts.set(id, { ...draft, attachments: [], pending: 0 });
   draftLoaded.add(id);
@@ -215,6 +218,24 @@ async function releaseSideChat(id: string): Promise<void> {
   await draftSaveRequests.get(id)?.catch(report);
   const result = await window.zpi.closeSideChat(id);
   if (!result.ok && result.error.code !== "not_found") unwrap(result);
+  releaseSessionView(id);
+}
+export function forgetDeletedSession(id: string): void {
+  // The host has committed the deletion. Earlier snapshots, drafts and task
+  // lists may still be in transit even after the last pane closes.
+  deletedSessionIds.add(id);
+  pendingSnapshots.delete(id);
+  snapshotRequests.delete(id);
+  releaseSessionView(id);
+  historyGenerations.delete(id);
+  const state = useStore.getState();
+  const sessions = new Map(state.sessions);
+  sessions.delete(id);
+  if (state.selected === id) localStorage.removeItem("zpi.selectedSession");
+  useStore.setState({ sessions, selected: state.selected === id ? undefined : state.selected });
+}
+function releaseSessionView(id: string): void {
+  suggestionRequests.delete(id);
   historyGenerations.set(id, (historyGenerations.get(id) ?? 0) + 1);
   historyRequests.delete(id);
   discardDraft(id);
@@ -384,6 +405,7 @@ export function subscribeEvents(): () => void {
 }
 const suggestionRequests = new Map<string, object>();
 export async function refreshSuggestions(id: string, current = () => true): Promise<void> {
+  if (deletedSessionIds.has(id)) return;
   const request = {};
   suggestionRequests.set(id, request);
   const active = () => suggestionRequests.get(id) === request && current();
@@ -443,11 +465,12 @@ export async function refreshSuggestions(id: string, current = () => true): Prom
   }
 }
 export async function refresh(): Promise<void> {
-  const [projects, records, settings] = await Promise.all([
+  const [projects, recent, settings] = await Promise.all([
     window.zpi.listProjects().then(unwrap),
     window.zpi.listRecentSessions().then(unwrap),
     window.zpi.getSettings().then(unwrap),
   ]);
+  const records = recent.filter((record) => !deletedSessionIds.has(record.id));
   const parentIds = new Set(records.map((record) => record.id));
   records.push(
     ...[...useStore.getState().sessions.values()].filter(
@@ -478,6 +501,7 @@ export async function refresh(): Promise<void> {
   });
 }
 export function accept(snapshot: import("../shared/bridge.ts").SessionSnapshot): void {
+  if (deletedSessionIds.has(snapshot.session.id)) return;
   const state = useStore.getState();
   const current = state.views.get(snapshot.session.id);
   if (!current || current.seq <= snapshot.seq) {
@@ -515,11 +539,11 @@ export async function selectSession(id: string): Promise<void> {
   return selectSessionForNavigation(id, ++selectionGeneration);
 }
 async function selectSessionForNavigation(id: string, generation: number): Promise<void> {
-  if (generation !== selectionGeneration) return;
+  if (generation !== selectionGeneration || deletedSessionIds.has(id)) return;
   const previous = useStore.getState().selected;
   if (previous && previous !== id) await saveDraft(previous);
   // 保存草稿期间用户可能已重新选择任务，迟到的导航不能覆盖最新意图。
-  if (generation !== selectionGeneration) return;
+  if (generation !== selectionGeneration || deletedSessionIds.has(id)) return;
   localStorage.setItem("zpi.selectedSession", id);
   useStore.setState({ selected: id });
   const unreadAt = useStore.getState().sessions.get(id)?.unreadAt;
@@ -553,6 +577,7 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
         loadDraft(id),
         activation,
       ]);
+      if (deletedSessionIds.has(id)) return;
       if (draft.status === "rejected") throw draft.reason;
       if (history.status === "rejected") throw history.reason;
       if (active.status === "rejected") throw active.reason;
@@ -568,11 +593,14 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
             ? !view.runs.some((run) => run.runId === reading.runId)
             : reading.cursor !== undefined && cursor > reading.cursor)
         ) {
-          const page = unwrap(await window.zpi.getHistoryPage(id, cursor));
+          const result = await window.zpi.getHistoryPage(id, cursor);
+          if (deletedSessionIds.has(id)) return;
+          const page = unwrap(result);
           view = mergeHistory(page.view, view);
           cursor = page.cursor;
         }
       } catch (error) {
+        if (deletedSessionIds.has(id)) return;
         report(error);
       }
 
@@ -822,6 +850,7 @@ export function addConversationSelection(
   });
 }
 export function resetSession(snapshot: import("../shared/bridge.ts").SessionSnapshot): void {
+  if (deletedSessionIds.has(snapshot.session.id)) return;
   historyGenerations.set(snapshot.session.id, (historyGenerations.get(snapshot.session.id) ?? 0) + 1);
   previewLoader.clear(snapshot.session.id);
   const state = useStore.getState();
