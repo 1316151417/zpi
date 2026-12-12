@@ -203,6 +203,41 @@ it("redacts sensitive header context keys and escaped header values in serialize
   expect(entry.apiKeyLength).toBe(18);
 });
 
+it("redacts JSON embedded in errors and preserves adjacent traces", async () => {
+  const log = new ErrorLog(await directory());
+  const details = JSON.stringify({
+    Cookie: "sid=synthetic-private-cookie; other=synthetic-private-extra",
+    apiKey: "synthetic-private-key",
+    Authorization: 'Digest realm="synthetic-private-name", response="synthetic-private-response"',
+    trace: "retain",
+  });
+  const message = JSON.stringify({ cause: details });
+  log.write("provider", new Error(message), {
+    nested: JSON.stringify({ error: message }),
+    header: JSON.stringify({
+      cause: 'Authorization: Digest realm="quoted\\nInfo: synthetic-private-token"\r\nTrace: retain',
+    }),
+  });
+  const text = await readFile(log.path, "utf8");
+  expect(text).not.toContain("synthetic-private-");
+  const entry = JSON.parse(text);
+  for (const value of [entry.message, entry.stack, entry.nested, entry.header]) {
+    expect(value).toContain("retain");
+  }
+});
+
+it("redacts truncated and repeatedly encoded credential values", async () => {
+  const log = new ErrorLog(await directory());
+  let message = JSON.stringify({ Cookie: "a=synthetic-private-first; b=synthetic-private-second" });
+  const partial = message.slice(0, -2);
+  const truncated = JSON.stringify({ cause: message }).slice(0, -5);
+  for (let i = 0; i < 8; i++) message = JSON.stringify({ cause: message });
+  log.write("provider", new Error(truncated), { partial, nested: message });
+  const text = await readFile(log.path, "utf8");
+  expect(text).not.toContain("synthetic-private-");
+  expect(JSON.parse(text).message).toContain("[REDACTED]");
+});
+
 it("rotates a full log and retains only the most recent backup", async () => {
   const log = new ErrorLog(await directory());
   await writeFile(log.path, "a".repeat(maxErrorLogBytes));

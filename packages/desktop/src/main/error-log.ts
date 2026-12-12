@@ -17,9 +17,36 @@ type Context = Record<string, string | number | boolean | undefined | MediaBudge
 const sensitiveField =
   /^(?:(?:proxy-)?authorization|(?:set-)?cookie|(?:x-)?api[_ -]?key|(?:access|refresh|id)?[_-]?token|password|client[_-]?secret)$/i;
 
+function redactEmbeddedFields(value: string): string {
+  if (!value.includes('"')) return value;
+  const fields = /"([a-z_ -]{1,32})\\*"\s*:\s*(\\*)"/gi;
+  let result = "";
+  let start = 0;
+  for (let field = fields.exec(value); field; field = fields.exec(value)) {
+    if (!sensitiveField.test(field[1].trim())) continue;
+    result += `${value.slice(start, fields.lastIndex)}[REDACTED]`;
+    // Each JSON layer doubles the delimiter width, counting the quote itself.
+    // Skip escaped quotes inside the value without repeatedly decoding the message.
+    const width = field[2].length + 1;
+    let end = fields.lastIndex;
+    let slashes = 0;
+    for (; end < value.length; end++) {
+      if (value[end] === '"' && (slashes + 1) % (2 * width) === width) break;
+      slashes = value[end] === "\\" ? slashes + 1 : 0;
+    }
+    start = end === value.length ? end : end + 1 - width;
+    fields.lastIndex = end + 1;
+  }
+  return result + value.slice(start);
+}
+
 function redact(value: string): string {
-  // Cookie pairs and authorization schemes can span several tokens on a single line.
-  return value
+  // In JSON header text, a literal backslash followed by n is not a line break.
+  return redactEmbeddedFields(value)
+    .replace(
+      /("[ \t]*:[ \t]*"(?:(?:proxy-)?authorization|(?:set-)?cookie))[ \t]*[:=](?:[^"\\\r\n]|\\(?![rn]).)*(?=\\(?:r\\n|[rn])[\w-]+:)/gi,
+      "$1 [REDACTED]",
+    )
     .replace(/(\b(?:authorization|cookie)[ \t]*[:=][ \t]*)[^\r\n]*/gi, "$1[REDACTED]")
     .replace(/(data:[\w.+/-]+(?:;[\w=.+-]+)*,)[^\s"'<>)]*/gi, "$1[OMITTED]")
     .replace(/\b(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@")
