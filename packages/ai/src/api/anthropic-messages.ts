@@ -520,7 +520,6 @@ async function* iterateAnthropicEvents(
   }
 
   let sawMessageStart = false;
-  let sawMessageEnd = false;
   const blockTypes = new Map<number, string>();
 
   for await (const sse of iterateSseMessages(response.body, signal)) {
@@ -534,11 +533,7 @@ async function* iterateAnthropicEvents(
 
     try {
       const event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
-      if (event.type === "message_start") {
-        sawMessageStart = true;
-      } else if (event.type === "message_stop") {
-        sawMessageEnd = true;
-      }
+      if (event.type === "message_start") sawMessageStart = true;
       if (compactTransport === "stream") {
         if (event.type === "content_block_start") blockTypes.set(event.index, event.content_block.type);
         if (event.type === "content_block_delta") {
@@ -558,6 +553,8 @@ async function* iterateAnthropicEvents(
           throw new Error("Missing compact provider message_start");
       }
       yield event;
+      // A proxy may keep the connection open or append frames after the message has ended.
+      if (event.type === "message_stop") return;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(
@@ -566,7 +563,7 @@ async function* iterateAnthropicEvents(
     }
   }
 
-  if (sawMessageStart && !sawMessageEnd) {
+  if (sawMessageStart) {
     throw new Error("Anthropic stream ended before message_stop");
   }
 }

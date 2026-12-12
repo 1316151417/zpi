@@ -728,6 +728,72 @@ describe("Anthropic raw SSE parsing", () => {
     expect(result.usage.totalTokens).toBe(12);
   });
 
+  it("ignores late tool calls and errors in the same chunk after message_stop", async () => {
+    const response = createSseResponse([
+      ...minimalAnthropicEvents,
+      {
+        event: "content_block_start",
+        data: JSON.stringify({
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "tool_use", id: "late", name: "write", input: { value: "late" } },
+        }),
+      },
+      { event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index: 1 }) },
+      { event: "error", data: "late provider error" },
+    ]);
+    const stream = streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
+      client: createFakeAnthropicClient(response),
+    });
+    const types: string[] = [];
+    for await (const event of stream) types.push(event.type);
+    expect(types).not.toContain("toolcall_start");
+    expect(types).not.toContain("toolcall_end");
+    expect(await stream.result()).toMatchObject({
+      stopReason: "stop",
+      content: [{ type: "text", text: "Hello" }],
+    });
+  });
+
+  it("releases the reader at message_stop without requiring another read or EOF", async () => {
+    const chunk = await createSseResponse(minimalAnthropicEvents).text();
+    let reads = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (++reads === 1) controller.enqueue(new TextEncoder().encode(`${chunk}\n`));
+          else controller.error(new Error("Unexpected read after message_stop"));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const stream = streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
+      client: createFakeAnthropicClient(new Response(body)),
+    });
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(reads).toBe(1);
+    expect(cancelled).toBe(true);
+    expect(body.locked).toBe(false);
+  });
+
+  it.each([
+    ["message_stop", "before message_stop"],
+    ["message_delta", "without a stop reason"],
+  ])("rejects a stream missing %s", async (omitted, reason) => {
+    const response = createSseResponse(minimalAnthropicEvents.filter(({ event }) => event !== omitted));
+    const stream = streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
+      client: createFakeAnthropicClient(response),
+    });
+    expect(await stream.result()).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining(reason),
+    });
+  });
+
   it("ignores unknown SSE events after message_stop", async () => {
     const model = getModel("anthropic", "claude-haiku-4-5");
     const context = normalizeContext({
