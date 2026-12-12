@@ -55,6 +55,7 @@ interface Store {
   ready: boolean;
   historyCursors: Map<string, number | null>;
   historyLoading: Set<string>;
+  savingWorktrees: Set<string>;
   suggestions: Map<string, InputSuggestion[]>;
   resourceDiagnostics: Map<string, { path: string; message: string }[]>;
 }
@@ -66,6 +67,7 @@ export const useStore = create<Store>(() => ({
   errorVersion: 0,
   historyCursors: new Map(),
   historyLoading: new Set(),
+  savingWorktrees: new Set(),
   suggestions: new Map(),
   resourceDiagnostics: new Map(),
 }));
@@ -485,6 +487,23 @@ export async function refreshSuggestions(id: string, current = () => true): Prom
     if (suggestionRequests.get(id) === request) suggestionRequests.delete(id);
   }
 }
+export async function saveDraftWorktree(id: string, enabled: boolean, ref: string): Promise<void> {
+  // The settings menu can remount on the same draft while the first save is still pending.
+  const pending = useStore.getState().savingWorktrees;
+  if (pending.has(id)) return;
+  useStore.setState({ savingWorktrees: new Set(pending).add(id) });
+  try {
+    const { newWorktree, worktreeBaseRef } = unwrap(await window.zpi.setNewWorktree(id, enabled, ref));
+    const { sessions } = useStore.getState();
+    const draft = sessions.get(id);
+    if (!draft?.draft || draft.worktree) return;
+    useStore.setState({ sessions: new Map(sessions).set(id, { ...draft, newWorktree, worktreeBaseRef }) });
+  } finally {
+    const savingWorktrees = new Set(useStore.getState().savingWorktrees);
+    savingWorktrees.delete(id);
+    useStore.setState({ savingWorktrees });
+  }
+}
 let requestedRefresh = 0;
 let appliedRefresh = 0;
 export async function refresh(): Promise<void> {
@@ -510,12 +529,28 @@ export async function refresh(): Promise<void> {
     sessions: new Map(
       records.map((record) => {
         const current = useStore.getState().sessions.get(record.id);
+        const previous = before.get(record.id);
+        // Saving the draft's environment does not produce a conversation event.
+        if (
+          current &&
+          record.draft &&
+          (!current.draft ||
+            current.newWorktree !== previous?.newWorktree ||
+            current.worktreeBaseRef !== previous?.worktreeBaseRef)
+        )
+          return [record.id, current];
         return [
           record.id,
           current && (current.activitySeq ?? 0) > (record.activitySeq ?? 0)
             ? {
                 ...record,
-                title: current.title !== before.get(record.id)?.title ? current.title : record.title,
+                title: current.title !== previous?.title ? current.title : record.title,
+                ...(current.worktree && {
+                  cwd: current.cwd,
+                  worktree: current.worktree,
+                  newWorktree: current.newWorktree,
+                  worktreeBaseRef: current.worktreeBaseRef,
+                }),
                 draft: current.draft,
                 unreadAt: current.unreadAt,
                 pendingQuestion: current.pendingQuestion,
@@ -557,7 +592,8 @@ function applySnapshot(snapshot: SessionSnapshot, editReply: boolean): void {
   // Model and edit replies carry history, but only the task list can pin or restore a main task.
   const listed = sessions.get(id);
   if (snapshot.session.parentSessionId) sessions.set(id, snapshot.session);
-  else if (listed) sessions.set(id, { ...snapshot.session, pinnedAt: listed.pinnedAt });
+  else if (listed && !snapshot.session.draft)
+    sessions.set(id, { ...snapshot.session, pinnedAt: listed.pinnedAt });
   if (reset || !cursors.has(id)) cursors.set(id, snapshot.historyCursor ?? null);
   useStore.setState({ views, sessions, historyCursors: cursors, historyLoading });
   trimViews(id);

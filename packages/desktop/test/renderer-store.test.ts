@@ -925,16 +925,43 @@ it("saves a newer draft when its timer fires while an earlier request is still p
   f.unsubscribe();
 });
 
+it("keeps the saved worktree choice across older list and model replies", async () => {
+  const f = await setup();
+  const draft = { ...f.session, draft: true, newWorktree: true, worktreeBaseRef: "refs/heads/main" };
+  const saved = { ...draft, newWorktree: false };
+  f.store.useStore.setState({ sessions: new Map([[draft.id, draft]]) });
+  f.bridge.listRecentSessions.mockResolvedValueOnce({ ok: true, value: [draft] });
+  const loading = f.store.refresh();
+  const setNewWorktree = vi.fn(async () => ({ ok: true, value: saved }));
+  Object.assign(f.bridge, { setNewWorktree });
+  const saving = f.store.saveDraftWorktree(draft.id, false, draft.worktreeBaseRef);
+  await f.store.saveDraftWorktree(draft.id, true, "HEAD");
+  await Promise.all([saving, loading]);
+  expect(setNewWorktree).toHaveBeenCalledOnce();
+  expect(f.store.useStore.getState().sessions.get(draft.id)).toEqual(saved);
+  f.store.accept({ ...f.snapshot, session: draft, controls: f.controls });
+  expect(f.store.useStore.getState().sessions.get(draft.id)).toEqual(saved);
+  f.unsubscribe();
+});
+
 it("synchronizes the complete worktree environment on creation", async () => {
   const f = await setup();
   const worktree = { branch: "abcd", path: "/trees/abcd/project", sourceCwd: "/project" };
+  const loading = f.store.refresh();
   f.emit({
     sessionId: f.session.id,
     runId: "run",
     seq: 1,
+    activityAt: 30,
     event: { type: "environment_changed", cwd: worktree.path, newWorktree: true, worktree },
   });
   f.frame();
+  expect(f.store.useStore.getState().sessions.get(f.session.id)).toMatchObject({
+    cwd: worktree.path,
+    newWorktree: true,
+    worktree,
+  });
+  await loading;
   expect(f.store.useStore.getState().sessions.get(f.session.id)).toMatchObject({
     cwd: worktree.path,
     newWorktree: true,

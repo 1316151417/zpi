@@ -4,7 +4,7 @@ import { Check, ChevronRight, GitBranch, Search, Settings, Shuffle } from "lucid
 import { useEffect, useRef, useState } from "react";
 import type { GitEnvironment, SessionRecord } from "../shared/bridge.ts";
 import { formatShortcut } from "../shared/shortcuts.ts";
-import { focusComposer, report, useStore } from "./store.ts";
+import { focusComposer, report, saveDraftWorktree, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 
 import { useOverlayShortcut } from "./use-overlay-shortcut.ts";
@@ -20,7 +20,7 @@ export function WorktreeSettings({
 }) {
   const shortcuts = useStore((state) => state.settings?.shortcuts);
   const [environment, setEnvironment] = useState<GitEnvironment | null>(null);
-  const [saving, setSaving] = useState(false);
+  const saving = useStore((state) => state.savingWorktrees.has(record.id));
   const [branchesOpen, setBranchesOpen] = useState(false);
   const [query, setQuery] = useState("");
   const menu = useRef<HTMLDivElement>(null);
@@ -62,14 +62,8 @@ export function WorktreeSettings({
     branch.name.toLowerCase().includes(query.trim().toLowerCase()),
   );
   const save = (enabled: boolean, ref = baseRef) => {
-    setSaving(true);
-    void window.zpi
-      .setNewWorktree(record.id, enabled, ref)
-      .then(unwrap)
-      .then((updated) => {
-        const sessions = new Map(useStore.getState().sessions);
-        sessions.set(updated.id, updated);
-        useStore.setState({ sessions });
+    void saveDraftWorktree(record.id, enabled, ref)
+      .then(() => {
         setBranchesOpen(false);
         setQuery("");
         if (branchesOpen) {
@@ -78,8 +72,7 @@ export function WorktreeSettings({
           );
         }
       })
-      .catch(report)
-      .finally(() => setSaving(false));
+      .catch(report);
   };
   return (
     <div className="draft-environment">
