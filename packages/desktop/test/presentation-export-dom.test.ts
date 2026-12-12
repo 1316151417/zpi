@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { logRendererError } from "../src/renderer/error-log.ts";
 import PptxPreview from "../src/renderer/PptxPreview.tsx";
 import { pptxRendererPreviewEngine } from "../src/renderer/presentation/pptx-engine.ts";
+import { renderPresentationToPrintHost } from "../src/renderer/presentation/print-export.ts";
 
 vi.mock("../src/renderer/error-log.ts", () => ({ logRendererError: vi.fn() }));
 vi.mock("../src/renderer/pane-store.ts", () => ({ openWebLink: vi.fn(), paneTask: vi.fn() }));
@@ -46,7 +47,63 @@ afterEach(async () => {
   container.remove();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+test("releases every print page and stylesheet when a failed render also fails to dispose", async () => {
+  const renderError = new Error("slide failed");
+  const cleanupError = new Error("cleanup failed");
+  const first = vi.fn();
+  const last = vi.fn(() => {
+    throw cleanupError;
+  });
+  const printing = renderPresentationToPrintHost(
+    {
+      pageCount: 2,
+      pageSize: { width: 960, height: 540 },
+      getPageElements: () => [],
+      renderPage: (index) =>
+        index === 0
+          ? { ready: Promise.resolve(), dispose: first }
+          : { ready: Promise.reject(renderError), dispose: last },
+      dispose: vi.fn(),
+    },
+    document,
+    "session",
+  );
+  await expect(printing).rejects.toBe(renderError);
+  expect(logRendererError).toHaveBeenCalledWith("pptx-dispose", cleanupError);
+  expect(last).toHaveBeenCalledOnce();
+  expect(first).toHaveBeenCalledOnce();
+  expect(printHost()).toBeNull();
+  expect(document.querySelector("[data-zcode-pptx-print-style]")).toBeNull();
+});
+
+test("cancels the print image deadline once decoding finishes", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  const host = await renderPresentationToPrintHost(
+    {
+      pageCount: 1,
+      pageSize: { width: 960, height: 540 },
+      getPageElements: () => [],
+      renderPage: (_, page) => {
+        const image = document.createElement("img");
+        image.decode = async () => {};
+        page.append(image);
+        return { ready: Promise.resolve(), dispose: vi.fn() };
+      },
+      dispose: vi.fn(),
+    },
+    document,
+    "session",
+  );
+  host.dispose();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 async function show(id: number) {

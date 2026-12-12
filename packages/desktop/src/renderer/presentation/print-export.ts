@@ -1,4 +1,5 @@
 // Adapted from ZCode (Apache-2.0); local imports changed for ZPI.
+import { logRendererError } from "../error-log.ts";
 import type { PresentationPreviewDocument, PresentationRenderHandle } from "./types.ts";
 
 export interface PresentationPrintHost {
@@ -382,10 +383,17 @@ async function waitForPrintReady(hostDocument: Document, host: HTMLElement): Pro
     typeof image.decode === "function" ? image.decode().catch(() => undefined) : undefined,
   ).filter((pending): pending is Promise<void> => pending !== undefined);
   if (decodes.length > 0) {
-    await Promise.race([
-      Promise.all(decodes),
-      new Promise((resolve) => setTimeout(resolve, IMAGE_DECODE_TIMEOUT_MS)),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(decodes),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, IMAGE_DECODE_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   // 给 canvas/图表首帧绘制留渲染窗口
   await nextFrame();
@@ -419,7 +427,11 @@ export async function renderPresentationToPrintHost(
     }
     disposed = true;
     for (let index = handles.length - 1; index >= 0; index -= 1) {
-      handles[index]?.dispose();
+      try {
+        handles[index]?.dispose();
+      } catch (error) {
+        logRendererError("pptx-dispose", error);
+      }
     }
     host.remove();
     style.remove();

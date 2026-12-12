@@ -9,6 +9,7 @@ import {
   RECOMMENDED_ZIP_LIMITS,
   renderSlide,
 } from "@aiden0z/pptx-renderer/browser";
+import { logRendererError } from "../error-log.ts";
 import { buildPresentationPageElements } from "./element-model.ts";
 import type {
   PresentationPageElement,
@@ -151,8 +152,6 @@ class PptxRendererPreviewDocument implements PresentationPreviewDocument {
         : undefined,
       onNodeError: options?.onNodeError,
     });
-    container.append(upstreamHandle.element);
-
     let handleDisposed = false;
     const handle: PresentationRenderHandle = {
       ready: upstreamHandle.ready,
@@ -161,11 +160,23 @@ class PptxRendererPreviewDocument implements PresentationPreviewDocument {
           return;
         }
         handleDisposed = true;
-        upstreamHandle.dispose();
-        upstreamHandle.element.remove();
         this.activeHandles.delete(handle);
+        try {
+          upstreamHandle.dispose();
+        } catch (error) {
+          logRendererError("pptx-dispose", error);
+        }
+        upstreamHandle.element.remove();
       },
     };
+    try {
+      container.append(upstreamHandle.element);
+    } catch (error) {
+      // The caller never received a handle to observe readiness or clean it up.
+      void handle.ready.catch((reason) => logRendererError("pptx-node", reason));
+      handle.dispose();
+      throw error;
+    }
     this.activeHandles.add(handle);
     return handle;
   }

@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { logRendererError } from "../src/renderer/error-log.ts";
+
+vi.mock("../src/renderer/error-log.ts", () => ({ logRendererError: vi.fn() }));
 
 const upstream = vi.hoisted(() => ({
   handles: [] as Array<{
@@ -30,6 +33,40 @@ vi.mock("@aiden0z/pptx-renderer/browser", () => ({
 import { pptxRendererPreviewEngine } from "../src/renderer/presentation/pptx-engine.ts";
 
 describe("presentation render lifecycle", () => {
+  it("detaches every slide even when the renderer fails to dispose one handle", async () => {
+    const document = await pptxRendererPreviewEngine.open(new ArrayBuffer(0));
+    const mount = { append: vi.fn() } as unknown as HTMLElement;
+    document.renderPage(0, mount);
+    document.renderPage(1, mount);
+    const [first, second] = upstream.handles.slice(-2);
+    const failure = new Error("renderer cleanup failed");
+    first.dispose.mockImplementation(() => {
+      throw failure;
+    });
+    document.dispose();
+    document.dispose();
+    expect(logRendererError).toHaveBeenCalledWith("pptx-dispose", failure);
+    for (const handle of [first, second]) {
+      expect(handle.dispose).toHaveBeenCalledOnce();
+      expect(handle.element.remove).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("disposes a renderer handle when its slide cannot be mounted", async () => {
+    const document = await pptxRendererPreviewEngine.open(new ArrayBuffer(0));
+    const mount = {
+      append: () => {
+        throw new Error("mount failed");
+      },
+    } as unknown as HTMLElement;
+    expect(() => document.renderPage(0, mount)).toThrow("mount failed");
+    const handle = upstream.handles.at(-1);
+    expect(handle?.dispose).toHaveBeenCalledOnce();
+    expect(handle?.element.remove).toHaveBeenCalledOnce();
+    document.dispose();
+    expect(handle?.dispose).toHaveBeenCalledOnce();
+  });
+
   it("releases only the old page on a page change and all remaining handles on close", async () => {
     const document = await pptxRendererPreviewEngine.open(new ArrayBuffer(0));
     const mount = { append: vi.fn() } as unknown as HTMLElement;
