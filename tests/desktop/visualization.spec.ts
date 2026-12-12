@@ -52,7 +52,9 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
     '<section id="layout"><svg width="160" height="36" aria-label="模块依赖">' +
     '<text x="4" y="22">web</text><path d="M38 18H90l-6 -4m6 4l-6 4" fill="none" stroke="currentColor"/>' +
     '<text x="96" y="22">service</text></svg>' +
-    '<aside class="details" hidden>详情</aside><p id="first">第一段</p><button id="change">增加</button><output id="value">0</output>' +
+    '<aside class="details" hidden>详情</aside><p id="first">第一段</p>' +
+    '<form class="card viz-row" id="unit-form" action="/unused"><label>输入<input class="form-control" value="0"></label>' +
+    '<button type="button" id="change" formaction="/unused">增加</button><output id="value">0</output></form>' +
     '<div id="source"></div><template id="snippet"><';
   const tail =
     "code>2 &lt; 3</code></template>" +
@@ -103,6 +105,10 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
     await expect(diagram.getByText("web", { exact: true })).toBeVisible();
     await expect(diagram.locator("path")).toBeVisible();
     await expect(diagram.getByText("service", { exact: true })).toBeVisible();
+    const form = widget.locator("#unit-form");
+    await expect(form).toHaveCSS("display", "flex");
+    await expect(form).not.toHaveAttribute("action");
+    await expect(form.locator("button")).not.toHaveAttribute("formaction");
     const run = page.getByTestId("run");
     const details = widget.getByText("详情", { exact: true });
     await expect(details).toBeAttached();
@@ -140,6 +146,25 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
     await frame.evaluate((element) => {
       element.setAttribute("data-stream-frame", "original");
     });
+    // A script-only chunk has no visible changes. A redundant morph would remove this marker.
+    const scriptChunk = "<script>/* same preview */</script>";
+    await widget.locator("#second").evaluate((element, suffix) => {
+      element.setAttribute("data-preview-marker", "kept");
+      window.addEventListener("message", function received(event: MessageEvent) {
+        if (event.data?.type !== "zpi:widget:update" || !event.data.html.endsWith(suffix)) return;
+        document.documentElement.setAttribute("data-preview-received", "true");
+        window.removeEventListener("message", received);
+      });
+    }, scriptChunk);
+    await frame.evaluate(
+      (element, html) => {
+        const frameWindow = (element as HTMLIFrameElement).contentWindow;
+        frameWindow?.postMessage({ type: "zpi:widget:update", html, final: false }, "*");
+      },
+      first + tail + scriptChunk,
+    );
+    await expect(widget.locator("html")).toHaveAttribute("data-preview-received", "true");
+    await expect(widget.locator("#second")).toHaveAttribute("data-preview-marker", "kept");
     const cardOffset = () =>
       card.evaluate((element) => {
         const turn = element.closest(".assistant-turn");
@@ -153,6 +178,7 @@ test("streams an inert widget, activates saved HTML and restores the same artifa
     await expect(card.getByRole("status")).toHaveCount(0);
     await expect.poll(readOrder).toEqual(["先展示默认参数。", "卡片", "图表完成。"]);
     await expect(frame).toHaveAttribute("data-stream-frame", "original");
+    await expect(widget.locator("#second")).not.toHaveAttribute("data-preview-marker", "kept");
     expect(Math.abs((await cardOffset()) - beforeCompletion)).toBeLessThan(2);
     await expect
       .poll(async () => {

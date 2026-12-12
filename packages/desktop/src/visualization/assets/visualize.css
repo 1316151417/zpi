@@ -50,7 +50,7 @@
   --muted: color-mix(in srgb, var(--foreground) 10%, transparent);
   --muted-foreground: var(
     --color-text-secondary,
-    light-dark(rgb(26 28 31 / 49.4%), rgb(255 255 255 / 49.8%))
+    light-dark(rgb(26 28 31 / 64%), rgb(255 255 255 / 55%))
   );
   --accent: var(
     --color-background-info,
@@ -58,7 +58,7 @@
   );
   --accent-foreground: var(
     --color-text-info,
-    light-dark(rgb(51 156 255), rgb(131 195 255))
+    light-dark(rgb(0 102 170), rgb(131 195 255))
   );
   --destructive: var(
     --color-text-warning,
@@ -245,8 +245,6 @@ code:not(pre code) {
   font-family: var(--font-mono);
   font-size: var(--font-size-small);
   overflow-wrap: anywhere;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
   word-break: break-word;
 }
 
@@ -1193,9 +1191,10 @@ textarea.form-control {
   [aria-selected="true"],
   .is-selected
 ) {
-  border-color: var(--gen-ui-border, var(--border));
-  color: var(--foreground);
-  background: var(--selected);
+  --muted-foreground: color-mix(in srgb, var(--primary-foreground) 70%, transparent);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  background: var(--primary);
 }
 
 .btn.viz-tile:is([aria-pressed="true"], [aria-selected="true"], .is-selected) {

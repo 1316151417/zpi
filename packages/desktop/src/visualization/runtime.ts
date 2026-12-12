@@ -5,6 +5,7 @@ const root = document.getElementById("zpi-widget-root");
 if (!root) throw new Error("Missing visualization root");
 
 let finalized = false;
+let previousPreview: string | undefined;
 let sendLink: ((href: string) => void) | undefined;
 let previousSize: { height: number; viewport: number; width: number } | undefined;
 let reportedHeight = 0;
@@ -88,9 +89,15 @@ window.addEventListener("message", (event) => {
         FORCE_BODY: true,
         // A template's contents live in a separate fragment that morphdom does
         // not update. Install templates from the saved HTML before scripts run.
-        FORBID_TAGS: ["script", "template", "iframe", "object", "embed", "form", "base", "meta", "link"],
+        FORBID_TAGS: ["script", "template", "iframe", "object", "embed", "base", "meta", "link"],
+        // Keep form layout inside the inert root. The iframe sandbox and CSP
+        // disable submission in both phases; previews also omit destinations.
+        FORBID_ATTR: ["action", "formaction"],
       });
+  // Chunks inside an unfinished script can all sanitize to the same visible frame.
+  if (!finalized && markup === previousPreview) return;
   applyHTML(root, markup);
+  previousPreview = finalized ? undefined : markup;
   sizeCalculatorResults(root, finalized);
   if (finalized) {
     void runScripts(root).then(() => {

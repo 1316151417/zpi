@@ -8,8 +8,8 @@ description: Create interactive charts, diagrams, simulations, calculators, and 
 Use the smallest interactive view that helps the user explore a relationship, inspect data, or try a control. Use Mermaid for static labeled nodes and edges and Markdown tables for exact lookups.
 
 1. After checking the facts, write the fragment directly in `show_widget.widget_code` so the user sees it being generated. Give each independent card its own call and short `title`. A temporary HTML file delays the first preview.
-2. Start with the default view as literal HTML or SVG. Put only essential layout CSS before it. Include real values, labels, and connections in the markup so the view makes sense before any script runs.
-3. Scope styles and selectors to a unique root. Embed the data, then add secondary views and interaction scripts. Scripts run after saving. ZPI supplies the shared stylesheet and offline D3. Follow the tool with any additional information the user needs.
+2. Start the fragment with a usable default view in literal markup: a labeled input and its result, two connected nodes, or an SVG path with labeled values. Use the shared layout classes immediately. Put any additional scoped stylesheet after that first visible group, then append scripts last.
+3. Scope selectors to a unique root. Show one selected view and embed its data. Scripts take over once the card is saved. Finish with any additional information the user needs.
 
 ## Runtime styles
 
@@ -27,7 +27,7 @@ Use the smallest interactive view that helps the user explore a relationship, in
 - When color encodes a category or series, apply it consistently to the corresponding visual marks—not just the legend—and keep large-area fills subtle.
 - Use series colors only for chart lines, marks, and legend swatches. Keep values, axis text, and direct labels in `--foreground` or `--muted-foreground`.
 - Keep chart grids and inactive structure thin and neutral. Use 1-2px neutral structural paths; never thicken, dash, or double-stroke the whole structure.
-- Use `.btn-primary` for high-emphasis actions; its neutral fill is supplied by the utility. Use `--primary` and `--primary-foreground` for filled selected, active, or pressed controls. Reserve `--accent` and `--accent-foreground` for subtle interactive surfaces and soft highlights. Buttons with `aria-pressed="true"`, `aria-selected="true"`, or `.is-selected` already use the primary pairing; `.nav-pills .nav-link.active` keeps selection neutral.
+- Use `.btn-primary` for high-emphasis actions; its neutral fill is supplied by the utility. Use `--primary` and `--primary-foreground` for filled selected, active, or pressed controls. Reserve `--accent` and `--accent-foreground` for subtle interactive surfaces and soft highlights. Ordinary `.btn` controls use the primary pairing when selected. A selected `.viz-tile` keeps its category fill and gains a contrasting ring. Navigation pills keep a neutral selection.
 
 ### Typography
 
@@ -42,12 +42,12 @@ Use the smallest interactive view that helps the user explore a relationship, in
 
 - Give the selected view the available space. Show details for the selected item near the visual.
 - Use the shared `.btn`, `.form-control`, `.form-select`, and `.form-range` styles for controls. Scope fragment CSS to layout and content-specific graphics. The tool title labels the frame for accessibility. Include a visible heading in the fragment when readers need it.
-- For a self-contained converter, group its fields and live result in one content-width `.card` aligned with the reply text. The shared class supplies the surface, inset and thin border. Lay diagrams and charts directly on the conversation surface.
+- For a small converter or bill splitter, use a left-aligned `<section class="card" style="max-inline-size:28rem">`. Put labeled inputs in a `.viz-grid` and the live result just below. This gives short numbers a comfortable line length and stacks the fields on narrow screens. Use the available width for diagrams and charts.
 - Crop empty space and fit the available inline width. For step-throughs, add only requested step controls and update one current visual; never add parameter controls, formulas, metric cards, or side-by-side steps unless asked.
 
 - For switchable views, show one selected panel from the first HTML chunk. Use native `hidden` on the other panels and toggle it when the selection changes.
 - In a module or process diagram, emit the first node, its connector, and its neighbor together near the start. Use an inline arrow between HTML nodes or an SVG line with initial coordinates. Scripts can refine the layout after saving.
-- Size each node to its grid track with `.btn.btn-block`, center arrows in the gaps, and reflow the chain vertically when its labels no longer fit. Keep the view selector buttons content-width.
+- Use `.btn.viz-tile` for nodes with wrapping labels, center arrows in the gaps, and reflow the chain vertically when its labels no longer fit. Set `aria-pressed` on the selected node. Keep view selector buttons content-width.
 
 ### Four-function calculator
 
@@ -70,13 +70,13 @@ Use the smallest interactive view that helps the user explore a relationship, in
 ### Graphs and plots
 
 - Use D3 for data-rich Cartesian or statistical plots and handwritten SVG for simple, directly labeled values. Keep diagrams, simulations, and maps under their existing guidance. Load the bundled version on demand with `<script src="zpi-widget://runtime/d3-7.9.0.min.js"></script>` before using `d3`.
-- Render the figure, legend, and subplots directly on the transparent host surface. Frame only the SVG plot area; never wrap charts in `.card`, rounded panels, filled backgrounds, or shadowed containers.
+- Render the figure directly on the conversation surface. For a single curve, put the initial path and its endpoint value in the first SVG. Controls can update that same path after saving. Use `.viz-stat-value` for a prominent result and `.viz-controls` for sliders.
 - Give the figure a concise visible title. Render each Cartesian subplot in its own responsive SVG with a matching `viewBox`, a thin frame, and visible `text.axis-title[data-axis="x"]` and `text.axis-title[data-axis="y"]` showing quantities and units.
 - Set each SVG `viewBox` from its own container's measured width, redraw with `ResizeObserver`, and reserve at least 64px for the y axis. Never scale down a fixed-width `viewBox`.
-- Derive padded domains with `d3.extent(...)` over all observations, uncertainty, and references. Inset scale ranges for marker radii and keep every path inside `rect[data-chart-frame]`; never draw endpoint connectors outside the frame or guess or hard-code the domain.
+- Derive domains from the observations, uncertainty, and references. For a zero-based amount axis, use `d3.scaleLinear().domain([0, max]).nice(5)` and draw the ticks returned by the scale. Let the tick count vary so moving a slider one step keeps nearby values at a comparable scale. Inset ranges for marker radii and keep paths inside the plot frame.
 - After every draw, measure tick, axis, and value-label bounds together. Leave 4px between labels, anchor edge labels inward, and remove optional annotations first. At 360px, show at most four x ticks and stack panels.
 - Prefer `--viz-series-1` through `--viz-series-6` for chart series; use `--foreground` and `--border` for neutrals, cycle the six series tokens when more are needed, and never use literal or fallback colors. Give every SVG label `fill: var(--foreground)` and `font-size: 12px`; never shrink labels below 11 screen pixels. Stack subplots when their labels no longer fit.
-- Keep observations, trends, and important values visible. Use bands for dense uncertainty, whiskers for isolated estimates, and one compact, wrapping legend. Render one real `<button type="button" aria-pressed="true">` per series with a small swatch and neutral text; toggle its line, markers, and tooltip row together. Keep buttons transparent, borderless, and indistinguishable from inline text; never use `.btn`, pills, badges, rounded borders, or filled and selected backgrounds.
+- Keep observations, trends, and important values visible. Use bands for dense uncertainty, whiskers for isolated estimates, and one compact, wrapping legend. For a chart with several switchable series, render one real `<button type="button" aria-pressed="true">` per series with a small swatch and neutral text; toggle its line, markers, and tooltip row together. Keep buttons transparent, borderless, and indistinguishable from inline text; never use `.btn`, pills, badges, rounded borders, or filled and selected backgrounds.
 - Share one root-relative, pointer-transparent `<div class="tooltip" role="tooltip">` using `--popover` and `--popover-foreground`. In each multi-series SVG, give the full-plot overlay both `data-chart-hit` and `data-chart-hover-overlay="cross-series"`. Keep the `data-chart-hover-guide` at the exact cursor x, interpolate every visible series there, and show one aligned `data-chart-hover-marker` and tooltip row per visible series; never snap the guide to a nearby sample. Let touch users pin the same cross-series details without requiring hover.
 - Find ordered observations with `d3.bisector(d => d.x).center(values, x)`; never pass an accessor to `d3.bisectCenter`.
 - Give isolated marks transparent `data-chart-hit` targets at least 32 screen pixels across on fine pointers and about 44px on coarse pointers; use one nearest-point overlay for dense scatter.
