@@ -351,6 +351,98 @@ it.each([true, false])(
   },
 );
 
+function editText(editor: HTMLElement, text: string) {
+  editor.textContent = text;
+  const range = document.createRange();
+  range.selectNodeContents(editor);
+  range.collapse(false);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+  editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+}
+
+it("deleting restored mentions cannot send a hidden path and undo restores each reference once", async () => {
+  const drafts = new ComposerDraftStore();
+  const paths = ["/sample file.txt:5:3", "/folder/"];
+  const text = "[样例](</sample file.txt:5:3>) [目录](/folder/) [重复](/folder/)";
+  drafts.set("restored", { text, attachments: [], fileReferences: paths, pending: 0 });
+  const onSubmit = vi.fn(async () => {});
+  await act(async () =>
+    root.render(
+      createElement(ChatComposer, {
+        sessionId: "restored",
+        busy: false,
+        draftStorage: drafts,
+        onSubmit,
+        onStop() {},
+      }),
+    ),
+  );
+  await frame();
+  const editor = element(".mention-editor");
+  expect(editor.querySelectorAll(".inline-mention.file")).toHaveLength(3);
+  await act(async () => editText(editor, ""));
+  const press = (key: string, metaKey = false) =>
+    act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey, bubbles: true }));
+    });
+  await press("Enter");
+  expect(onSubmit).not.toHaveBeenCalled();
+  await press("z", true);
+  expect(drafts.get("restored")?.text).toBe(text);
+  await press("Enter");
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+    text,
+    expect.objectContaining({ fileReferences: paths }),
+    expect.any(Object),
+  );
+});
+
+it("adding a file suggestion preserves independent references, including code examples", async () => {
+  const drafts = new ComposerDraftStore();
+  const independent = "/legacy.ts";
+  drafts.set("restored", {
+    text: "`[示例](/legacy.ts)`",
+    attachments: [],
+    fileReferences: [independent],
+    pending: 0,
+  });
+  const onSubmit = vi.fn(async () => {});
+  await act(async () =>
+    root.render(
+      createElement(ChatComposer, {
+        sessionId: "restored",
+        busy: false,
+        draftStorage: drafts,
+        context: {
+          searchFiles: async () => [
+            { name: "next.ts", path: "next.ts", absolutePath: "/next.ts", type: "file" as const },
+          ],
+          readAttachment: vi.fn(),
+          importAttachment: vi.fn(),
+          removeAttachment: vi.fn(),
+          pickAttachments: vi.fn(),
+        },
+        onSubmit,
+        onStop() {},
+      }),
+    ),
+  );
+  await frame();
+  const editor = element(".mention-editor");
+  await act(async () => editText(editor, "@next"));
+  await act(async () => element(".file-option").click());
+  expect(element(".inline-mention.file").textContent).toBe("next.ts");
+  await act(async () => {
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+    "[next.ts](/next.ts) ",
+    expect.objectContaining({ fileReferences: [independent, "/next.ts"] }),
+    expect.any(Object),
+  );
+});
+
 it("undo and redo after switching tasks only use the selected draft's edits", async () => {
   const drafts = new ComposerDraftStore();
   const initial = { attachments: [], fileReferences: [], pending: 0 };

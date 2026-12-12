@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
+import { buildMentionMarkdown } from "@zpi-dev/coding-agent/input";
 import { buildSelectionPrompt } from "@zpi-dev/ui/selections";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
@@ -59,6 +60,79 @@ test("editing a queued quoted message preserves its reference cards and resubmit
       await expect(page.locator(".composer-container .selection-reference-chip")).toHaveCount(0);
     }
   } finally {
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
+test("queue and history edits send only current file mentions and independent references", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-edit-files-"));
+  const release = deferred();
+  const server = await fakeServer(async (body, response) => {
+    const last = (body.messages as { role: string; content: string }[]).findLast((m) => m.role === "user");
+    send(response, chunk({ content: "reply" }));
+    if (last?.content === "hold") await release.promise;
+    if (!response.destroyed) done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    const cwd = join(dir, "workspace");
+    await mkdir(cwd);
+    const id = seedHistory(dir, cwd, 1).id;
+    const first = join(cwd, "removed.txt");
+    const second = join(cwd, "replacement.txt");
+    const independent = join(cwd, "independent.txt");
+    for (const path of [first, second, independent]) await writeFile(path, "file");
+    app = await launchDesktop({ dir, url: server.url });
+    const page = await app.firstWindow();
+    await select(page, id);
+    const editor = page.getByLabel("消息", { exact: true });
+    await editor.fill("hold");
+    await editor.press("Enter");
+    await expect.poll(() => server.requests.length).toBe(1);
+    const queued = await page.evaluate((input) => window.zpi.submitInput(input), {
+      sessionId: id,
+      text: `原稿 ${buildMentionMarkdown("removed.txt", first)}`,
+      fileReferences: [first, independent],
+    });
+    if (!queued.ok) throw new Error(queued.error.message);
+    const row = page.getByTestId("queue-item");
+    await row.getByLabel("编辑", { exact: true }).click();
+    await expect(editor.locator(".inline-mention.file")).toHaveText("removed.txt");
+    await editor.fill(`改稿 ${buildMentionMarkdown("replacement.txt", second)}`);
+    await editor.press("Enter");
+    await expect(row).toContainText("改稿");
+    const snapshot = await page.evaluate((id) => window.zpi.getSessionSnapshot(id), id);
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    expect(snapshot.value.view.queue?.items[0]?.fileReferences).toEqual([independent, second]);
+    release.resolve();
+    const run = page.getByTestId("run").last();
+    await expect(run.locator(".user-message-text")).toContainText("改稿");
+    await expect(run).toHaveAttribute("data-status", "completed");
+    expect(server.requests).toHaveLength(2);
+    const lastUser = (index: number) =>
+      (server.requests[index].messages as { role: string; content: string }[]).findLast(
+        (m) => m.role === "user",
+      )?.content;
+    expect(lastUser(1)).not.toContain(JSON.stringify(first));
+    expect(lastUser(1)).toContain(JSON.stringify(second));
+    expect(lastUser(1)).toContain(JSON.stringify(independent));
+    await run.getByLabel("编辑", { exact: true }).click();
+    const edit = page.getByRole("region", { name: "编辑消息" });
+    await expect(edit.locator(".inline-mention.file")).toHaveText("replacement.txt");
+    await edit.getByLabel("消息", { exact: true }).fill("只保留独立引用");
+    await edit.getByLabel("发送", { exact: true }).click();
+    await expect(run.locator(".user-message-text")).toContainText("只保留独立引用");
+    await expect(run).toHaveAttribute("data-status", "completed");
+    expect(server.requests).toHaveLength(3);
+    expect(lastUser(2)).not.toContain(JSON.stringify(first));
+    expect(lastUser(2)).not.toContain(JSON.stringify(second));
+    expect(lastUser(2)).toContain(JSON.stringify(independent));
+  } finally {
+    release.resolve();
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
       () => server.close(),

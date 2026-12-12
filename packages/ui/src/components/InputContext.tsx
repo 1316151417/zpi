@@ -1,4 +1,9 @@
-import { type Attachment, type ImageAttachment, isImageAttachment } from "@zpi-dev/coding-agent/input";
+import {
+  type Attachment,
+  type ImageAttachment,
+  isImageAttachment,
+  parseMentions,
+} from "@zpi-dev/coding-agent/input";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ConversationSelection } from "../conversation-selections.ts";
@@ -51,6 +56,17 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
         draft = { ...draft, selection: [start, end] };
     }
     const previous = this.get(id);
+    // Restored queues and messages include paths derived from Markdown. Keep only
+    // independent references here so deleting or undoing a chip follows the text.
+    if (draft.fileReferences.length && draft.fileReferences !== previous?.fileReferences) {
+      const inline = new Set(
+        parseMentions(draft.text)
+          .filter((m) => m.kind === "file")
+          .map((m) => m.path),
+      );
+      if (inline.size)
+        draft = { ...draft, fileReferences: draft.fileReferences.filter((path) => !inline.has(path)) };
+    }
     // Clearing and reporting an identical error can be batched into one React render.
     if (draft.error && draft.error !== previous?.error) this.errorVersions.set(id, this.errorVersion(id) + 1);
     const textChanged =

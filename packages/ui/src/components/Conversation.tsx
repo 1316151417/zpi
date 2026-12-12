@@ -2088,7 +2088,6 @@ export function ChatComposer({
     updateValue(sessionId, (old) => ({
       ...old,
       text: `${old.text.slice(0, start) + markdown} ${old.text.slice(end)}`,
-      fileReferences: [],
     }));
     textarea.current?.focus();
     textarea.current?.setSelectionRange(start + markdown.length + 1, start + markdown.length + 1);
