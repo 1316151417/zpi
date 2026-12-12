@@ -1,10 +1,15 @@
 import { ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import { readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
-import { createBashToolDefinition, createLocalBashOperations } from "../src/core/tools/pi/bash.ts";
+import {
+  type BashSpawnHook,
+  createBashToolDefinition,
+  createLocalBashOperations,
+} from "../src/core/tools/pi/bash.ts";
 import { OutputAccumulator } from "../src/core/tools/pi/output-accumulator.ts";
 import { DEFAULT_MAX_BYTES } from "../src/core/tools/pi/truncate.ts";
 import { waitForChildProcess } from "../src/core/tools/pi/utils/child-process.ts";
@@ -25,6 +30,36 @@ afterEach(() => vi.restoreAllMocks());
 function nodeCommand(script: string): string {
   return `"${process.execPath}" -e '${script}'`;
 }
+
+it.each(["existing", "missing"])("cancelling during the %s directory check prevents spawn", async (kind) => {
+  const cwd = await directory();
+  const controller = new AbortController();
+  vi.mocked(spawn).mockClear();
+  const running = createLocalBashOperations().exec(":", kind === "existing" ? cwd : join(cwd, "missing"), {
+    onData: () => {},
+    signal: controller.signal,
+  });
+  controller.abort();
+  await expect(running).rejects.toThrow("aborted");
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each(["before", "during"] as const)(
+  "does not start custom shell operations when cancelled %s preparation",
+  async (when) => {
+    const cwd = await directory();
+    const controller = new AbortController();
+    const exec = vi.fn(async () => ({ exitCode: 0 }));
+    const spawnHook = vi.fn<BashSpawnHook>((context) => context);
+    const bash = createBashToolDefinition(cwd, { operations: { exec }, spawnHook });
+    if (when === "before") controller.abort();
+    const running = bash.execute("cancelled", { command: ":" }, controller.signal);
+    if (when === "during") controller.abort();
+    await expect(running).rejects.toThrow("Command aborted");
+    expect(exec).not.toHaveBeenCalled();
+    if (when === "before") expect(spawnHook).not.toHaveBeenCalled();
+  },
+);
 
 it("pauses both local pipes for a slow spool and preserves the complete output file", async () => {
   const cwd = await directory();

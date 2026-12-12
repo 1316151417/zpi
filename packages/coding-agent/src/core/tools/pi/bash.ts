@@ -105,9 +105,11 @@ export function createLocalShellOperations(
       try {
         await fsAccess(cwd, constants.F_OK);
       } catch {
+        if (signal?.aborted) throw new Error("aborted");
         throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
       }
 
+      if (signal?.aborted) throw new Error("aborted");
       const commandFromStdin = shellConfig.commandTransport === "stdin";
       const child = spawn(
         shellConfig.shell,
@@ -327,6 +329,7 @@ export function createShellToolDefinition(cwd: string, config: ShellToolConfig, 
       onUpdate?,
       ctx?: Partial<ToolContext>,
     ) {
+      if (signal?.aborted) throw new Error("Command aborted");
       const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
       const spawnContext = resolveSpawnContext(
         resolvedCommand,
@@ -341,6 +344,7 @@ export function createShellToolDefinition(cwd: string, config: ShellToolConfig, 
         outputCleanups.set(config.tempFilePrefix, cleanup);
       }
       await cleanup.done;
+      if (signal?.aborted) throw new Error("Command aborted");
       const output = new OutputAccumulator({ tempFilePrefix: config.tempFilePrefix });
       let acceptingOutput = true;
       let updateTimer: NodeJS.Timeout | undefined;
