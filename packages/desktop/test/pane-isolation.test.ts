@@ -596,13 +596,33 @@ it("disposes native panes whose creation finishes after their task is deleted", 
   await Promise.resolve();
   expect(bridge.createTerminal).toHaveBeenCalledWith("A");
   await deleteSessionWithPanes("A");
+  event({ type: "terminal", id: "late-terminal", data: "exited", exited: true });
   browserResult.resolve(ok(browser("late-browser")));
   terminalResult.resolve(ok({ id: "late-terminal", shell: "zsh" }));
   fileResult.resolve(ok({ ...file, path: "/shared/page.html" }));
   await Promise.all([pendingBrowser, pendingTerminal, pendingFile]);
   expect(bridge.closeBrowser).toHaveBeenCalledExactlyOnceWith("late-browser");
   expect(bridge.closeTerminal).toHaveBeenCalledExactlyOnceWith("late-terminal");
+  expect(terminalOutput.has("late-terminal")).toBe(false);
+  expect(terminalExited.has("late-terminal")).toBe(false);
   expect(bridge.createBrowser).toHaveBeenCalledTimes(1);
+  expect(visiblePaneTabs("A")).toEqual([]);
+});
+
+it("releases the output of an orphaned terminal even when native cleanup fails", async () => {
+  const created = Promise.withResolvers<Result<{ id: string; shell: string }>>();
+  bridge.createTerminal.mockReturnValueOnce(created.promise);
+  bridge.closeTerminal.mockImplementationOnce(async () => {
+    event({ type: "terminal", id: "orphan", data: "exited", exited: true });
+    throw new Error("terminal close failed");
+  });
+  const opening = openTerminal("A");
+  await Promise.resolve();
+  await deleteSessionWithPanes("A");
+  created.resolve(ok({ id: "orphan", shell: "zsh" }));
+  await expect(opening).rejects.toThrow("terminal close failed");
+  expect(terminalOutput.has("orphan")).toBe(false);
+  expect(terminalExited.has("orphan")).toBe(false);
   expect(visiblePaneTabs("A")).toEqual([]);
 });
 

@@ -228,6 +228,10 @@ export function reorderPaneTab(id: string, targetId: string) {
 export const terminalOutput = new Map<string, string>();
 export const terminalExited = new Set<string>();
 export const terminalListeners = new Map<string, (event: Extract<PaneEvent, { type: "terminal" }>) => void>();
+function clearTerminalState(id: string) {
+  terminalOutput.delete(id);
+  terminalExited.delete(id);
+}
 export function listenPanes() {
   restorePane();
   const offSelection = useStore.subscribe((state, previous) => {
@@ -582,8 +586,12 @@ export async function openTerminal(sessionId: string, ownerSessionId = paneOwner
   if (ownerDeleted(ownerSessionId)) return;
   const created = unwrap(await window.zpi.createTerminal(sessionId));
   if (ownerDeleted(ownerSessionId)) {
-    unwrap(await window.zpi.closeTerminal(created.id));
-    terminalOutput.delete(created.id);
+    try {
+      unwrap(await window.zpi.closeTerminal(created.id));
+    } finally {
+      // This terminal never acquired a tab. Its output may arrive before the create reply.
+      clearTerminalState(created.id);
+    }
     return;
   }
   const title = terminalTitle(
@@ -778,8 +786,7 @@ export async function closeTab(id: string) {
   }
   if (tab.type === "terminal") {
     unwrap(await window.zpi.closeTerminal(id));
-    terminalOutput.delete(id);
-    terminalExited.delete(id);
+    clearTerminalState(id);
   }
   if (tab.type === "browser") unwrap(await window.zpi.closeBrowser(id));
   if (tab.type === "subagent") {
