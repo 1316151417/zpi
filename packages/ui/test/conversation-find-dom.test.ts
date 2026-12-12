@@ -174,6 +174,104 @@ it("indexes only user labels and assistant prose while preserving run navigation
   expect(index.read({ ...run, kind: "compact" })).toEqual([]);
 });
 
+it("places only this turn's widgets between searchable Markdown sections and copies just the prose", async () => {
+  // Use an inert document in the DOM suite, which disables iframe navigation.
+  const create = document.createElement.bind(document);
+  vi.spyOn(document, "createElement").mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+    const node = create(tag, options);
+    if (tag === "iframe") node.setAttribute("srcdoc", "");
+    return node;
+  }) as typeof document.createElement);
+  const cards = ["A", "B", "C"].map((title, index) => ({
+    id: title,
+    messageId: "tools",
+    type: "tool" as const,
+    toolCallId: title,
+    name: "show_widget",
+    argsText: "{}",
+    output: "",
+    status: "completed" as const,
+    visualization: { id: `95a053b7-b1ab-4d6e-ad69-c6bead0143b${index}`, title },
+  }));
+  const [a, b] = cards.map(({ visualization }) => `::visualize{id="${visualization.id}"}`);
+  const foreign = '::visualize{id="95a053b7-b1ab-4d6e-ad69-c6bead0143bf"}';
+  const onCopy = vi.fn(async () => {});
+  const services = {
+    url: "about:blank",
+    openLink: vi.fn(),
+    interact: vi.fn(),
+    showImageMenu: vi.fn(),
+    read: vi.fn(async () => "<p>demo</p>"),
+    drafts: vi.fn(),
+    regenerate: vi.fn(),
+  };
+  const render = async (text: string, streaming = false) => {
+    const run: RunView = {
+      runId: "run",
+      status: streaming ? "running" : "completed",
+      startedAt: 1,
+      userMessage: "问题",
+      orderedBlocks: [
+        { id: "work", type: "text", messageId: "tools", text: "过程提示" },
+        ...cards,
+        { id: "reply", type: "text", messageId: "end", text, streaming },
+      ],
+      finalAnswerBlockIds: ["reply"],
+    };
+    await act(async () =>
+      root.render(
+        createElement(RunGroup, {
+          run,
+          sessionId: "session",
+          expanded: false,
+          onToggle: vi.fn(),
+          blocks: {},
+          onBlockToggle: vi.fn(),
+          onLink: vi.fn(),
+          visualizationServices: services,
+          onCopy,
+        }),
+      ),
+    );
+    return run;
+  };
+  const order = () =>
+    Array.from(
+      container.querySelectorAll(".assistant-message-row > :is(.answer,.visualization-card)"),
+      (node) => node.getAttribute("aria-label") ?? node.textContent,
+    );
+  await render("引言", true);
+  const first = container.querySelector(".assistant-message-row > .answer");
+  await render(`引言\n\n${b.slice(0, -3)}`, true);
+  expect(order()).toEqual(["A", "B", "C", "引言"]);
+  const frame = container.querySelector('iframe[title="B"]');
+  expect(frame).not.toBeNull();
+  const prose = `引言\n\n${b}\n\n**分析**\n\n${a}\n\n结论`;
+  await render(prose, true);
+  expect(order()).toEqual(["C", "引言", "B", "分析", "A", "结论"]);
+  expect(container.querySelector(".assistant-message-row > .answer")).toBe(first);
+  const run = await render(`${prose}\n\n${b}\n\n${foreign}`);
+  expect(order()).toEqual(["C", "引言", "B", "分析", "A", "结论"]);
+  expect(container.querySelector('iframe[title="B"]')).toBe(frame);
+  expect(services.read).toHaveBeenCalledTimes(3);
+  expect(container.textContent).not.toContain("过程提示");
+  const targets = createConversationFindIndex(workspace, [], [], true).read(run).slice(2);
+  expect(targets.map((target) => target.text)).toEqual(["引言", "分析", "结论"]);
+  for (const target of targets) {
+    const el = container.querySelector(`[data-find-key="${target.key}"]`);
+    expect(el?.textContent).toBe(target.text);
+  }
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('.assistant-message-actions [aria-label="复制"]')?.click(),
+  );
+  expect(onCopy).toHaveBeenCalledWith("引言\n\n**分析**\n\n结论");
+  await render(a);
+  expect(order()).toEqual(["B", "C", "A"]);
+  expect(container.querySelector('.assistant-message-actions [aria-label="复制"]')).toBeNull();
+  await render("旧回复");
+  expect(order()).toEqual(["A", "B", "C", "旧回复"]);
+});
+
 it("indexes a background result heading using the same rendered key", async () => {
   const run: RunView = {
     runId: "background",

@@ -23,7 +23,7 @@ import { expect, it, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { publishedVisualization, VisualizationStore } from "../src/main/visualization-store.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
-import { sessionStoreAt } from "./helpers/history-reader.ts";
+import { isolatedHistory, sessionStoreAt } from "./helpers/history-reader.ts";
 
 type Tool = Extract<ViewBlock, { type: "tool" }>;
 function widget(id: string, toolCallId: string, html: string): Tool {
@@ -354,7 +354,7 @@ it("reads widgets byte-for-byte from their owning run without separate HTML file
   const html = '  <p title="摄氏度">🌡️ 15 °C</p>\n<script>const s = "a\\nb";</script>\n';
   const observe = vi.spyOn(VisualizationStore.prototype, "observe");
   cleanup.push(async () => observe.mockRestore());
-  const f = await fixture((_body, reply, index) => {
+  const f = await fixture((body, reply, index) => {
     if (index === 0) {
       send(
         reply,
@@ -373,6 +373,13 @@ it("reads widgets byte-for-byte from their owning run without separate HTML file
         }),
       );
       done(reply, "tool_calls");
+    } else if (index === 1) {
+      const result = (body.messages as { role: string; content: string }[]).find(
+        (row) => row.role === "tool",
+      );
+      const marker = result?.content.match(/::visualize\{id="[a-f0-9-]+"\}/u)?.[0];
+      send(reply, chunk({ content: `温度演示\n\n${marker}\n\n演示结束` }));
+      done(reply);
     } else {
       send(reply, chunk({ content: "完成" }));
       done(reply);
@@ -388,6 +395,13 @@ it("reads widgets byte-for-byte from their owning run without separate HTML file
   const [original, other] = f.host.getSessionSnapshot(f.session.id).view.runs;
   const artifact = original.orderedBlocks.find((block) => block.type === "tool")?.visualization;
   if (!artifact) throw new Error("Missing published fixture artifact");
+  const reply = `温度演示\n\n::visualize{id="${artifact.id}"}\n\n演示结束`;
+  expect(original.orderedBlocks.at(-1)).toMatchObject({ type: "text", text: reply });
+  const index = isolatedHistory(f.host.sessionPath(f.session.id));
+  await index.load();
+  const search = index.searchIndexText();
+  expect(search).toContain("温度演示\n\n演示结束");
+  expect(search).not.toContain(artifact.id);
   const store = new VisualizationStore(join(f.dir, "visualizations"), vi.fn());
   const directory = store.directory(f.workspace, f.session.id);
   const file = join(directory, `${artifact.id}.html`);
@@ -406,6 +420,7 @@ it("reads widgets byte-for-byte from their owning run without separate HTML file
   await expect(f.host.readVisualization(f.session.id, other.runId, artifact.id)).rejects.toThrow("not_found");
   await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
   const fork = await f.host.forkSession(f.session.id, original.runId);
+  expect(f.host.getSessionSnapshot(fork.id).view.runs[0].orderedBlocks.at(-1)).toMatchObject({ text: reply });
   expect(await f.host.readVisualization(fork.id, original.runId, artifact.id)).toBe(html);
   await expect(
     readFile(join(store.directory(f.workspace, fork.id), `${artifact.id}.html`)),

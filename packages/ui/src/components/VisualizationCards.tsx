@@ -1,6 +1,17 @@
 import { visualizationSizeError } from "@zpi-dev/builtin-plugins/visualization";
+import type { VisualizationPart } from "@zpi-dev/builtin-plugins/visualization-references";
 import { CircleAlert, TriangleAlert } from "lucide-react";
-import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import type { RunView, VisualizationDraft } from "../types.ts";
 import { isVisualizationBlock, visualizationToolPreview } from "./tool-input-preview.ts";
 import type { ToolView } from "./tool-presentation.ts";
@@ -188,7 +199,36 @@ function interruptedStatus(block: ToolView | undefined, hasPreview: boolean) {
   return hasPreview ? "生成已中断 · 仅预览" : "可视化生成失败";
 }
 
-const VisualizationCard = memo(function VisualizationCard({
+// React moves keyed siblings with insertBefore, which reloads an iframe even
+// when its DOM identity survives. Let React move an inert anchor and position
+// the live section next to it without disconnecting its browsing context.
+function CardSurface({ title, children }: { title: string; children: ReactNode }) {
+  const anchor = useRef<HTMLTemplateElement>(null);
+  const [section] = useState(() => {
+    const element = document.createElement("section");
+    element.className = "visualization-card";
+    element.dataset.testid = "visualization-card";
+    return element;
+  });
+  useLayoutEffect(() => {
+    const target = anchor.current;
+    const parent = target?.parentElement;
+    if (!target || !parent) return;
+    if (section.getAttribute("aria-label") !== title) section.setAttribute("aria-label", title);
+    if (section.nextSibling === target) return;
+    if (section.isConnected && parent.moveBefore) parent.moveBefore(section, target);
+    else parent.insertBefore(section, target);
+  });
+  useLayoutEffect(() => () => section.remove(), [section]);
+  return (
+    <>
+      <template ref={anchor} />
+      {createPortal(children, section)}
+    </>
+  );
+}
+
+function VisualizationCard({
   sessionId,
   runId,
   services,
@@ -243,7 +283,7 @@ const VisualizationCard = memo(function VisualizationCard({
         : undefined;
   if (!html && !status) return null;
   return (
-    <section className="visualization-card" aria-label={title} data-testid="visualization-card">
+    <CardSurface title={title}>
       {html && (
         <VisualizationFrame
           key={attempt}
@@ -289,18 +329,22 @@ const VisualizationCard = memo(function VisualizationCard({
           无法开始重新生成，请检查任务状态后重试。
         </p>
       )}
-    </section>
+    </CardSurface>
   );
-});
+}
 
 export function VisualizationCards({
   sessionId,
   run,
   services,
+  parts,
+  renderText,
 }: {
   sessionId: string;
   run: RunView;
   services: VisualizationServices;
+  parts?: VisualizationPart[];
+  renderText: (text: string, index: number) => ReactNode;
 }) {
   const running = run.status === "running";
   const [saved, setSaved] = useState<{ runId: string; drafts: VisualizationDraft[] }>();
@@ -326,19 +370,30 @@ export function VisualizationCards({
   const pending = new Map(drafts.map((draft) => [draft.id, draft]));
   const calls = new Map(drafts.filter((draft) => draft.toolCallId).map((draft) => [draft.toolCallId, draft]));
 
-  return (
-    <>
-      {run.orderedBlocks.map((block) => {
-        if (!isVisualizationBlock(block)) return null;
-        const draft = pending.get(block.id) ?? calls.get(block.toolCallId);
-        if (draft) pending.delete(draft.id);
-        return (
-          <VisualizationCard key={block.id} {...{ sessionId, runId, services, block, draft, running }} />
-        );
-      })}
-      {[...pending.values()].map((draft) => (
-        <VisualizationCard key={draft.id} {...{ sessionId, runId, services, draft, running }} />
-      ))}
-    </>
-  );
+  // A marker can only place a successful call from this run. Never read an
+  // artifact by a model-supplied ID. Keep the tool block key across placement.
+  const referenced = new Set(parts?.flatMap((part) => (part.kind === "card" ? [part.id] : [])));
+  const cards = new Map<string, ReactNode>();
+  const output: ReactNode[] = [];
+  for (const block of run.orderedBlocks) {
+    if (!isVisualizationBlock(block)) continue;
+    const draft = pending.get(block.id) ?? calls.get(block.toolCallId);
+    if (draft) pending.delete(draft.id);
+    const card = (
+      <VisualizationCard key={block.id} {...{ sessionId, runId, services, block, draft, running }} />
+    );
+    const id = block.visualization?.id;
+    if (id && block.status === "completed" && !block.isError && referenced.has(id)) cards.set(id, card);
+    else output.push(card);
+  }
+  for (const draft of pending.values())
+    output.push(<VisualizationCard key={draft.id} {...{ sessionId, runId, services, draft, running }} />);
+  for (const part of parts ?? []) {
+    if (part.kind === "text") output.push(renderText(part.text, part.index));
+    else if (cards.has(part.id)) {
+      output.push(cards.get(part.id));
+      cards.delete(part.id);
+    }
+  }
+  return output;
 }

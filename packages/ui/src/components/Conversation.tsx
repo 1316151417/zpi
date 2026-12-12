@@ -108,6 +108,8 @@ import { Notice } from "./Notice.tsx";
 import {
   reasoningDuration,
   reasoningSummary,
+  replyPartKey,
+  replyPresentation,
   runAnswerCandidate,
   runPresentation,
 } from "./process-presentation.ts";
@@ -594,14 +596,13 @@ export const RunGroup = memo(function RunGroup({
   }, [onEdit]);
   const presentation = runPresentation(run);
   const { answer } = presentation;
-  const inlineVisualizations = Boolean(
-    visualizationServices && sessionId && run.orderedBlocks.some(isVisualizationBlock),
+  const { inlineVisualizations, reply, placement } = useMemo(
+    () => replyPresentation(run, Boolean(visualizationServices && sessionId), answer),
+    [run, visualizationServices, sessionId, answer],
   );
+  const copyText = placement?.text ?? answer?.text;
   const mayHaveDrafts = run.status !== "running" && run.status !== "completed";
   const defaultOpen = !inlineVisualizations && presentation.defaultOpen;
-  // Stream the pending reply below the cards. A subsequent tool call moves it
-  // back into the work fold, just like any other intermediate message.
-  const reply = inlineVisualizations && run.status === "running" ? runAnswerCandidate(run) : answer;
   const process = inlineVisualizations
     ? presentation.process.filter((block) => block !== reply && !isVisualizationBlock(block))
     : presentation.process;
@@ -676,21 +677,23 @@ export const RunGroup = memo(function RunGroup({
       )}
     </div>
   );
-  const renderAssistantText = (block: Extract<ViewBlock, { text: string }>) => {
-    const final = block === answer;
+  const renderAssistantText = (text: string, index = 0) => {
+    if (!reply) return null;
+    const key = replyPartKey(answer ? `${run.runId}:answer` : reply.id, index);
     return (
       <div
+        key={`text:${index}`}
         className="answer"
-        data-find-key={final ? `${run.runId}:answer` : block.id}
+        data-find-key={key}
         data-conversation-selectable="assistant"
-        data-selection-key={final ? `${sessionId}:${run.runId}:answer` : block.id}
+        data-selection-key={answer ? `${sessionId}:${key}` : key}
       >
         <Markdown
           workspace={workspace}
           onImage={onImage}
           onDownloadImage={context?.downloadImage}
-          text={block.text}
-          streaming={Boolean(block.streaming)}
+          text={text}
+          streaming={Boolean(reply.streaming)}
           onLink={onLink}
           onCopy={onCopy}
           onFile={onFile}
@@ -897,9 +900,15 @@ export const RunGroup = memo(function RunGroup({
         )}
         <div className="assistant-message-row">
           {visualizationServices && sessionId && (inlineVisualizations || mayHaveDrafts) && (
-            <VisualizationCards sessionId={sessionId} run={run} services={visualizationServices} />
+            <VisualizationCards
+              sessionId={sessionId}
+              run={run}
+              services={visualizationServices}
+              parts={placement?.parts}
+              renderText={renderAssistantText}
+            />
           )}
-          {reply && renderAssistantText(reply)}
+          {reply && !placement && renderAssistantText(reply.text)}
           {inlineVisualizations && loading}
           {answer && previews}
           <ChangedFiles
@@ -913,7 +922,7 @@ export const RunGroup = memo(function RunGroup({
           />
           {answer && (
             <div className="message-actions assistant-message-actions">
-              <CopyMessage text={answer.text} onCopy={onCopy} />
+              {copyText && <CopyMessage text={copyText} onCopy={onCopy} />}
               {onFork && (
                 <MessageAction
                   label="分叉"
@@ -1125,12 +1134,12 @@ export function Conversation({
           following.current = false;
           const index = view.runs.findIndex((run) => run.runId === runId);
           const run = view.runs[index];
-          const pendingReply =
-            visualizationServices &&
-            run?.status === "running" &&
-            run.orderedBlocks.some(isVisualizationBlock) &&
-            runAnswerCandidate(run)?.id === match.key;
-          if (!pendingReply && match.key !== `${runId}:user` && match.key !== `${runId}:answer`) {
+          const replyKey =
+            visualizationServices && run?.status === "running" && run.orderedBlocks.some(isVisualizationBlock)
+              ? runAnswerCandidate(run)?.id
+              : `${runId}:answer`;
+          const inReply = replyKey && (match.key === replyKey || match.key.startsWith(`${replyKey}:part:`));
+          if (!inReply && match.key !== `${runId}:user`) {
             setExpanded((current) => (current[runId] ? current : { ...current, [runId]: true }));
             setBlocks((current) => (current[match.key] ? current : { ...current, [match.key]: true }));
           }
@@ -1176,6 +1185,7 @@ export function Conversation({
   const agentNames = useMemo(() => subagentNames(suggestions ?? []), [suggestions]);
   const findTargets = useConversationFindTargets({
     runs: view.runs,
+    visualizations: Boolean(visualizationServices && sessionId),
     active: Boolean(findQuery),
     sessionId: view.sessionId,
     workspace,

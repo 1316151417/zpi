@@ -9,7 +9,8 @@ Use the smallest interactive view that helps the user explore a relationship, in
 
 1. After checking the facts, write the fragment directly in `show_widget.widget_code` so the user sees it being generated. Give each independent card its own call and short `title`. Only create a separate HTML file if the user asks for one.
 2. Start the fragment with a usable default view in literal markup: a labeled input and its result, two connected nodes, or an SVG path with labeled values. Use the shared layout classes immediately. Put any additional scoped stylesheet after that first visible group, then append scripts last.
-3. Scope selectors to a unique root. Show one selected view and embed its data. Scripts take over once the tool succeeds. Finish with any additional information the user needs.
+3. Scope selectors to a unique root. Show one selected view and embed its data. Scripts take over once the tool succeeds.
+4. In the final answer, copy each successful `show_widget` result's `::visualize{id="…"}` line exactly once, on its own line outside code, where that card belongs. Put related prose before or after each reference, with blank lines between blocks. For several cards, interleave references with the relevant explanations. For a self-explanatory card the reference alone is enough. Use only IDs returned in this turn. Never invent an ID or use a path.
 
 ## Default layout
 

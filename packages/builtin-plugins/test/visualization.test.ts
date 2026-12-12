@@ -1,10 +1,51 @@
 import { createVisualizationTool, visualizationMaxBytes } from "@zpi-dev/builtin-plugins/visualization";
+import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import { expect, test, vi } from "vitest";
 
 function fixture() {
   const publish = vi.fn(async () => ({ id: "95a053b7-b1ab-4d6e-ad69-c6bead0143b1", title: "HTML" }));
   return { publish, tool: createVisualizationTool(publish) };
 }
+
+test("places the published ID in a reusable final answer reference without the fragment", async () => {
+  const { tool } = fixture();
+  const result = await tool.execute("call", { title: "HTML", widget_code: "<p>private fragment</p>" });
+  const id = result.details.visualization.id;
+  const marker = `::visualize{id="${id}"}`;
+  expect(result.content[0].text.split("\n").at(-1)).toBe(marker);
+  expect(result.content[0].text).not.toContain("private fragment");
+  const before = "趋势";
+  for (let end = 1; end < marker.length; end++)
+    expect(visualizationReply(`${before}\n${marker.slice(0, end)}`, true)?.text).toBe(before);
+  expect(visualizationReply(`${before}\r\n\r\n${marker}\r\n\r\n结论`, true)).toEqual({
+    parts: [
+      { kind: "text", text: before, index: 0 },
+      { kind: "card", id },
+      { kind: "text", text: "结论", index: 1 },
+    ],
+    text: "趋势\n\n结论",
+  });
+  expect(visualizationReply(marker)?.text).toBe("");
+});
+
+test("only treats standalone references outside Markdown examples as placements", () => {
+  const marker = '::visualize{id="95a053b7-b1ab-4d6e-ad69-c6bead0143b1"}';
+  const examples = [
+    `示例 ${marker}`,
+    `${marker} 只是文字`,
+    `\`${marker}\``,
+    `    ${marker}`,
+    `\`\`\`text\n${marker}\n\`\`\``,
+    `~~~\n${marker}\n~~~`,
+    `<pre>\n${marker}\n</pre>`,
+    '::visualize{path="/tmp/chart.html"}',
+    '::visualize{id="invalid"}',
+    "::visualize{id=",
+  ].join("\n");
+  expect(visualizationReply(examples)).toBeUndefined();
+  expect(visualizationReply(`${examples}\n${marker}`)?.text).toBe(examples);
+  expect(visualizationReply("```\n::vis", true)).toBeUndefined();
+});
 
 test("publishes a fragment that uses document tag names as literal text", async () => {
   const { tool, publish } = fixture();

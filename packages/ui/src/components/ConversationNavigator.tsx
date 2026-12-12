@@ -1,5 +1,6 @@
 // Query rail adapted from ZCode's ConversationTurnNavigator (Apache-2.0).
 import * as HoverCard from "@radix-ui/react-hover-card";
+import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import { memo, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ConversationQuery } from "../conversation-run-partition.ts";
 import { parseSelectionPrompt } from "../conversation-selections.ts";
@@ -18,7 +19,8 @@ function previewText(blocks: RunView["orderedBlocks"]): string {
       whitespace = true;
       newlines = 2;
     }
-    for (const character of block.text) {
+    const source = visualizationReply(block.text, block.streaming)?.text ?? block.text;
+    for (const character of source) {
       if (/\s/u.test(character)) {
         whitespace = true;
         if (character === "\n") newlines++;

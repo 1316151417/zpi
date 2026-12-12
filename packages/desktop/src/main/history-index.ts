@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import { contentText, isJsonObject, type UserMessage } from "@zpi-dev/ai";
+import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import type {
   HistoryConfiguration,
   IndexedSessionEntry,
@@ -631,8 +632,10 @@ export class HistoryIndex implements TranscriptStore {
     else if (entry.type === "message" && isUserGuide(entry.message)) {
       const { text: guide, fileReferences, attachments } = entry.message.userGuide;
       text = [guide, ...fileReferences, ...attachments.map((file) => file.name)].filter(Boolean).join("\n");
-    } else if (entry.type === "message" && entry.message.role === "assistant")
-      text = contentText(entry.message.content);
+    } else if (entry.type === "message" && entry.message.role === "assistant") {
+      const source = contentText(entry.message.content);
+      text = visualizationReply(source)?.text ?? source;
+    }
     if (text) this.run("INSERT INTO transcript_search VALUES(?,?,?,?)", seq, this.currentRun, text);
   }
   private project(key: string, seq: number, entry: SessionEntry): void {
