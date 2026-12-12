@@ -24,7 +24,7 @@ const checkpointLimit = 8 * 1024 * 1024;
 type Widget = Extract<ViewBlock, { type: "tool" }>;
 interface Checkpoint {
   running: boolean;
-  blocks: Widget[];
+  blocks?: Widget[];
   drafts: Map<string, VisualizationDraft>;
   revision: number;
   flushed: number;
@@ -118,13 +118,16 @@ function collectDrafts(blocks: Widget[], previous: Map<string, VisualizationDraf
   return drafts;
 }
 
-function serializeDrafts(drafts: Iterable<VisualizationDraft>): string | undefined {
+function serializeDrafts(drafts: Map<string, VisualizationDraft>, final: boolean): string | undefined {
   const items: string[] = [];
   let available = checkpointLimit - 2; // JSON array brackets.
-  for (const draft of drafts) {
+  for (const [key, draft] of drafts) {
     const item = JSON.stringify(draft);
     const bytes = Buffer.byteLength(item) + (items.length ? 1 : 0);
-    if (bytes > available) continue;
+    if (bytes > available) {
+      if (final) drafts.delete(key);
+      continue;
+    }
     items.push(item);
     available -= bytes;
   }
@@ -216,6 +219,11 @@ export class VisualizationStore {
     if (checkpoint && !checkpoint.running) {
       await checkpoint.writing;
       await this.flush(path, checkpoint);
+      // A persistent write failure leaves an older file on disk, even after a withdrawal.
+      if (!checkpoint.running && checkpoint.flushed !== checkpoint.revision) {
+        if (this.checkpoints.get(path) !== checkpoint) return [];
+        return Array.from(checkpoint.drafts.values(), (draft) => ({ ...draft }));
+      }
     }
     try {
       if (!(await lstat(this.root)).isDirectory() || !(await lstat(directory)).isDirectory()) return [];
@@ -287,8 +295,12 @@ export class VisualizationStore {
     if (checkpoint.flushed === checkpoint.revision) return;
     const revision = checkpoint.revision;
     checkpoint.writing = (async () => {
-      checkpoint.drafts = collectDrafts(checkpoint.blocks, checkpoint.drafts, true);
-      const payload = serializeDrafts(checkpoint.drafts.values());
+      if (checkpoint.blocks) {
+        checkpoint.drafts = collectDrafts(checkpoint.blocks, checkpoint.drafts, true);
+        // Retain only the budgeted final drafts for retries, not the entire tool calls.
+        if (!checkpoint.running) checkpoint.blocks = undefined;
+      }
+      const payload = serializeDrafts(checkpoint.drafts, !checkpoint.running);
       if (payload === undefined) {
         await rm(path, { force: true });
       } else {

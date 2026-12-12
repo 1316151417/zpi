@@ -1,5 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunView, ViewBlock } from "@zpi-dev/ui";
@@ -77,6 +88,46 @@ it.each(["replace", "withdraw"] as const)(
     expect(report).toHaveBeenCalledOnce();
   },
 );
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["replace", "withdraw"] as const)(
+  "keeps a final widget %s visible while its directory remains read-only",
+  async (action) => {
+    const { root, report, store, dir } = await checkpointStore();
+    store.observe(dir, turn([widget("card", "call", "<p>old</p>")]));
+    await store.close();
+    await chmod(dir, 0o500);
+    const expected = action === "withdraw" ? [] : [{ id: "card", html: "<p>latest</p>" }];
+    const reopened = new VisualizationStore(root, report);
+    try {
+      const final = action === "withdraw" ? [] : [widget("card", "call", "<p>latest</p>")];
+      store.observe(dir, turn(final, "interrupted"));
+      const drafts = await store.readDrafts(dir, "run");
+      expect(report).toHaveBeenCalledTimes(2);
+      expect(await reopened.readDrafts(dir, "run")).toMatchObject([{ html: "<p>old</p>" }]);
+      expect(drafts).toMatchObject(expected);
+      if (drafts[0]) drafts[0].html = "modified by caller";
+      expect(await store.readDrafts(dir, "run")).toMatchObject(expected);
+    } finally {
+      await chmod(dir, 0o700);
+    }
+    await store.close();
+    expect(await reopened.readDrafts(dir, "run")).toMatchObject(expected);
+  },
+);
+
+it("limits pending final drafts to the same UTF-8 budget used on disk", async () => {
+  const { root, store, dir } = await checkpointStore();
+  await writeFile(dir, "not a directory");
+  const html = `<p>${"测".repeat(84_000)}</p>`;
+  const large = Array.from({ length: 35 }, (_, i) => widget(`block-${i}`, `call-${i}`, html));
+  store.observe(dir, turn([...large, widget("last", "last", "<p>small</p>")], "interrupted"));
+  const pending = await store.readDrafts(dir, "run");
+  expect(pending.map(({ id }) => id)).toEqual([...large.slice(0, 33).map(({ id }) => id), "last"]);
+  expect(Buffer.byteLength(JSON.stringify(pending))).toBeLessThanOrEqual(8 * 1024 * 1024);
+  await rm(dir);
+  await store.close();
+  expect(await new VisualizationStore(root, vi.fn()).readDrafts(dir, "run")).toEqual(pending);
+});
 
 it("a retry queued just before session removal cannot recreate its widget directory", async () => {
   const { root, report, store, dir } = await checkpointStore();
