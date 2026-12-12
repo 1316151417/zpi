@@ -3645,7 +3645,7 @@ export class SessionHost {
         });
       this.emit(id, run.runId, { type: "controls_changed", controls: this.getControls(id) });
       this.trimCaches(id);
-      this.plugins.continueRun(id, continuation);
+      this.plugins.continueRun(id, continuation, this.blocked.get(id));
     } finally {
       run.finish();
       this.inputQueue.settled(id, status);

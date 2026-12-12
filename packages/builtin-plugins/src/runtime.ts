@@ -63,6 +63,7 @@ export class BuiltinPluginRuntime {
   readonly inbox: CollaborationInbox;
   readonly taskControl: SdkTaskControl;
   private readonly parentInstructions = new Map<string, string[]>();
+  private readonly childHandoffs = new WeakMap<SubagentTask, Continuation>();
   private readonly childStarts = new Map<string, Promise<void>>();
   private readonly web: WebTools;
   private readonly ports: BuiltinPluginPorts;
@@ -452,6 +453,7 @@ export class BuiltinPluginRuntime {
       !this.ports.sessions.blocked(id);
     const childTask = this.collaboration.taskForChild(id);
     if (childTask) {
+      this.childHandoffs.delete(childTask);
       const result = output.result;
       try {
         this.collaboration.update(childTask.agentId, {
@@ -474,19 +476,45 @@ export class BuiltinPluginRuntime {
         }
       }
     }
-    return continueInbox ? { input: inbox[0], childAgentId: childTask?.agentId } : undefined;
+    if (!continueInbox) return;
+    const continuation = { input: inbox[0], childAgentId: childTask?.agentId };
+    // update() can replace the task. Bind the handoff to its current owner
+    // and let only the latest settlement continue that owner's inbox.
+    const owner = childTask && this.collaboration.taskForChild(id);
+    if (owner?.status === "running") this.childHandoffs.set(owner, continuation);
+    return continuation;
   }
-  continueRun(id: string, continuation?: Continuation): void {
-    if (!continuation || this.ports.sessions.blocked(id)) return;
+  continueRun(id: string, continuation?: Continuation, diagnostic?: string): void {
+    if (!continuation) return;
     const { input, childAgentId } = continuation;
-    if (input.backgroundNotification && childAgentId === undefined) {
-      this.inbox.wakeAfterInput(input);
-      return;
-    }
+    const blocked = this.ports.sessions.blocked(id);
     // The child's owner waits for consecutive runs. Reserve its continuation before releasing run.done.
     if (childAgentId !== undefined) {
       const owner = this.collaboration.taskForChild(id);
-      if (owner?.agentId !== childAgentId || owner.status !== "running") return;
+      if (
+        owner?.agentId !== childAgentId ||
+        owner.status !== "running" ||
+        this.childHandoffs.get(owner) !== continuation
+      )
+        return;
+      this.childHandoffs.delete(owner);
+      if (this.ports.sessions.active(id)) return;
+      if (blocked) {
+        // A failed host checkpoint after settle() must release the waiting
+        // Agent, but the unaccepted input still belongs to the inbox.
+        this.collaboration.update(childAgentId, {
+          status: "error",
+          error: diagnostic ?? owner.error ?? "storage: 子智能体会话无法继续",
+          endedAt: Date.now(),
+        });
+        return;
+      }
+    } else {
+      if (blocked) return;
+      if (input.backgroundNotification) {
+        this.inbox.wakeAfterInput(input);
+        return;
+      }
     }
     if (!input.backgroundNotification && !this.inbox.acknowledge(id, input.text, input.deliveryId)) return;
     const started = input.backgroundNotification

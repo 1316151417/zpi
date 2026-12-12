@@ -430,10 +430,10 @@ test("a Bash wake that never accepted its input cannot feed or reschedule itself
   expect(runtime.inbox.followUp("owner")).toEqual([]);
 });
 
-test.each(["running", "aborted"])("a Bash continuation respects the %s child at handoff", async (state) => {
-  const { runtime, ports, records } = await fixture();
+const handoffs = ["running", "aborted", "superseded", "active", "resumed"];
+test.each(handoffs)("a Bash continuation respects the %s child at handoff", async (state) => {
+  const { runtime, ports, records, directory } = await fixture();
   records.set("child", { id: "child", parentSessionId: "owner", projectId: null, title: "Child" });
-  const child = vi.spyOn(runtime.collaboration, "taskForChild");
   const task = {
     agentId: "agent",
     childSessionId: "child",
@@ -449,22 +449,37 @@ test.each(["running", "aborted"])("a Bash continuation respects the %s child at 
     totalToolUseCount: 0,
     totalTokens: 0,
   };
-  child.mockReturnValue(task);
+  runtime.collaboration.restore(task);
+  runtime.collaboration.update(task.agentId, { status: "running" });
   const turn = { runId: "child-turn", done: Promise.resolve() };
   const active = vi.spyOn(ports.sessions, "active").mockReturnValue(turn);
   await runtime.inbox.deliver({ ...bashResult, parentSessionId: "child" }, undefined, true);
   const continuation = runtime.settle("child", turn, { status: "completed", endedAt: 2 }, String);
   expect(continuation?.childAgentId).toBe("agent");
   active.mockReturnValue(undefined);
-  if (state === "aborted") child.mockReturnValue({ ...task, status: "aborted" });
+  if (state === "aborted") runtime.collaboration.update(task.agentId, { status: "aborted" });
+  const replacement = { runId: "next", done: Promise.resolve() };
+  const newer =
+    state === "superseded"
+      ? runtime.settle("child", replacement, { status: "completed", endedAt: 3 }, String)
+      : undefined;
+  if (state === "active") active.mockReturnValue(replacement);
+  if (state === "resumed")
+    runtime.collaboration.update(task.agentId, { outputFile: join(directory, "next-output") });
+  if (state === "active" || state === "resumed") vi.spyOn(ports.sessions, "blocked").mockReturnValue(true);
   runtime.continueRun("child", continuation);
-  if (state === "aborted") expect(ports.sessions.run).not.toHaveBeenCalled();
-  else
+  if (state !== "running") expect(ports.sessions.run).not.toHaveBeenCalled();
+  if (state === "superseded") runtime.continueRun("child", newer);
+  if (state === "running" || state === "superseded")
     expect(ports.sessions.run).toHaveBeenCalledWith(
       expect.objectContaining({ deliveryId: continuation?.input.deliveryId }),
       true,
     );
   expect(runtime.inbox.followUp("child")).toHaveLength(1);
+  expect(runtime.collaboration.taskForChild("child")?.status).toBe(
+    state === "aborted" ? "aborted" : "running",
+  );
+  active.mockReturnValue(undefined);
 });
 
 test.each(["reserve", "prepare"])(

@@ -155,6 +155,87 @@ function deliverBuildResult(host: SessionHost, parentSessionId: string) {
   );
 }
 
+test("a child blocked at the run checkpoint reports the failure and keeps its Bash result across restart", async () => {
+  let resume: string | undefined;
+  const f = await fixture((_, response, index) => {
+    if (index === 0 || resume) {
+      const name = resume ? "SendMessage" : "Agent";
+      const args = resume
+        ? { to: resume, summary: "Resume search", message: "Continue" }
+        : { description: "Search", prompt: "Inspect files" };
+      resume = undefined;
+      const call = {
+        index: 0,
+        id: name,
+        type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      };
+      send(response, chunk({ tool_calls: [call] }));
+      done(response, "tool_calls");
+    } else {
+      send(response, chunk({ content: "ok" }));
+      done(response);
+    }
+  });
+  f.settings.setPluginEnabled("zpi.collaboration", true);
+  const deliveries: Promise<void>[] = [];
+  const off = f.host.subscribe(({ sessionId, event }) => {
+    if (sessionId !== f.session.id && event.type === "started")
+      deliveries.push(deliverBuildResult(f.host, sessionId));
+  });
+  const save = f.settings.state.setRuntime.bind(f.settings.state);
+  const checkpoint = vi
+    .spyOn(f.settings.state, "setRuntime")
+    .mockImplementation((id, kind, key, data, status) => {
+      if (id !== f.session.id && kind === "run" && status === "completed")
+        throw new Error("child checkpoint failed");
+      save(id, kind, key, data, status);
+    });
+  try {
+    await run(f, "Delegate search");
+    await Promise.all(deliveries);
+  } finally {
+    checkpoint.mockRestore();
+    off();
+  }
+  const [child] = f.host.plugins.collaboration.list(f.session.id);
+  const terminal = { status: "error", error: "storage: child checkpoint failed" };
+  expect(child).toMatchObject(terminal);
+  expect(f.server.requests).toHaveLength(3);
+  expect(JSON.stringify(f.server.requests[2].messages)).toContain(terminal.error);
+  const pending = f.host.plugins.inbox.followUp(child.childSessionId);
+  expect(pending).toMatchObject([{ text: expect.stringContaining("PENDING_BUILD_RESULT") }]);
+  await f.host.close();
+  const restored = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace);
+  cleanup.push(() => restored.close());
+  await restored.init();
+  expect(restored.activeRuns.size).toBe(0);
+  expect(restored.plugins.collaboration.list(f.session.id)).toMatchObject([terminal]);
+  expect(restored.plugins.inbox.followUp(child.childSessionId)).toEqual(pending);
+  resume = child.agentId;
+  const resumed = deferred<string>();
+  const unsubscribe = restored.subscribe(({ event }) => {
+    if (
+      event.type === "subagent_changed" &&
+      event.task.agentId === child.agentId &&
+      event.task.status !== "running"
+    )
+      resumed.resolve(event.task.status);
+  });
+  try {
+    await run({ ...f, host: restored }, "Resume search");
+    expect(await resumed.promise).toBe("completed");
+  } finally {
+    unsubscribe();
+  }
+  expect(restored.plugins.inbox.followUp(child.childSessionId)).toEqual([]);
+  expect(
+    restored.sessions
+      .get(child.childSessionId)
+      ?.messages.filter((message) => message.role === "user" && message.inputId === pending[0].deliveryId),
+  ).toHaveLength(1);
+});
+
 test.each(["idle", "active"])(
   "a failed %s Bash notification wake survives restart and is accepted once",
   async (state) => {
