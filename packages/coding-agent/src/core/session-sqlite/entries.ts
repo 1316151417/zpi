@@ -8,10 +8,10 @@ import { interruptedToolResult } from "../streaming-tool-journal.ts";
 import type { IndexedSessionEntry } from "../transcript-store.ts";
 import { entryKey, statement, withTransaction } from "./database.ts";
 import {
-  type AssistantWriter,
   currentSelection,
   decodeToolResult,
   type MessageReference,
+  type PendingWriter,
   readCompaction,
   readMessage,
   recoverCompactions,
@@ -427,13 +427,13 @@ function publishInterruptedTool(db: DatabaseSync, sessionId: string, partId: str
   );
 }
 
-function pendingWrites(db: DatabaseSync, sessionId: string): (AssistantWriter | string)[] {
+function pendingWrites(db: DatabaseSync, sessionId: string): (PendingWriter | string)[] {
   return statement(db, "select data from session_entry where session_id=? and type='zpi/pending_write'")
     .all(sessionId)
     .map((row) => JSON.parse(String(row.data)));
 }
 
-function ownsWrite(db: DatabaseSync, writer: AssistantWriter | undefined, nativePid?: number) {
+function ownsWrite(db: DatabaseSync, writer: PendingWriter | undefined, nativePid?: number) {
   const pid = writer?.ownerPid ?? nativePid;
   return (!writer || writer.fileId === writerFileId(db)) && (pid === undefined || processIsAlive(pid));
 }
@@ -450,7 +450,7 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
     "select coalesce(data->>'$.messageId',data->>'$') from session_entry where session_id=? and type='zpi/pending_write'";
   const markers = pendingWrites(db, sessionId);
   if (!markers.length) return false;
-  const writers = new Map<string, AssistantWriter>();
+  const writers = new Map<string, PendingWriter>();
   const active = new Set<string>();
   for (const writer of markers) {
     if (typeof writer === "string") continue;

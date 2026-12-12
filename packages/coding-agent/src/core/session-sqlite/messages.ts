@@ -135,7 +135,7 @@ export function writerFileId(db: DatabaseSync) {
   return id;
 }
 
-export interface AssistantWriter {
+export interface PendingWriter {
   messageId: string;
   fileId: string;
   journalId?: string;
@@ -198,14 +198,13 @@ function insertMessage(
   sessionId: string,
   time: number,
   data: object,
-  recoverable?: "user" | "assistant",
+  recoverable = false,
 ): string {
   if (recoverable)
     return withTransaction(db, () => {
       const id = insertMessage(db, sessionId, time, data);
-      // A snapshot can be taken after a tool starts but before its first journal record.
-      const marker: AssistantWriter | string =
-        recoverable === "assistant" ? { messageId: id, fileId: writerFileId(db) } : id;
+      // A snapshot can be taken before user publication or the first tool journal record.
+      const marker: PendingWriter = { messageId: id, fileId: writerFileId(db) };
       statement(
         db,
         "insert into session_entry (id,session_id,type,time_created,time_updated,data) values(?,?,'zpi/pending_write',?,?,?)",
@@ -328,7 +327,7 @@ function insertAssistantStep(db: DatabaseSync, sessionId: string, info: ReturnTy
       time: { created: info.time.created },
       zpi: { ...partial.zpi, writingPid: process.pid },
     },
-    "assistant",
+    true,
   );
   insertPart(db, sessionId, id, Date.now(), { type: "step-start" });
   return id;
@@ -554,7 +553,7 @@ export function writeMessage(
         ? visibility("agent_runtime", "system_reminder", false)
         : visibility("real_user", "user_prompt", true),
   };
-  const messageId = insertMessage(db, sessionId, timestamp, info, unpublishedEntry ? "user" : undefined);
+  const messageId = insertMessage(db, sessionId, timestamp, info, unpublishedEntry !== undefined);
   const blocks: Block[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
   for (const block of blocks) insertPart(db, sessionId, messageId, timestamp, nativePart(block, timestamp));
   return { role, messageId, ...(typeof content === "string" ? { stringContent: true } : {}) };

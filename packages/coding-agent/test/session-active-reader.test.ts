@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant, normalizeContext } from "@zpi-dev/ai";
-import { SessionManager } from "@zpi-dev/coding-agent";
+import { SessionManager, sessionDatabase } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
 import { copySession, storedRows } from "./helpers/session-database.ts";
@@ -58,6 +58,33 @@ it("retains the native PID check for legacy scalar markers until the writer exit
       { role: "assistant", stopReason: "aborted" },
     ]);
     expect(db.prepare("select 1 from session_entry where type='zpi/pending_write'").get()).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
+it("recovers an unpublished user message in a copy taken while the original writer is publishing it", async () => {
+  const cwd = await directory();
+  const writer = SessionManager.create(cwd, cwd);
+  const db = sessionDatabase(writer.getDatabasePath() as string);
+  const destination = join(cwd, "snapshot.sqlite");
+  let copy: SessionManager | undefined;
+  try {
+    db.function("take_copy", () => {
+      copy = copySession(writer, destination);
+      return null;
+    });
+    db.exec(`create temp trigger snapshot_user before insert on session_entry
+    when new.type='zpi/transcript/message' begin select take_copy(); end`);
+    const user = { role: "user" as const, content: "saved", timestamp: 1 };
+    writer.appendMessage(user);
+    expect(writer.buildSessionContext().messages).toEqual([user]);
+    expect(copy?.buildSessionContext().messages).toEqual([user]);
+    const reopened = SessionManager.openById(destination, writer.getSessionId());
+    expect(reopened.buildSessionContext().messages).toEqual([user]);
+    expect(JSON.stringify(storedRows(reopened))).not.toContain("zpi/pending_write");
+    reopened.appendMessage({ ...user, content: "copy only" });
+    expect(writer.buildSessionContext().messages).toEqual([user]);
   } finally {
     db.close();
   }
