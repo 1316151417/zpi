@@ -128,7 +128,7 @@ test("a failure after truncation records the actual partial bytes", async () => 
   });
   const result = await createWriteTool(cwd, join(cwd, "snapshots")).execute("partial", {
     path,
-    content: "after",
+    content: "partial and more",
   });
   expect(result.isError).toBe(true);
   expect(result.content).toMatchObject([{ text: expect.stringContaining("disk full") }]);

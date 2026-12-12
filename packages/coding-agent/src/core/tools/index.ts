@@ -8,7 +8,7 @@ import { buildEditToolDefinition, createEditToolDefinition, type EditToolOptions
 import { FileReadState } from "./pi/file-read-state.ts";
 import { createReadToolDefinition, type ReadToolOptions } from "./pi/read.ts";
 import { wrapToolDefinition } from "./pi/tool-definition-wrapper.ts";
-import { writeRegularFile } from "./pi/utils/write-file.ts";
+import { type WriteObservation, writeRegularFile } from "./pi/utils/write-file.ts";
 import { buildWriteToolDefinition, createWriteToolDefinition, type WriteToolOptions } from "./pi/write.ts";
 
 export { createBashToolDefinition, createLocalBashOperations } from "./pi/bash.ts";
@@ -62,20 +62,30 @@ function observeMutation(
       const observeWrite = async (path: string, content: string, before: Buffer | null) => {
         if (signal?.aborted) throw new Error("Operation aborted");
         const bytes = Buffer.from(content, "utf8");
-        let started = false;
+        const observation: WriteObservation = {};
         let failure: unknown;
         try {
-          await writeRegularFile(path, bytes, before === null ? "create" : "replace", signal, () => {
-            started = true;
-          });
+          await writeRegularFile(path, bytes, before === null ? "create" : "replace", signal, observation);
         } catch (error) {
           // A rejected open did not modify the file. Its replacement belongs
           // to the external writer and must never be recorded for rewind.
-          if (!started) throw error;
+          if (!observation.started) throw error;
+          if (!observation.after) {
+            diagnostic = "写入失败，无法确认已写入的内容，不能安全回退";
+            throw error;
+          }
           failure = error;
         }
         try {
-          change = await recordFileChange(path, id, before, outputDir, Boolean(failure), bytes);
+          change = await recordFileChange(
+            path,
+            id,
+            before,
+            outputDir,
+            Boolean(failure),
+            bytes,
+            observation.after,
+          );
         } catch (error) {
           if (failure) diagnostic = `文件最终状态不可读，可能已修改；记录不可用: ${String(error)}`;
           else

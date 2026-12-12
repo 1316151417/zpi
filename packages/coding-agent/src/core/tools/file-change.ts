@@ -34,10 +34,11 @@ export async function recordFileChange(
   outputDir?: string,
   failed = false,
   written?: Buffer,
+  verifiedPartial?: Buffer,
 ): Promise<FileChange | undefined> {
-  // Never attribute a subsequent external save to this tool. A failed write can be
-  // partial, so its actual on-disk result still needs to be inspected.
-  const after = !failed && written ? written : await readRegularFile(path);
+  // A failed write may only claim bytes verified on its open handle. Callers
+  // without a captured result can still inspect a file directly.
+  const after = (failed ? verifiedPartial : written) ?? (await readRegularFile(path));
   if (before?.equals(after)) return undefined;
   const change: FileChange = {
     path,
