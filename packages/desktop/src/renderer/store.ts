@@ -79,6 +79,7 @@ const draftLoaded = new Set<string>();
 const draftSaving = new Set<string>();
 const draftSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const draftSaveRequests = new Map<string, Promise<void>>();
+const closingSideChats = new Map<string, Promise<void>>();
 export async function withdrawQueuedInput(id: string, itemId: string) {
   const owner = drafts.submitting.get(id);
   await saveDraft(id);
@@ -120,6 +121,10 @@ drafts.subscribe((id, persistentChange) => {
   );
 });
 function saveDraft(id: string): Promise<void> {
+  // A successful close discards the draft. On failure, flush the latest edit
+  // even if the timer or a quit request ran while the close was pending.
+  const closing = closingSideChats.get(id);
+  if (closing) return closing.catch(() => saveDraft(id));
   if (!draftSaveTimers.has(id)) {
     const pending = draftSaveRequests.get(id);
     if (pending || !draftSaving.has(id)) return pending ?? Promise.resolve();
@@ -199,23 +204,21 @@ export function historyRevision(id: string): number {
 }
 const snapshotRequests = new Map<string, Promise<void>>();
 const pendingSnapshots = new Map<string, DesktopEventEnvelope[]>();
-export async function closeSideChat(id: string): Promise<void> {
-  draftLoaded.delete(id);
-  clearTimeout(draftSaveTimers.get(id));
-  draftSaveTimers.delete(id);
-  draftSaving.delete(id);
+export function closeSideChat(id: string): Promise<void> {
+  const pending = closingSideChats.get(id);
+  if (pending) return pending;
+  const closing = releaseSideChat(id).finally(() => closingSideChats.delete(id));
+  closingSideChats.set(id, closing);
+  return closing;
+}
+async function releaseSideChat(id: string): Promise<void> {
   await draftSaveRequests.get(id)?.catch(report);
   const result = await window.zpi.closeSideChat(id);
-  if (!result.ok && result.error.code !== "not_found") {
-    draftLoaded.add(id);
-    unwrap(result);
-  }
+  if (!result.ok && result.error.code !== "not_found") unwrap(result);
   historyGenerations.set(id, (historyGenerations.get(id) ?? 0) + 1);
   historyRequests.delete(id);
-  drafts.delete(id);
-  draftRevisions.delete(id);
+  discardDraft(id);
   retainedSessionViews.delete(id);
-  loadedSessions.delete(id);
   questionDrafts.delete(id);
   previewLoader.clear(id);
   const state = useStore.getState();
@@ -834,7 +837,7 @@ export async function prepareDiscardDraft(id: string): Promise<void> {
   if (!useStore.getState().sessions.get(id)?.draft) throw new Error("只能关闭未发送的新任务");
   await saveDraft(id);
 }
-export function forgetDiscardedDraft(id: string): void {
+function discardDraft(id: string): void {
   clearTimeout(draftSaveTimers.get(id));
   draftSaveTimers.delete(id);
   draftSaving.delete(id);
@@ -842,6 +845,9 @@ export function forgetDiscardedDraft(id: string): void {
   draftRevisions.delete(id);
   drafts.delete(id);
   loadedSessions.delete(id);
+}
+export function forgetDiscardedDraft(id: string): void {
+  discardDraft(id);
   if (useStore.getState().selected === id) {
     useStore.setState({ selected: undefined });
     localStorage.removeItem("zpi.selectedSession");

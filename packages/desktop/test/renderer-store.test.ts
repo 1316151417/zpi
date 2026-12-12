@@ -784,6 +784,43 @@ it("retains question drafts across timing updates and releases them when questio
   f.unsubscribe();
 });
 
+it.each(["refused", "disconnected"])(
+  "a %s side chat close keeps pending edits writable on quit",
+  async (fault) => {
+    const f = await setup();
+    vi.useFakeTimers();
+    const { id } = f.session;
+    await f.store.loadDraft(id);
+    const edit = (text: string) =>
+      f.store.drafts.set(id, { text, fileReferences: [], attachments: [], pending: 0 });
+    edit("unsaved");
+    const gate = deferred();
+    Object.assign(f.bridge, {
+      closeSideChat: vi.fn(async () => {
+        await gate.promise;
+        if (fault === "disconnected") throw new Error("unavailable");
+        return { ok: false, error: { code: "busy", message: "cannot close" } };
+      }),
+    });
+    const closing = f.store.closeSideChat(id);
+    if (fault === "disconnected") edit("newer");
+    const quit = f.beforeQuit();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.bridge.saveDraft).not.toHaveBeenCalled();
+    gate.resolve();
+    await expect(closing).rejects.toThrow();
+    await quit;
+    expect(f.bridge.saveDraft).toHaveBeenCalledExactlyOnceWith(
+      id,
+      expect.objectContaining({ text: fault === "refused" ? "unsaved" : "newer" }),
+    );
+    edit("still open");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.bridge.saveDraft).toHaveBeenLastCalledWith(id, expect.objectContaining({ text: "still open" }));
+    f.unsubscribe();
+  },
+);
+
 it("closing a side chat drains active draft writes and releases heavy caches while keeping pane ownership", async () => {
   vi.useFakeTimers();
   const f = await setup();
@@ -810,12 +847,15 @@ it("closing a side chat drains active draft writes and releases heavy caches whi
     historyLoading: new Set([child.id]),
   });
   const closing = f.store.closeSideChat(child.id);
+  const repeated = f.store.closeSideChat(child.id);
   expect(f.bridge.closeSideChat).not.toHaveBeenCalled();
   f.store.drafts.set(child.id, { ...draft, text: "later edit" });
   await vi.advanceTimersByTimeAsync(200);
   expect(f.bridge.saveDraft).toHaveBeenCalledTimes(1);
   gate.resolve();
-  await closing;
+  await Promise.all([closing, repeated, f.beforeQuit()]);
+  expect(f.bridge.closeSideChat).toHaveBeenCalledTimes(1);
+  expect(f.bridge.saveDraft).toHaveBeenCalledTimes(1);
   const state = f.store.useStore.getState();
   for (const cache of [
     state.views,
