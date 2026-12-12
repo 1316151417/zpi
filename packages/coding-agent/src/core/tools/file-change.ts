@@ -33,8 +33,11 @@ export async function recordFileChange(
   before: Buffer | null,
   outputDir?: string,
   failed = false,
+  written?: Buffer,
 ): Promise<FileChange | undefined> {
-  const after = await readRegularFile(path);
+  // Never attribute a subsequent external save to this tool. A failed write can be
+  // partial, so its actual on-disk result still needs to be inspected.
+  const after = !failed && written ? written : await readRegularFile(path);
   if (before?.equals(after)) return undefined;
   const change: FileChange = {
     path,

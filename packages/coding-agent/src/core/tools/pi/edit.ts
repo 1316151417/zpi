@@ -1,6 +1,7 @@
 // Adapted from Pi c20cb09772bf4e2590a316cb54514cef76df4293.
 // Copyright (c) 2025 Mario Zechner. MIT license: licenses/third-party-notices.txt.
 
+import { isUtf8 } from "node:buffer";
 import { constants } from "node:fs";
 import { access as fsAccess, writeFile as fsWriteFile } from "node:fs/promises";
 import { type Static, Type } from "typebox";
@@ -179,8 +180,10 @@ export function createEditToolDefinition(cwd: string, options?: EditToolOptions)
 
         // Read the file.
         const buffer = await ops.readFile(absolutePath);
-        const rawContent = buffer.toString("utf-8");
         throwIfAborted();
+        // Lossy decoding would rewrite invalid bytes outside the requested replacements.
+        if (!isUtf8(buffer)) throw new Error(`Cannot edit ${path}: file is not valid UTF-8.`);
+        const rawContent = buffer.toString("utf-8");
 
         // Strip BOM before matching. The model will not include an invisible BOM in oldText.
         const { bom, text: content } = splitBom(rawContent);

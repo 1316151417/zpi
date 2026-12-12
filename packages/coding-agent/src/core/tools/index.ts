@@ -59,12 +59,17 @@ function observeMutation(
     execute: async (id, params, signal, update) => {
       if (options?.operations) return wrapped.execute(id, params as never, signal, update);
       let change: FileChange | undefined;
+      let editSnapshot: Buffer | undefined;
       let diagnostic = "";
       const observeWrite = async (path: string, content: string) => {
-        const before = await beforeFile(path);
+        // The edit tool just validated its last read. Another read here could observe a
+        // newer version and overwrite it without including it in the conflict check.
+        const before = editSnapshot ?? (await beforeFile(path));
+        if (signal?.aborted) throw new Error("Operation aborted");
+        const bytes = Buffer.from(content, "utf8");
         let failure: unknown;
         try {
-          await writeFile(path, content, "utf8");
+          await writeFile(path, bytes);
         } catch (error) {
           failure = error;
         }
@@ -75,6 +80,7 @@ function observeMutation(
             before,
             outputDir,
             Boolean(failure),
+            bytes,
           );
         } catch (error) {
           if (failure) diagnostic = `文件最终状态不可读，可能已修改；记录不可用: ${String(error)}`;
@@ -106,7 +112,10 @@ function observeMutation(
               ...options,
               operations: {
                 writeFile: observeWrite,
-                readFile: readRegularFile,
+                readFile: async (path) => {
+                  editSnapshot = await readRegularFile(path);
+                  return editSnapshot;
+                },
                 access: async (path) => {
                   const { access, constants } = await import("node:fs/promises");
                   await access(path, constants.R_OK | constants.W_OK);
