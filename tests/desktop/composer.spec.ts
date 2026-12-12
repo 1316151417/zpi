@@ -931,6 +931,11 @@ test("accepted submit clears only submitted content, rejects duplicates and pres
     // A later draft can happen to contain the same text as the submitted one.
     await editor.fill("实际提交的完整内容");
     await select(page, b);
+    await expect(editor).toHaveText("B 草稿");
+    await editor.press("Meta+z");
+    await expect(editor).toHaveText("");
+    await editor.press("Meta+Shift+z");
+    await expect(editor).toHaveText("B 草稿");
     await editor.pressSequentially(" 新内容");
     await app.evaluate(() => (globalThis as unknown as { releaseSubmit: () => void }).releaseSubmit());
     await expect(editor).toHaveText("B 草稿 新内容");

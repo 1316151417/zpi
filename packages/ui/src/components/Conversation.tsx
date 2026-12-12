@@ -30,6 +30,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { conversationQueries, conversationRunPartition } from "../conversation-run-partition.ts";
 import {
@@ -1907,18 +1908,35 @@ export function ChatComposer({
 }) {
   const emptyDraft = (): ComposerDraft => ({ text: "", fileReferences: [], attachments: [], pending: 0 });
   const drafts = useRef(draftStorage ?? new ComposerDraftStore());
-  const [value, setValue] = useState<ComposerDraft>(() => {
-    const initial = drafts.current.get(sessionId) ?? emptyDraft();
-    drafts.current.set(sessionId, initial);
-    return initial;
-  });
+  // The editor mounts with this session's undo history. Its very first value must
+  // come from that same session, before any layout effects can record an edit.
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      drafts.current.subscribe((id) => {
+        if (id === sessionId) notify();
+      }),
+    [sessionId],
+  );
+  const value = useSyncExternalStore(subscribe, () => drafts.current.get(sessionId)) ?? emptyDraft();
   const draft = value.text;
   const workspace = historyScope ?? sessionId;
   const promptHistory = useRef<string[]>([]);
   const currentWorkspace = useRef(workspace);
   const recalled = useRef<{ index: number; text: string } | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [pending, setPending] = useState(() => new Map<string, "submit" | "edit">());
+  const submitting = pending.get(sessionId) === "submit";
+  const editing = pending.get(sessionId) === "edit";
+  const setAction = (id: string, action?: "submit" | "edit") => {
+    // Keep the synchronous guard shared across mounts, including duplicate key events.
+    if (action) drafts.current.submitting.add(id);
+    else drafts.current.submitting.delete(id);
+    setPending((previous) => {
+      const next = new Map(previous);
+      if (action) next.set(id, action);
+      else next.delete(id);
+      return next;
+    });
+  };
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepth = useRef(0);
   useEffect(() => {
@@ -1926,7 +1944,6 @@ export function ChatComposer({
     dragDepth.current = 0;
   }, [sessionId]);
   const [queueConfirmation, setQueueConfirmation] = useState(false);
-  const submitLock = useRef(false);
   const queueSendLocks = useRef(new Set<string>());
   const queue = useMemo(() => {
     if (!inputQueue?.items.some(isPendingGuide)) return inputQueue;
@@ -2185,9 +2202,9 @@ export function ChatComposer({
     );
   };
   useLayoutEffect(() => {
+    if (currentSession.current !== sessionId) composing.current = false;
     currentSession.current = sessionId;
     if (!drafts.current.has(sessionId)) drafts.current.set(sessionId, emptyDraft());
-    setValue(drafts.current.get(sessionId) ?? emptyDraft());
     setFileQuery(undefined);
     setInputQuery(undefined);
     setQueueConfirmation(false);
@@ -2217,13 +2234,6 @@ export function ChatComposer({
     });
     return () => cancelAnimationFrame(frame);
   }, [sessionId]);
-  useEffect(
-    () =>
-      drafts.current.subscribe((id) => {
-        if (id === currentSession.current) setValue(drafts.current.get(id) ?? emptyDraft());
-      }),
-    [],
-  );
   useEffect(() => {
     const close = (e: PointerEvent) => {
       if (!(e.target instanceof Node)) return;
@@ -2275,10 +2285,7 @@ export function ChatComposer({
     delivery?: InteractionBehavior,
   ) => {
     if (
-      editing ||
-      submitLock.current ||
       drafts.current.submitting.has(sessionId) ||
-      submitting ||
       value.pending ||
       (!draft.trim() &&
         !value.attachments.length &&
@@ -2290,9 +2297,7 @@ export function ChatComposer({
       submittedSession = sessionId,
       submittedRevision = drafts.current.revision(sessionId),
       submittedHistory = promptHistory.current;
-    submitLock.current = true;
-    drafts.current.submitting.add(submittedSession);
-    setSubmitting(true);
+    setAction(submittedSession, "submit");
     updateValue(sessionId, (old) => ({ ...old, error: undefined }));
     try {
       const result = await onSubmit(
@@ -2318,7 +2323,7 @@ export function ChatComposer({
         return;
       }
       if (result === "blocked") return;
-      setQueueConfirmation(false);
+      if (currentSession.current === submittedSession) setQueueConfirmation(false);
       const entries = appendPromptHistory(readPromptHistory(workspace, submittedHistory), submitted.text);
       savePromptHistory(workspace, entries);
       if (currentWorkspace.current === workspace) {
@@ -2353,13 +2358,11 @@ export function ChatComposer({
     } catch {
       /* Caller displays the business error; preserve the complete draft. */
     } finally {
-      submitLock.current = false;
-      drafts.current.submitting.delete(submittedSession);
-      setSubmitting(false);
+      setAction(submittedSession);
     }
   };
   const editQueued = async (itemId: string) => {
-    if (!queueActions || editing || submitLock.current) return;
+    if (!queueActions || drafts.current.submitting.has(sessionId)) return;
     const id = sessionId,
       current = drafts.current.get(id);
     if (
@@ -2371,9 +2374,7 @@ export function ChatComposer({
         current.pending)
     )
       throw new Error("请先发送或清空当前草稿，再编辑队列消息。");
-    setEditing(true);
-    submitLock.current = true;
-    drafts.current.submitting.add(id);
+    setAction(id, "edit");
     try {
       const restored = await queueActions.edit(itemId);
       drafts.current.set(id, restored);
@@ -2385,9 +2386,7 @@ export function ChatComposer({
         });
       }
     } finally {
-      drafts.current.submitting.delete(id);
-      submitLock.current = false;
-      setEditing(false);
+      setAction(id);
     }
   };
   const showModifiedAction = busy && modifierPressed && !editing && !submitting && hasDraft && !value.pending;
@@ -2400,7 +2399,7 @@ export function ChatComposer({
   const sendLabel = busy ? busySendLabel : "发送";
   const sendQueuedNow = async (itemId: string, behavior: InteractionBehavior) => {
     const id = sessionId;
-    if (!queueActions || editing || submitLock.current || queueSendLocks.current.has(id)) return;
+    if (!queueActions || drafts.current.submitting.has(sessionId) || queueSendLocks.current.has(id)) return;
     queueSendLocks.current.add(id);
     try {
       await queueActions.sendNow(itemId, behavior);

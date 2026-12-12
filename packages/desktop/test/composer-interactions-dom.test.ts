@@ -351,6 +351,86 @@ it.each([true, false])(
   },
 );
 
+it("undo and redo after switching tasks only use the selected draft's edits", async () => {
+  const drafts = new ComposerDraftStore();
+  const initial = { attachments: [], fileReferences: [], pending: 0 };
+  const privateText = "A 的草稿 [a.txt](/private/a.txt)";
+  drafts.set("A", { ...initial, text: privateText });
+  drafts.set("B", { ...initial, text: "B 后一版" });
+  drafts.history("B").record({ text: "B 前一版", selection: [1, 1] }, "B 后一版");
+  const show = async (sessionId: string) => {
+    await act(async () => {
+      root.render(
+        createElement(ChatComposer, {
+          sessionId,
+          busy: false,
+          draftStorage: drafts,
+          onSubmit: async () => {},
+          onStop() {},
+        }),
+      );
+    });
+    await frame();
+  };
+  const undo = (redo = false) =>
+    act(async () => {
+      element(".mention-editor").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", metaKey: true, shiftKey: redo, bubbles: true }),
+      );
+    });
+  await show("A");
+  await show("B");
+  await undo();
+  expect(drafts.get("B")?.text).toBe("B 前一版");
+  expect(element(".mention-editor").textContent).toBe("B 前一版");
+  await show("A");
+  await undo();
+  expect(drafts.get("A")?.text).toBe(privateText);
+  await show("B");
+  await undo(true);
+  expect(drafts.get("B")?.text).toBe("B 后一版");
+  await show("empty");
+  await undo();
+  expect(drafts.get("empty")?.text).toBe("");
+});
+
+it("a pending send only locks its own task across switches", async () => {
+  const drafts = new ComposerDraftStore();
+  for (const id of ["A", "B"]) drafts.set(id, { text: id, attachments: [], fileReferences: [], pending: 0 });
+  const accepted = Promise.withResolvers<void>();
+  const send = vi.fn(async (text: string) => {
+    if (text === "A") await accepted.promise;
+  });
+  const submit = async (sessionId: string) => {
+    await act(async () => {
+      root.render(
+        createElement(ChatComposer, {
+          sessionId,
+          busy: false,
+          draftStorage: drafts,
+          onSubmit: send,
+          onStop() {},
+        }),
+      );
+    });
+    await frame();
+    await act(async () => {
+      element(".mention-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+  };
+  try {
+    await submit("A");
+    await submit("B");
+    await submit("A");
+    expect(send.mock.calls.map(([text]) => text)).toEqual(["A", "B"]);
+    expect(drafts.get("B")?.text).toBe("");
+    expect(drafts.get("A")?.text).toBe("A");
+  } finally {
+    await act(async () => accepted.resolve());
+  }
+  expect(drafts.get("A")?.text).toBe("");
+});
+
 it("bot suggestions work without a file service and ignore IME Enter until selection is committed", async () => {
   const drafts = new ComposerDraftStore();
   const onSubmit = vi.fn(async () => {});
