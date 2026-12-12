@@ -113,7 +113,7 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
       } catch {
         return { path, location, kind: "unsupported" };
       }
-    } else text = new TextDecoder().decode(data);
+    } else text = new TextDecoder().decode(data, { stream: size > bytesRead });
     return {
       path,
       location,

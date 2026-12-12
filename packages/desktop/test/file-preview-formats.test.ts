@@ -76,6 +76,17 @@ test("tolerates a truncated UTF-8 character when previewing Markdown with sparse
     truncated: true,
   });
 });
+test.each(["中", "🧪"])("a text preview cut inside %s omits just the unfinished character", async (last) => {
+  const prefix = "a".repeat(2 * 1024 * 1024 - 2);
+  await writeFile(join(root, "long.txt"), prefix + last);
+  const preview = await readFilePreview(root, "long.txt");
+  if (preview.kind !== "text") throw new Error("Missing text preview");
+  expect(preview.truncated).toBe(true);
+  expect(preview.text.slice(-3)).toBe("aaa");
+  expect(preview.text).toBe(prefix);
+  await writeFile(join(root, "short.txt"), Buffer.from([0x61, 0xe4, 0xb8]));
+  expect(await readFilePreview(root, "short.txt")).toMatchObject({ text: "a\uFFFD", truncated: false });
+});
 test("large PDFs load only their first chunk, then bounded ranges", async () => {
   const bytes = new Uint8Array(3 * 1024 * 1024).fill(17);
   await writeFile(join(root, "large.pdf"), bytes);
