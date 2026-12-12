@@ -1,4 +1,5 @@
 import { visualizationSizeError } from "@zpi-dev/builtin-plugins/visualization";
+import { CircleAlert, TriangleAlert } from "lucide-react";
 import {
   Fragment,
   memo,
@@ -162,6 +163,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
       {failure && (
         <div className="visualization-actions">
           <span className="visualization-status" role="alert">
+            <CircleAlert size={15} aria-hidden="true" />
             {failure === "script" ? "卡片交互运行失败" : "卡片未能载入"}
           </span>
           <button type="button" className="visualization-retry" onClick={onReload}>
@@ -249,6 +251,7 @@ const VisualizationCard = memo(function VisualizationCard({
       {status && (
         <div className="visualization-actions">
           <span className="visualization-status" role="status">
+            {(readFailed || interrupted) && <TriangleAlert size={15} aria-hidden="true" />}
             {status}
           </span>
           {readFailed && (
