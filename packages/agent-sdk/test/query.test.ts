@@ -81,6 +81,21 @@ async function collect(options: Options, prompt = "Hello"): Promise<SDKMessage[]
 const result = (messages: SDKMessage[]) =>
   messages.findLast((message) => message.type === "result") as SDKResultMessage;
 
+function checkPartialMessages(messages: SDKMessage[]) {
+  const starts = messages.flatMap((message) =>
+    message.type === "stream_event" && message.event.type === "message_start" ? [message.event.message] : [],
+  );
+  const assistants = messages.filter((message) => message.type === "assistant");
+  expect(starts.length).toBeGreaterThan(0);
+  expect(starts).toHaveLength(assistants.length);
+  expect(new Set(starts.map((message) => message.id)).size).toBe(starts.length);
+  for (const [index, start] of starts.entries()) {
+    expect(start).toMatchObject({ content: [], stop_reason: null, usage: { output_tokens: 0 } });
+    expect(start.id).toBe(assistants[index].message.id);
+  }
+  return assistants;
+}
+
 test("preset instructions reflect the final selected plugin tools", async () => {
   const f = await fixture();
   const tool = (name: string, rule: string) => ({
@@ -188,6 +203,58 @@ test("quickstart query uses canonical init, assistant, partial and result protoc
     role: "system",
     content: expect.stringContaining("\n\nCUSTOM_SYSTEM"),
   });
+  const [assistant] = checkPartialMessages(messages);
+  const history = await getSessionMessages(assistant.session_id, { zpi: f.options.zpi });
+  expect(history.find((message) => message.type === "assistant")?.uuid).toBe(assistant.uuid);
+});
+
+test("a delayed stream starts empty and its text deltas reconstruct the answer once", async () => {
+  const f = await fixture();
+  const release = deferred();
+  const server = await fakeServer(async (_, response) => {
+    send(response, chunk({ content: "First" }));
+    await release.promise;
+    send(response, chunk({ content: " second" }));
+    done(response);
+  });
+  cleanup.push(() => server.close());
+  const messages: SDKMessage[] = [];
+  const options = { ...structuredOptions(f.options, server.url), includePartialMessages: true };
+  let text = "";
+  for await (const message of query({ prompt: "Stream", options })) {
+    messages.push(message);
+    if (message.type !== "stream_event" || message.event.type !== "content_block_delta") continue;
+    const { delta } = message.event;
+    if (delta.type === "text_delta") {
+      text += delta.text;
+      release.resolve();
+    }
+  }
+  const [assistant] = checkPartialMessages(messages);
+  expect(text).toBe("First second");
+  expect(assistant.message.content).toEqual([{ type: "text", text }]);
+});
+
+test("a tool call and its follow-up each have their own empty start and stable live id", async () => {
+  const f = await fixture();
+  const execute = vi.fn(() => "counted");
+  const count = defineTool({
+    name: "Count",
+    description: "Count",
+    parameters: Type.Object({ text: Type.String() }),
+    execute,
+  });
+  const messages = await requestTool(
+    { ...f.options, includePartialMessages: true, zpi: { ...f.options.zpi, customTools: [count] } },
+    "Count",
+    { text: "abc" },
+  );
+  const assistants = checkPartialMessages(messages);
+  expect(assistants).toMatchObject([
+    { message: { content: [{ type: "tool_use", input: { text: "abc" } }], stop_reason: "tool_use" } },
+    { message: { content: [{ type: "text", text: "Done" }], stop_reason: "end_turn" } },
+  ]);
+  expect(execute).toHaveBeenCalledOnce();
 });
 
 test("streaming input preserves one session and yields one result for each input", async () => {
@@ -1352,7 +1419,9 @@ test("interrupt aborts a live request and returns an error result without leakin
   });
   let interrupted = false,
     final: SDKResultMessage | undefined;
+  const messages: SDKMessage[] = [];
   for await (const message of response) {
+    messages.push(message);
     if (!interrupted && message.type === "stream_event" && message.event.type === "content_block_delta") {
       interrupted = true;
       await response.interrupt();
@@ -1361,6 +1430,7 @@ test("interrupt aborts a live request and returns an error result without leakin
   }
   expect(interrupted).toBe(true);
   expect(final).toMatchObject({ subtype: "error_during_execution", is_error: true });
+  expect(checkPartialMessages(messages)).toMatchObject([{ aborted: true, message: { stop_reason: null } }]);
 });
 
 test("one resource catalog serves initialization, Skill execution and later reloads", async () => {

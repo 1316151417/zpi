@@ -29,7 +29,7 @@ import { version as sdkVersion } from "../package.json";
 import { Accounting } from "./accounting.ts";
 import { defineTool } from "./define-tool.ts";
 import { coreHooks, lifecycleHook } from "./hooks.ts";
-import { assistantMessage, messageText, stableUuid, userMessage } from "./messages.ts";
+import { assistantMessage, emptyUsage, messageText, stableUuid, userMessage } from "./messages.ts";
 import { matchesRule, permissionHooks, permissionRules } from "./permissions.ts";
 import { pluginAgents, resourcesFor } from "./resources.ts";
 import { runtimeFor, selectModel, thinkingLevel } from "./runtime.ts";
@@ -133,7 +133,7 @@ class AgentQuery implements Query {
   private denials: SDKPermissionDenial[] = [];
   private turns = 0;
   private limit?: Exclude<SDKResultMessage["subtype"], "success">;
-  private assistantId: string = randomUUID();
+  private assistantId?: string;
   private unsubscribe?: () => void;
   private abortListener: () => void;
   constructor(params: QueryParams, childRecord?: ChildSession, budget?: { cost: number }) {
@@ -481,10 +481,21 @@ class AgentQuery implements Query {
     };
     if (event.type === "message_start" && event.message.role === "assistant") {
       if (!this.owns) this.turns++;
-      this.assistantId = randomUUID();
+      if (!this.options.includePartialMessages) return;
+      // The provider may already have appended deltas to the shared native message.
+      this.assistantId = `msg_${randomUUID()}`;
       stream({
         type: "message_start",
-        message: assistantMessage(event.message, sessionId, this.assistantId).message,
+        message: {
+          id: this.assistantId,
+          type: "message",
+          role: "assistant",
+          model: event.message.model,
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: emptyUsage(),
+        },
       });
     } else if (event.type === "message_update") {
       const delta = event.assistantMessageEvent;
@@ -528,6 +539,10 @@ class AgentQuery implements Query {
       if (event.message.role === "assistant") {
         this.assistant = event.message;
         const message = assistantMessage(event.message, sessionId, uuid);
+        if (this.assistantId) {
+          message.message.id = this.assistantId;
+          this.assistantId = undefined;
+        }
         this.addUsage(event.message);
         stream({
           type: "message_delta",
