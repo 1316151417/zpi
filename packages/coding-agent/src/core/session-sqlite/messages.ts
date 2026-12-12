@@ -858,6 +858,7 @@ export function beginCompaction(
     const op = {
       id: operationId,
       ownerPid: process.pid,
+      fileId: writerFileId(db),
       messageId,
       timelineId,
       partId,
@@ -919,9 +920,11 @@ export function recoverCompactions(db: DatabaseSync, sessionId: string, alive: (
     "select id,data from session_entry where session_id=? and type='zpi/compacting'",
   ).all(sessionId)) {
     const op: CompactOperation = JSON.parse(String(row.data));
-    if (!alive(op.ownerPid))
+    // A snapshot retains the source PID. Older markers only have that PID.
+    if ((typeof op.fileId === "string" && op.fileId !== writerFileId(db)) || !alive(op.ownerPid))
       withTransaction(db, () => {
-        if (statement(db, "select 1 from session_entry where id=?").get(row.id))
+        // Another connection may have started a new operation with the same key.
+        if (statement(db, "select 1 from session_entry where id=? and data=?").get(row.id, row.data))
           endCompaction(db, sessionId, op, "interrupted", {});
       });
   }

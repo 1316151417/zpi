@@ -172,6 +172,54 @@ it("refuses a native replacement until compaction has settled", async () => {
   expect(writer.getEntries()).toEqual([]);
 });
 
+it.each([false, true])(
+  "recovers a copied compaction without ending the source operation (legacy marker=%s)",
+  async (legacy) => {
+    const cwd = await directory();
+    const writer = SessionManager.create(cwd, cwd);
+    const original = { role: "user" as const, content: "retained", timestamp: 1 };
+    const kept = writer.appendMessage(original);
+    await writer.beginCompaction("compact", "manual");
+    const db = sessionDatabase(writer.getDatabasePath() as string);
+    if (legacy)
+      db.exec("update session_entry set data=json_remove(data,'$.fileId') where type='zpi/compacting'");
+    const before = storedRows(writer);
+    const path = join(cwd, "snapshot.sqlite");
+    const copy = copySession(writer, path);
+    const snapshot = sessionDatabase(path);
+    const status = (source: DatabaseSync) =>
+      source
+        .prepare(`select data->>'$.timelineStatus' as status from part
+        where data->>'$.operationId'='compact' and data->>'$.type'='compaction'`)
+        .get()?.status;
+    try {
+      if (legacy) {
+        expect(status(snapshot)).toBe("started");
+        expect(() => copy.replaceEntries([])).toThrow(/active writer/i);
+        snapshot.exec(
+          "update session_entry set data=json_set(data,'$.ownerPid',2147483647) where type='zpi/compacting'",
+        );
+        SessionManager.openById(path, writer.getSessionId());
+      }
+      expect(status(snapshot)).toBe("interrupted");
+      const recovered = storedRows(copy);
+      const reopened = SessionManager.openById(path, writer.getSessionId());
+      expect(storedRows(reopened)).toEqual(recovered);
+      await reopened.replaceEntriesAsync(reopened.iterateEntries());
+      expect(reopened.buildSessionContext().messages).toEqual([original]);
+      const reader = SessionManager.open(writer.getSessionFile() as string);
+      expect(() => reader.replaceEntries([])).toThrow(/active writer/i);
+      expect(storedRows(writer)).toEqual(before);
+      writer.appendCompaction("summary", kept);
+      expect(status(db)).toBe("completed");
+      expect(writer.getEntries().at(-1)).toMatchObject({ type: "compaction", summary: "summary" });
+    } finally {
+      snapshot.close();
+      db.close();
+    }
+  },
+);
+
 it.each([
   "append",
   "multipart",
