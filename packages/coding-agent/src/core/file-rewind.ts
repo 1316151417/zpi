@@ -1,5 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { readFileBounded } from "./read-file-bounded.ts";
@@ -25,6 +36,7 @@ interface RestoreFile {
   before: Buffer | null;
   current: Buffer;
   mode: number;
+  parent?: { dev: number; ino: number };
 }
 export interface FileRewindPlan {
   files: RestoreFile[];
@@ -51,6 +63,7 @@ export async function planFileRewind(
         last = writes.at(-1) as FileChange;
       if (writes.some((write, i) => i > 0 && write.beforeHash !== writes[i - 1].afterHash))
         throw new Error("当前文件已被外部修改");
+      const { dev, ino } = await lstat(dirname(actual));
       const info = await lstat(actual);
       if (!info.isFile() || info.nlink !== 1 || info.size > maxBytes)
         throw new Error("旧 checkpoint 无法安全还原");
@@ -62,7 +75,7 @@ export async function planFileRewind(
         before = await (options.readCheckpoint ?? readCheckpoint)(first.beforeFile);
         if (hash(before) !== first.beforeHash) throw new Error("无法读取文件 checkpoint");
       }
-      plan.files.push({ path: actual, before, current, mode: info.mode });
+      plan.files.push({ path: actual, before, current, mode: info.mode, parent: { dev, ino } });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       plan.conflicts.push({ path, reason: code ? "无法读取当前文件" : (error as Error).message });
@@ -79,12 +92,36 @@ function replaceFile(path: string, content: Buffer, mode: number) {
     rmSync(temporary, { force: true });
   }
 }
-function matchesFile(path: string, expected: Buffer | null): boolean {
+function matchesParent({ path, parent }: RestoreFile): boolean {
+  const directory = dirname(path);
+  // An ancestor can be redirected even when the leaf is a regular file with identical bytes.
+  if (realpathSync(directory) !== directory) return false;
+  const info = lstatSync(directory);
+  return info.isDirectory() && (!parent || (info.dev === parent.dev && info.ino === parent.ino));
+}
+function matchesFile(file: RestoreFile, expected: Buffer | null): boolean {
+  if (!matchesParent(file)) return false;
+  const leaf = lstatSync(file.path, { throwIfNoEntry: false });
+  if (!leaf) return expected === null;
+  if (!expected || !leaf.isFile() || leaf.nlink !== 1 || leaf.size !== expected.length) return false;
+  const fd = openSync(
+    file.path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
   try {
-    return lstatSync(path).isFile() && expected !== null && readFileSync(path).equals(expected);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return expected === null;
-    throw error;
+    const info = fstatSync(fd);
+    if (info.dev !== leaf.dev || info.ino !== leaf.ino || info.nlink !== 1) return false;
+    // Do not read unbounded data if the file grows between inspection and comparison.
+    const bytes = Buffer.allocUnsafe(expected.length + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!n) break;
+      offset += n;
+    }
+    return offset === expected.length && bytes.subarray(0, offset).equals(expected);
+  } finally {
+    closeSync(fd);
   }
 }
 /** Keep workspace and transcript together; roll workspace back if the transcript cannot commit. */
@@ -96,7 +133,7 @@ export async function applyFileRewind(
   const conflicts: FileRewindConflict[] = [];
   for (const file of plan.files) {
     try {
-      if (!matchesFile(file.path, file.current)) throw new Error("当前文件已被外部修改");
+      if (!matchesFile(file, file.current)) throw new Error("当前文件已被外部修改");
     } catch (error) {
       conflicts.push({ path: file.path, reason: (error as Error).message });
     }
@@ -105,6 +142,7 @@ export async function applyFileRewind(
   const applied: RestoreFile[] = [];
   try {
     for (const file of plan.files) {
+      if (!matchesParent(file)) throw new Error(`${file.path}: 当前文件已被外部修改`);
       if (file.before === null) rmSync(file.path);
       else replaceFile(file.path, file.before, file.mode);
       applied.push(file);
@@ -115,7 +153,7 @@ export async function applyFileRewind(
     for (const file of applied.reverse()) {
       try {
         // commit() yields to other tasks and external editors. Never roll back over their newer content.
-        if (!matchesFile(file.path, file.before)) throw new Error("文件已变化，已保留当前状态");
+        if (!matchesFile(file, file.before)) throw new Error("文件已变化，已保留当前状态");
         replaceFile(file.path, file.current, file.mode);
       } catch (cause) {
         failures.push(

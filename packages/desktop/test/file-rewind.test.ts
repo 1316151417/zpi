@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createEditTool, type FileChange } from "@zpi-dev/coding-agent";
 import { expect, it, vi } from "vitest";
@@ -122,3 +122,82 @@ for (const kind of ["modified", "created", "deleted", "directory", "symlink"] as
     else expect(await readFile(path, "utf8")).toBe("concurrent edit");
   });
 }
+
+it.each(["symlink", "directory", "hardlink"] as const)(
+  "rechecks a rewind destination replaced by a %s after preflight before applying any change",
+  async (replacement) => {
+    const f = await fixture();
+    const workspace = await realpath(f.workspace);
+    const parent = join(workspace, "dir");
+    const original = join(workspace, "moved");
+    const outside = join(f.dir, "other");
+    await mkdir(parent);
+    await mkdir(outside);
+    const file = join(parent, "created");
+    const other = join(workspace, "other");
+    const external = join(outside, "created");
+    for (const path of [file, other, external]) await writeFile(path, "same");
+    const plan = await planFileRewind(
+      [other, file].map((path) => ({
+        path,
+        operation: "created",
+        toolCallId: path,
+        beforeHash: null,
+        afterHash: createHash("sha256").update("same").digest("hex"),
+      })),
+      join(f.dir, "snapshots"),
+      workspace,
+    );
+    expect(plan.conflicts).toEqual([]);
+    if (replacement === "hardlink") await link(file, join(outside, "alias"));
+    else {
+      await rename(parent, original);
+      if (replacement === "symlink") await symlink(outside, parent);
+      else {
+        await mkdir(parent);
+        await writeFile(file, "same");
+      }
+    }
+    const commit = vi.fn();
+    expect(await applyFileRewind(plan, commit)).toEqual([{ path: file, reason: "当前文件已被外部修改" }]);
+    expect(commit).not.toHaveBeenCalled();
+    for (const path of [file, other, external]) expect(await readFile(path, "utf8")).toBe("same");
+    if (replacement !== "hardlink") expect(await readFile(join(original, "created"), "utf8")).toBe("same");
+  },
+);
+
+it.each(["created", "modified"] as const)(
+  "does not restore a %s file into a redirected directory if transcript commit fails",
+  async (operation) => {
+    const f = await fixture();
+    const workspace = await realpath(f.workspace);
+    const parent = join(workspace, "dir");
+    const outside = join(f.dir, "other");
+    await mkdir(parent);
+    await mkdir(outside);
+    const path = join(parent, "file");
+    const external = join(outside, "file");
+    const other = join(workspace, "other");
+    await writeFile(path, "agent");
+    await writeFile(other, "second");
+    const before = operation === "created" ? null : Buffer.from("original");
+    if (before) await writeFile(external, before);
+    const plan = {
+      conflicts: [],
+      files: [
+        { path: other, current: Buffer.from("second"), before: null, mode: 0o600 },
+        { path, current: Buffer.from("agent"), before, mode: 0o600 },
+      ],
+    };
+    await expect(
+      applyFileRewind(plan, async () => {
+        await rename(parent, join(workspace, "moved"));
+        await symlink(outside, parent);
+        throw new Error("transcript commit failed");
+      }),
+    ).rejects.toThrow(`部分文件未回滚：${path}`);
+    if (before) expect(await readFile(external)).toEqual(before);
+    else expect(existsSync(external)).toBe(false);
+    expect(await readFile(other, "utf8")).toBe("second");
+  },
+);
