@@ -1840,6 +1840,16 @@ export function Conversation({
     </SubagentContext.Provider>
   );
 }
+function hasDraftContent(value: ComposerDraft) {
+  return Boolean(
+    value.text.trim() ||
+      value.attachments.length ||
+      value.fileReferences.length ||
+      value.selections?.length ||
+      value.pending,
+  );
+}
+
 export function ChatComposer({
   busy,
   onSubmit,
@@ -2250,13 +2260,7 @@ export function ChatComposer({
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
   }, [fileQuery?.explicit]);
-  const hasDraft = Boolean(
-    draft.trim() ||
-      value.attachments.length ||
-      value.fileReferences.length ||
-      value.selections?.length ||
-      value.pending,
-  );
+  const hasDraft = hasDraftContent(value);
   const [modifierPressed, setModifierPressed] = useState(false);
   useEffect(() => {
     if (!primaryModifier || !busy || !hasDraft) return;
@@ -2283,17 +2287,16 @@ export function ChatComposer({
     workspaceMode?: "preserve" | "rewind",
     delivery?: InteractionBehavior,
   ) => {
+    // A committed IME edit can reach the draft store before this key's render.
+    const submitted = drafts.current.get(sessionId);
     if (
+      !submitted ||
       drafts.current.submitting.has(sessionId) ||
-      value.pending ||
-      (!draft.trim() &&
-        !value.attachments.length &&
-        !value.fileReferences.length &&
-        !value.selections?.length)
+      submitted.pending ||
+      !hasDraftContent(submitted)
     )
       return;
-    const submitted = value,
-      submittedSession = sessionId,
+    const submittedSession = sessionId,
       submittedRevision = drafts.current.revision(sessionId),
       submittedHistory = promptHistory.current;
     setAction(submittedSession, "submit");
@@ -2434,7 +2437,8 @@ export function ChatComposer({
           let behavior = interactionBehavior;
           if (command === "send-alternate")
             behavior = interactionBehavior === "immediate" ? "guide" : "immediate";
-          if (hasDraft) void submit(undefined, undefined, behavior);
+          if (hasDraftContent(drafts.current.get(sessionId) ?? value))
+            void submit(undefined, undefined, behavior);
           else {
             const first = queue?.items[0];
             if (first?.state === "queued")

@@ -712,6 +712,59 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
   }
 });
 
+test("a separate Enter immediately after a Chinese IME commit submits the complete draft once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-ime-commit-"));
+  const server = await fakeServer((_, response) => {
+    send(response, chunk({ content: "acknowledged" }));
+    done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    const cwd = join(dir, "workspace");
+    await mkdir(cwd);
+    const id = seedHistory(dir, cwd, 1).id;
+    app = await launchDesktop({ dir, url: server.url });
+    const page = await app.firstWindow();
+    await select(page, id);
+    const editor = page.getByLabel("消息", { exact: true });
+    await editor.fill("前尾");
+    await editor.evaluate((node) => window.getSelection()?.collapse(node.firstChild, 1));
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send("Input.imeSetComposition", { text: "中文", selectionStart: 2, selectionEnd: 2 });
+      await expect(editor).toHaveText("前中文尾");
+      expect(server.requests).toHaveLength(0);
+      // A new key can arrive before requestAnimationFrame reconciles the editable DOM.
+      await editor.evaluate((node) => {
+        document.addEventListener(
+          "compositionend",
+          () => {
+            node.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+            );
+          },
+          { once: true },
+        );
+      });
+      await cdp.send("Input.insertText", { text: "中文" });
+      await expect.poll(() => server.requests.length).toBe(1);
+      const messages = server.requests[0].messages as { role: string; content: string }[];
+      expect(messages.findLast((m) => m.role === "user")?.content).toBe("前中文尾");
+      await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
+      await expect(editor).toHaveText("");
+      expect(server.requests).toHaveLength(1);
+    } finally {
+      await cdp.detach();
+    }
+  } finally {
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
 test("canonical reference editing, IME, selection, undo/redo, cross-session caret and restart drafts", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-editor-"));
   const server = await fakeServer((_, res) => {

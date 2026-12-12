@@ -523,6 +523,69 @@ it("a pending send only locks its own task across switches", async () => {
   expect(drafts.get("A")?.text).toBe("");
 });
 
+it.each([
+  ["Enter", ""],
+  ["Shift+Enter", "前中文\n尾"],
+  ["Backspace", "前中尾"],
+  ["Delete", "前中文"],
+  ["switch", "前中文尾"],
+  ["unconfirmed", "前尾"],
+] as const)("handles %s before the first frame after an IME composition", async (action, expected) => {
+  const drafts = new ComposerDraftStore();
+  const onSubmit = vi.fn(async () => {});
+  drafts.set("ime", { text: "前尾", attachments: [], fileReferences: [], pending: 0, selection: [1, 1] });
+  const show = (sessionId: string) =>
+    act(async () => {
+      root.render(
+        createElement(ChatComposer, { sessionId, busy: false, draftStorage: drafts, onSubmit, onStop() {} }),
+      );
+    });
+  await show("ime");
+  await frame();
+  const editor = element(".mention-editor");
+  const key = (key: string, flags: KeyboardEventInit = {}) =>
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...flags }));
+  await act(async () => {
+    editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    editor.textContent = "前中文尾";
+    window.getSelection()?.collapse(editor.firstChild, 3);
+    editor.dispatchEvent(
+      new InputEvent("input", {
+        inputType: "insertCompositionText",
+        data: "中文",
+        isComposing: true,
+        bubbles: true,
+      }),
+    );
+    key("Enter", { isComposing: true });
+    key("Enter", { keyCode: 229 });
+  });
+  expect(editor.dataset.composing).toBe("true");
+  expect(drafts.get("ime")?.text).toBe("前尾");
+  expect(onSubmit).not.toHaveBeenCalled();
+  if (action !== "unconfirmed") {
+    await act(async () => {
+      editor.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中文" }));
+    });
+  }
+  if (action === "switch" || action === "unconfirmed") {
+    await show("other");
+    await frame();
+    expect(drafts.get("other")?.text).toBe("");
+    await show("ime");
+  } else {
+    await act(async () => {
+      if (action === "Shift+Enter") key("Enter", { shiftKey: true });
+      else key(action);
+    });
+  }
+  await frame();
+  expect(drafts.get("ime")?.text).toBe(expected);
+  if (action === "Enter")
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("前中文尾", expect.any(Object), expect.any(Object));
+  else expect(onSubmit).not.toHaveBeenCalled();
+});
+
 it("bot suggestions work without a file service and ignore IME Enter until selection is committed", async () => {
   const drafts = new ComposerDraftStore();
   const onSubmit = vi.fn(async () => {});

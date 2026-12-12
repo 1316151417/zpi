@@ -144,10 +144,11 @@ export const MentionEditor = forwardRef<
     const root = useRef<HTMLDivElement>(null),
       composing = useRef(false);
     const compositionFrame = useRef<number | null>(null);
-    const compositionCommit = useRef<(() => void) | null>(null);
-    const commitComposition = () => {
-      if (compositionFrame.current !== null) cancelAnimationFrame(compositionFrame.current);
-      compositionCommit.current?.();
+    const reconcileComposition = () => {
+      if (compositionFrame.current === null) return;
+      cancelAnimationFrame(compositionFrame.current);
+      compositionFrame.current = null;
+      finishComposition((version) => version + 1);
     };
     useEffect(
       () => () => {
@@ -203,7 +204,7 @@ export const MentionEditor = forwardRef<
     );
     useLayoutEffect(() => {
       const element = root.current;
-      if (!element || composing.current) return;
+      if (!element || composing.current || compositionFrame.current !== null) return;
       if (last.current.text !== value) {
         if (!restoring.current) history.record(last.current, value);
         last.current = { text: value, selection: pendingCaret.current ?? last.current.selection };
@@ -260,15 +261,16 @@ export const MentionEditor = forwardRef<
     }, [value, compositionVersion, commandNames, subagentNames]);
     const replaceSelection = (start: number, end: number, inserted: string) => {
       const caret = start + inserted.length;
-      const next = value.slice(0, start) + inserted + value.slice(end);
+      const current = last.current.text;
+      const next = current.slice(0, start) + inserted + current.slice(end);
       // Identical replacement text does not trigger the layout effect that applies the caret.
-      if (next === value && root.current) {
+      if (next === current && root.current) {
         setSelection(root.current, caret, caret);
         pendingCaret.current = null;
       } else {
         pendingCaret.current = [caret, caret];
       }
-      history.record({ text: value, selection: [start, end] }, next);
+      history.record({ text: current, selection: [start, end] }, next);
       last.current = { text: next, selection: [caret, caret] };
       onChange(next, caret);
     };
@@ -280,7 +282,7 @@ export const MentionEditor = forwardRef<
           event.preventDefault();
           return;
         }
-        if (composing.current || event.isComposing) return;
+        if (composing.current || event.isComposing || compositionFrame.current !== null) return;
         if (["insertText", "insertReplacementText"].includes(event.inputType) && event.data !== null) {
           event.preventDefault();
           replaceSelection(...selection(element), event.data);
@@ -336,9 +338,8 @@ export const MentionEditor = forwardRef<
         }}
         onInput={(event) => {
           resetCaret(root.current);
-          if (compositionCommit.current && !(event.nativeEvent as InputEvent).isComposing)
-            commitComposition();
-          else change();
+          if (!(event.nativeEvent as InputEvent).isComposing) reconcileComposition();
+          change();
         }}
         onKeyDown={(event) => {
           resetCaret(root.current);
@@ -347,7 +348,7 @@ export const MentionEditor = forwardRef<
             return;
           }
           // A separate key after IME commit must not be swallowed while awaiting a frame.
-          if (!event.nativeEvent.isComposing && event.keyCode !== 229) commitComposition();
+          if (!event.nativeEvent.isComposing && event.keyCode !== 229) reconcileComposition();
           if (
             (event.metaKey || event.ctrlKey) &&
             event.key.toLowerCase() === "z" &&
@@ -355,7 +356,7 @@ export const MentionEditor = forwardRef<
             root.current
           ) {
             event.preventDefault();
-            const current = { text: value, selection: selection(root.current) };
+            const current = { text: last.current.text, selection: selection(root.current) };
             const next = event.shiftKey ? history.redo(current) : history.undo(current);
             if (next) {
               restoring.current = true;
@@ -387,11 +388,12 @@ export const MentionEditor = forwardRef<
           )
             return;
           event.preventDefault();
+          const current = last.current.text;
           if (start === end) {
-            if (event.key === "Backspace") start -= Array.from(value.slice(0, start)).at(-1)?.length ?? 0;
-            else end += Array.from(value.slice(end))[0]?.length ?? 0;
+            if (event.key === "Backspace") start -= Array.from(current.slice(0, start)).at(-1)?.length ?? 0;
+            else end += Array.from(current.slice(end))[0]?.length ?? 0;
           }
-          for (const mention of displayReferences(value, commandNames, subagentNames))
+          for (const mention of displayReferences(current, commandNames, subagentNames))
             if (start < mention.end && end > mention.start) {
               start = Math.min(start, mention.start);
               end = Math.max(end, mention.end);
@@ -399,26 +401,20 @@ export const MentionEditor = forwardRef<
           replaceSelection(start, end, "");
         }}
         onCompositionStart={(event) => {
-          commitComposition();
+          reconcileComposition();
           root.current?.setAttribute("data-composing", "true");
           if (root.current) last.current = { text: text(root.current), selection: selection(root.current) };
           composing.current = true;
           onCompositionStart(event);
         }}
         onCompositionEnd={(event) => {
-          // Chromium commits the final IME input after compositionend. Rebuilding its
-          // editable DOM during that commit can reset the native caret to the start.
-          const commit = () => {
-            compositionFrame.current = null;
-            compositionCommit.current = null;
-            composing.current = false;
-            root.current?.removeAttribute("data-composing");
-            onCompositionEnd(event);
-            change();
-            finishComposition((version) => version + 1);
-          };
-          compositionCommit.current = commit;
-          compositionFrame.current = requestAnimationFrame(commit);
+          // Publish the committed text before another key or a task switch. Only
+          // DOM reconciliation waits for Chromium's final input and native caret.
+          composing.current = false;
+          root.current?.removeAttribute("data-composing");
+          onCompositionEnd(event);
+          compositionFrame.current = requestAnimationFrame(reconcileComposition);
+          change();
         }}
         onPaste={(event) => {
           resetCaret(root.current);
@@ -438,7 +434,7 @@ export const MentionEditor = forwardRef<
           const [start, end] = selection(root.current);
           if (start === end) return;
           event.preventDefault();
-          event.clipboardData.setData("text/plain", value.slice(start, end));
+          event.clipboardData.setData("text/plain", last.current.text.slice(start, end));
         }}
         onCut={(event) => {
           resetCaret(root.current);
@@ -449,7 +445,7 @@ export const MentionEditor = forwardRef<
           if (!root.current) return;
           const [start, end] = selection(root.current);
           event.preventDefault();
-          event.clipboardData.setData("text/plain", value.slice(start, end));
+          event.clipboardData.setData("text/plain", last.current.text.slice(start, end));
           replaceSelection(start, end, "");
         }}
       />
