@@ -55,12 +55,18 @@ function fixture(toolNames?: string[]) {
   };
   const plugin = new SubagentPlugin(profiles, port);
   plugin.restoreCatalog("parent", profiles.list("/workspace").agents);
-  const invoke = (name: string, params: unknown, signal?: AbortSignal, parent = "parent") => {
+  const invoke = (
+    name: string,
+    params: unknown,
+    signal?: AbortSignal,
+    parent = "parent",
+    update?: () => void,
+  ) => {
     const tool = [...plugin.tools(parent), ...new TaskControls([plugin.taskBackend()]).tools(parent)].find(
       (tool) => tool.name === name,
     );
     if (!tool) throw new Error(`Missing tool ${name}`);
-    return tool.execute("call", params, signal, undefined, {
+    return tool.execute("call", params, signal, update, {
       cwd: "/workspace",
       model: fakeModel(""),
       sessionManager: SessionManager.inMemory(),
@@ -224,6 +230,73 @@ test.each(["parent stop", "TaskStop", "close", "forget"])(
       release.resolve();
       await f.plugin.close();
     }
+  },
+);
+
+test.each(["metadata", "publish", "preview"])(
+  "a failed %s during launch leaves an owned terminal child",
+  async (stage) => {
+    const f = fixture();
+    const fail = () => {
+      throw new Error("launch failed");
+    };
+    if (stage === "metadata")
+      vi.spyOn(SubagentArtifacts.prototype, "metadata").mockRejectedValueOnce(new Error("launch failed"));
+    if (stage === "publish") vi.mocked(f.port.publish).mockImplementationOnce(fail);
+    await expect(
+      f.invoke(
+        "Agent",
+        { description: "Inspect", prompt: "Search", run_in_background: true },
+        undefined,
+        "parent",
+        stage === "preview" ? fail : undefined,
+      ),
+    ).rejects.toThrow("launch failed");
+    expect(f.port.run).not.toHaveBeenCalled();
+    expect(f.port.notify).not.toHaveBeenCalled();
+    const [failed] = f.plugin.list("parent");
+    expect(failed).toMatchObject({
+      childSessionId: "child-1",
+      status: "error",
+      error: "launch failed",
+      endedAt: expect.any(Number),
+    });
+    expect(f.plugin.taskForChild("child-1")).toEqual(failed);
+    expect(f.port.publish).toHaveBeenLastCalledWith(failed);
+    if (stage !== "metadata")
+      expect(JSON.parse(await readFile(failed.metadataFile as string, "utf8"))).toMatchObject({
+        status: "failed",
+        error: "launch failed",
+      });
+    await f.plugin.close();
+    expect(f.port.stop).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["running", "completed"])(
+  "a failed follow-up publication restores the %s child and its original output path",
+  async (state) => {
+    const f = fixture();
+    const task = await f.launch();
+    if (state === "completed") {
+      f.turns.get(task.childSessionId)?.resolve();
+      await vi.waitFor(() =>
+        expect(f.port.publish).toHaveBeenCalledWith(expect.objectContaining({ status: "completed" })),
+      );
+    }
+    const [previous] = f.plugin.list("parent");
+    vi.mocked(f.port.steer).mockReturnValue(false);
+    vi.mocked(f.port.publish).mockImplementation((next) => {
+      if (next.status === "running" && next.outputFile !== previous.outputFile)
+        throw new Error("cannot publish");
+    });
+    await expect(
+      f.invoke("SendMessage", { to: task.agentId, summary: "Again", message: "Continue" }),
+    ).rejects.toThrow("cannot publish");
+    expect(f.plugin.list("parent")).toEqual([previous]);
+    expect(f.port.publish).toHaveBeenLastCalledWith(previous);
+    expect(f.port.run).toHaveBeenCalledTimes(1);
+    await f.plugin.close();
   },
 );
 

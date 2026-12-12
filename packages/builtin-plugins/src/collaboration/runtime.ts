@@ -340,15 +340,47 @@ export class SubagentPlugin {
     );
     await Promise.allSettled([...this.jobs.values()]);
   }
-  private begin(task: SubagentTask, prompt: string, resume = false) {
+  private async failLaunch(task: SubagentTask, prepared: boolean, cause: unknown) {
+    // create() has already committed a child. Keep it discoverable even if metadata failed.
+    if (!prepared) {
+      this.tasks.set(task.agentId, task);
+      this.childAgents.set(task.childSessionId, task.agentId);
+    }
+    if (this.tasks.get(task.agentId) !== task) return;
+    const failed = {
+      status: "error" as const,
+      endedAt: Date.now(),
+      error: cause instanceof Error ? cause.message : String(cause),
+    };
+    if (prepared) {
+      // A retry must wait until the failed launch releases the shared metadata file.
+      const cleanup = this.artifacts.finish({ ...task, ...failed });
+      this.jobs.set(task.agentId, cleanup);
+      try {
+        await cleanup;
+      } catch (error) {
+        failed.error += `\n写入子智能体输出失败：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        if (this.jobs.get(task.agentId) === cleanup) this.jobs.delete(task.agentId);
+      }
+    }
+    if (this.tasks.get(task.agentId) === task) this.update(task.agentId, failed);
+  }
+  private begin(
+    task: SubagentTask,
+    prompt: string,
+    resume?: Partial<Pick<SubagentTask, "description" | "parentToolCallId">>,
+  ) {
     const previous = this.jobs.get(task.agentId);
     const generation = this.cancellations.get(task.agentId) ?? 0;
     if (resume) {
       // 旧文件可能已被历史消息引用；发布 running 前切换路径，避免并发读取混入上一轮结果。
-      this.update(task.agentId, {
+      const next: SubagentTask = {
+        ...task,
+        ...resume,
         ...this.artifacts.paths(task.parentSessionId, task.agentId, randomUUID()),
         background: true,
-        ...(this.tasks.get(task.agentId)?.status !== "running" ? { backgroundedByInput: undefined } : {}),
+        ...(task.status !== "running" ? { backgroundedByInput: undefined } : {}),
         status: "running",
         startedAt: Date.now(),
         endedAt: undefined,
@@ -361,7 +393,18 @@ export class SubagentPlugin {
         totalToolUseCount: 0,
         usage: undefined,
         prompt,
-      });
+      };
+      this.tasks.set(task.agentId, next);
+      try {
+        this.port.publish(next);
+      } catch (error) {
+        // No new job was accepted. Preserve the previous result or still-running owner.
+        if (this.tasks.get(task.agentId) === next) {
+          this.tasks.set(task.agentId, task);
+          if (!previous || task.status === "running") this.port.publish(task);
+        }
+        throw error;
+      }
     }
     this.pendingRuns.set(task.agentId, (this.pendingRuns.get(task.agentId) ?? 0) + 1);
     let done!: Promise<void>;
@@ -547,13 +590,15 @@ export class SubagentPlugin {
           const profile = this.profile(await this.currentProfiles(parentId, imported()), name);
           signal?.throwIfAborted();
           const selection = profile.modelSelection ?? this.port.selection(parentId);
-          const childSessionId = await this.port.create(parentId, profile, selection, params.description);
           const agentId = `agent_${randomUUID()}`;
+          const paths = this.artifacts.paths(parentId, agentId);
+          const cwd = this.port.cwd(parentId);
+          const childSessionId = await this.port.create(parentId, profile, selection, params.description);
           const task: SubagentTask = {
             agentId,
-            ...this.artifacts.paths(parentId, agentId),
+            ...paths,
             prompt: params.prompt,
-            cwd: this.port.cwd(parentId),
+            cwd,
             childSessionId,
             parentSessionId: parentId,
             parentToolCallId: _callId,
@@ -568,11 +613,18 @@ export class SubagentPlugin {
             totalToolUseCount: 0,
             totalTokens: 0,
           };
-          await this.artifacts.metadata(task, profile);
-          this.tasks.set(task.agentId, task);
-          this.childAgents.set(childSessionId, task.agentId);
-          this.port.publish(task);
-          onUpdate?.(result(`agentId: ${task.agentId}\nchildSessionId: ${childSessionId}`));
+          let prepared = false;
+          try {
+            await this.artifacts.metadata(task, profile);
+            prepared = true;
+            this.tasks.set(task.agentId, task);
+            this.childAgents.set(childSessionId, task.agentId);
+            this.port.publish(task);
+            onUpdate?.(result(`agentId: ${task.agentId}\nchildSessionId: ${childSessionId}`));
+          } catch (error) {
+            await this.failLaunch(task, prepared, error);
+            throw error;
+          }
           if (signal?.aborted || this.closing) {
             await this.stop(parentId, task.agentId);
             signal?.throwIfAborted();
@@ -685,7 +737,7 @@ export class SubagentPlugin {
               // ZCode retains the message for the next tool round when steering rejects.
             }
             if (!steered) {
-              void this.begin(task, formatCoordinatorSteer(prompt), true).catch(() => {});
+              void this.begin(task, formatCoordinatorSteer(prompt), {}).catch(() => {});
               task = this.owned(parentId, params.to);
             }
             delivery = steered ? "steered" : "queued";
@@ -696,11 +748,10 @@ export class SubagentPlugin {
             if (!task.childSessionId)
               return failure(`Cannot resume local agent ${task.agentId}: missing child session id.`);
             const status = providerTaskStatus(task);
-            this.update(task.agentId, {
+            void this.begin(task, params.message, {
               description: params.summary || task.description,
               parentToolCallId: _id,
-            });
-            void this.begin(task, params.message, true).catch(() => {});
+            }).catch(() => {});
             task = this.owned(parentId, params.to);
             delivery = "resumed_background";
             message = `Agent "${task.agentId}" was stopped (${status}); resumed it in the background with your message. You'll be notified when it finishes. Output: ${task.outputFile}`;
