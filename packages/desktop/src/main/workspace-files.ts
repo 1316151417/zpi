@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { constants, type Dir } from "node:fs";
-import { access, opendir, readFile, realpath, stat } from "node:fs/promises";
+import { access, opendir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { readFileBounded } from "@zpi-dev/coding-agent";
 import { fuzzyScore } from "@zpi-dev/ui/fuzzy-search";
 import { splitFileLocation } from "@zpi-dev/ui/links";
 import ignore from "ignore";
@@ -67,7 +68,7 @@ export class WorkspaceFileSearch {
   private failedPath(error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     // Concurrent deletion/broken symlinks are ordinary omissions; denied or failed IO is not exhaustive.
-    if (code && code !== "ENOENT" && code !== "ENOTDIR") this.incomplete = true;
+    if (code !== "ENOENT" && code !== "ENOTDIR") this.incomplete = true;
   }
   constructor(cwd: string, query: string, signal?: AbortSignal, limit = 1000) {
     if (typeof query !== "string" || query.length > 500) throw new Error("invalid_input: 文件查询无效");
@@ -110,7 +111,9 @@ export class WorkspaceFileSearch {
       owner.signal?.throwIfAborted();
       const local = [...rules];
       try {
-        local.push({ base: dir, matcher: ignore().add(await readFile(join(dir, ".gitignore"), "utf8")) });
+        // Like Git, never follow a symlink for ignore rules. Bound the fallback scan as well.
+        const rulesFile = await readFileBounded(join(dir, ".gitignore"), 8 * 1024 * 1024, { noFollow: true });
+        local.push({ base: dir, matcher: ignore().add(rulesFile.toString("utf8")) });
       } catch (error) {
         owner.failedPath(error);
       }

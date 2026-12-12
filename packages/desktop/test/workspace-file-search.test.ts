@@ -1,5 +1,5 @@
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -16,6 +16,60 @@ async function workspace() {
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
+
+test.skipIf(process.platform === "win32")(
+  "a .gitignore FIFO cannot strand a search or its cleanup",
+  async () => {
+    const root = await workspace();
+    await promisify(execFile)("mkfifo", [join(root, ".gitignore")]);
+    await writeFile(join(root, "needle.ts"), "");
+    // A blocking open in a failing implementation must not tie up the test worker's fs pool.
+    const source = new URL("../src/main/workspace-files.ts", import.meta.url).href;
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { WorkspaceFileSearch } from ${JSON.stringify(source)};
+      const scan = new WorkspaceFileSearch(process.cwd(), "needle.ts");
+      try { console.log(JSON.stringify(await scan.nextBatch(50, Infinity))); }
+      finally { await scan.close(); }`,
+      ],
+      { cwd: root, encoding: "utf8", timeout: 3000 },
+    );
+    expect(child.error, child.stderr).toBeUndefined();
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toMatchObject({
+      done: true,
+      incomplete: true,
+      entries: [{ path: "needle.ts" }],
+    });
+  },
+);
+
+test.each(["linked", "oversized"])(
+  "reports incomplete search without applying %s .gitignore rules",
+  async (kind) => {
+    const root = await workspace();
+    const path = join(root, ".gitignore");
+    if (kind === "linked") {
+      const external = join(await workspace(), "rules");
+      await writeFile(external, "needle.ts\n");
+      await symlink(external, path);
+    } else await writeFile(path, `needle.ts\n#${"x".repeat(8 * 1024 * 1024)}`);
+    await writeFile(join(root, "needle.ts"), "");
+    const scan = new WorkspaceFileSearch(root, "needle.ts");
+    try {
+      expect(await scan.nextBatch(50, Infinity)).toMatchObject({
+        done: true,
+        incomplete: true,
+        entries: [{ path: "needle.ts" }],
+      });
+    } finally {
+      await scan.close();
+    }
+  },
+);
 
 test.each([false, true])(
   "query searches files beyond the former 15000-candidate index (git: %s)",
