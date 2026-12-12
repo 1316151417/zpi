@@ -1,12 +1,23 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { ResponsesWS } from "openai/resources/responses/ws";
+import { afterEach, expect, it, vi } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
 import { readHistory } from "./helpers/history-reader.ts";
 import { cleanup } from "./helpers/host-fixture.ts";
+
+// A failed connection can silently fall back to fetch and make all history assertions pass.
+vi.mock("openai/resources/responses/ws", () => ({
+  ResponsesWS: vi.fn(function UnexpectedWebSocket() {
+    throw new Error("Unexpected WebSocket in HTTP fixture");
+  }),
+}));
+afterEach(() => {
+  expect(vi.mocked(ResponsesWS).mock.calls.length).toBe(0);
+});
 
 type Item = Record<string, unknown>;
 interface Request {

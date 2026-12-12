@@ -3264,7 +3264,9 @@ export class SessionHost {
           this.runtimes.get(id) ??
           (await ModelRuntime.create({
             fetch: this.requestFetch,
-            responsesTransport: "auto",
+            // Electron supplies its system proxy resolver to opt into WebSocket.
+            // Otherwise keep ModelRuntime's HTTP default for an injected fetch.
+            responsesTransport: this.responsesProxy ? "auto" : undefined,
             responsesProxy: this.responsesProxy,
             onResponsesDiagnostic: (diagnostic, context) =>
               this.errors.responsesTransport(diagnostic, { ...context, sessionId: id }),
