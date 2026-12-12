@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
+  linkSync,
   lstatSync,
   openSync,
   readSync,
@@ -83,21 +85,29 @@ export async function planFileRewind(
   }
   return plan;
 }
-function replaceFile(path: string, content: Buffer, mode: number) {
-  const temporary = join(dirname(path), `.zpi-rewind-${randomUUID()}`);
-  try {
-    writeFileSync(temporary, content, { mode, flag: "wx" });
-    renameSync(temporary, path);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
-}
 function matchesParent({ path, parent }: RestoreFile): boolean {
   const directory = dirname(path);
   // An ancestor can be redirected even when the leaf is a regular file with identical bytes.
   if (realpathSync(directory) !== directory) return false;
   const info = lstatSync(directory);
   return info.isDirectory() && (!parent || (info.dev === parent.dev && info.ino === parent.ino));
+}
+function matchesContents(fd: number, expected: Buffer): boolean {
+  // Do not read unbounded data if the file grows between inspection and comparison.
+  const bytes = Buffer.allocUnsafe(Math.min(expected.length + 1, 64 * 1024));
+  let offset = 0;
+  for (;;) {
+    const n = readSync(fd, bytes, 0, bytes.length, offset);
+    if (!n) return offset === expected.length;
+    if (!bytes.subarray(0, n).equals(expected.subarray(offset, offset + n))) return false;
+    offset += n;
+  }
+}
+function sameFile(path: string, expected: { dev: number; ino: number }, singleLink = true) {
+  const current = lstatSync(path, { throwIfNoEntry: false });
+  return (
+    current?.dev === expected.dev && current.ino === expected.ino && (!singleLink || current.nlink === 1)
+  );
 }
 function matchesFile(file: RestoreFile, expected: Buffer | null): boolean {
   if (!matchesParent(file)) return false;
@@ -111,15 +121,41 @@ function matchesFile(file: RestoreFile, expected: Buffer | null): boolean {
   try {
     const info = fstatSync(fd);
     if (info.dev !== leaf.dev || info.ino !== leaf.ino || info.nlink !== 1) return false;
-    // Do not read unbounded data if the file grows between inspection and comparison.
-    const bytes = Buffer.allocUnsafe(expected.length + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const n = readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (!n) break;
-      offset += n;
+    return matchesContents(fd, expected) && sameFile(file.path, info);
+  } finally {
+    closeSync(fd);
+  }
+}
+// Earlier replacements, staging and transcript publication can all yield to an external editor.
+// Recheck this destination immediately before applying or compensating its own change.
+function replaceFile(file: RestoreFile, expected: Buffer | null, content: Buffer | null): boolean {
+  if (content === null) {
+    if (!matchesFile(file, expected)) return false;
+    rmSync(file.path);
+    return true;
+  }
+  if (!matchesParent(file)) return false;
+  const temporary = join(dirname(file.path), `.zpi-rewind-${randomUUID()}`);
+  const fd = openSync(temporary, "wx+", 0o600);
+  try {
+    const staged = fstatSync(fd);
+    let renamed = false;
+    try {
+      writeFileSync(fd, content);
+      fchmodSync(fd, file.mode & 0o777);
+      if (!matchesContents(fd, content) || !matchesFile(file, expected) || !sameFile(temporary, staged))
+        return false;
+      if (expected === null) {
+        // Restoring a removed file on rollback must not replace a newly created one.
+        linkSync(temporary, file.path);
+      } else {
+        renameSync(temporary, file.path);
+        renamed = true;
+      }
+      return true;
+    } finally {
+      if (!renamed && sameFile(temporary, staged, false)) rmSync(temporary, { force: true });
     }
-    return offset === expected.length && bytes.subarray(0, offset).equals(expected);
   } finally {
     closeSync(fd);
   }
@@ -142,9 +178,10 @@ export async function applyFileRewind(
   const applied: RestoreFile[] = [];
   try {
     for (const file of plan.files) {
-      if (!matchesParent(file)) throw new Error(`${file.path}: 当前文件已被外部修改`);
-      if (file.before === null) rmSync(file.path);
-      else replaceFile(file.path, file.before, file.mode);
+      if (!replaceFile(file, file.current, file.before)) {
+        conflicts.push({ path: file.path, reason: "当前文件已被外部修改" });
+        throw new Error(`${file.path}: 当前文件已被外部修改`);
+      }
       applied.push(file);
     }
     await commit();
@@ -153,8 +190,7 @@ export async function applyFileRewind(
     for (const file of applied.reverse()) {
       try {
         // commit() yields to other tasks and external editors. Never roll back over their newer content.
-        if (!matchesFile(file, file.before)) throw new Error("文件已变化，已保留当前状态");
-        replaceFile(file.path, file.current, file.mode);
+        if (!replaceFile(file, file.before, file.current)) throw new Error("文件已变化，已保留当前状态");
       } catch (cause) {
         failures.push(
           new Error(`${file.path}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }),
@@ -167,6 +203,7 @@ export async function applyFileRewind(
         `文件回退提交失败：${String(error)}；部分文件未回滚：${failures.map((failure) => failure.message).join("；")}`,
         { cause: error },
       );
+    if (conflicts.length) return conflicts;
     throw error;
   }
   return [];
