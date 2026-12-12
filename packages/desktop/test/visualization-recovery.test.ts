@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunView, ViewBlock } from "@zpi-dev/ui";
@@ -25,6 +25,72 @@ function widget(id: string, toolCallId: string, html: string): Tool {
 function turn(orderedBlocks: ViewBlock[], status: RunView["status"] = "running"): RunView {
   return { runId: "run", status, userMessage: "", orderedBlocks, finalAnswerBlockIds: [], startedAt: 1 };
 }
+
+async function checkpointStore() {
+  const root = await mkdtemp(join(tmpdir(), "zpi-checkpoint-failure-"));
+  const report = vi.fn();
+  const store = new VisualizationStore(root, report);
+  const dir = store.directory("workspace", "session");
+  cleanup.push(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  return { root, report, store, dir };
+}
+
+it.each(["running", "interrupted"] as const)(
+  "retries a failed %s widget checkpoint at close without requiring another event",
+  async (status) => {
+    const { root, report, store, dir } = await checkpointStore();
+    await writeFile(dir, "not a directory");
+    store.observe(dir, turn([widget("card", "call", "<p>draft</p>")], status));
+    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    await rm(dir);
+    await store.close();
+    const reopened = new VisualizationStore(root, report);
+    expect(await reopened.readDrafts(dir, "run")).toMatchObject([{ id: "card", html: "<p>draft</p>" }]);
+    expect(report).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["replace", "withdraw"] as const)(
+  "retries a failed final widget %s on read instead of returning an older frame",
+  async (action) => {
+    const { root, report, store, dir } = await checkpointStore();
+    store.observe(dir, turn([widget("card", "call", "<p>old</p>")]));
+    await store.close();
+    const [name] = await readdir(dir);
+    const path = join(dir, name);
+    const backup = join(root, "saved");
+    await rename(path, backup);
+    await mkdir(path);
+    const final = action === "withdraw" ? [] : [widget("card", "call", "<p>latest</p>")];
+    store.observe(dir, turn(final, "interrupted"));
+    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    await rm(path, { recursive: true });
+    await rename(backup, path);
+    const expected = action === "withdraw" ? [] : [{ id: "card", html: "<p>latest</p>" }];
+    expect(await store.readDrafts(dir, "run")).toMatchObject(expected);
+    const reopened = new VisualizationStore(root, report);
+    expect(await reopened.readDrafts(dir, "run")).toMatchObject(expected);
+    expect(await readdir(dir)).toEqual(action === "withdraw" ? [] : [name]);
+    expect(report).toHaveBeenCalledOnce();
+  },
+);
+
+it("a retry queued just before session removal cannot recreate its widget directory", async () => {
+  const { root, report, store, dir } = await checkpointStore();
+  await writeFile(dir, "not a directory");
+  store.observe(dir, turn([widget("card", "call", "<p>draft</p>")], "interrupted"));
+  await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+  await rm(dir);
+  const read = store.readDrafts(dir, "run");
+  await store.remove(dir);
+  expect(await read).toEqual([]);
+  await store.close();
+  expect(await readdir(root)).toEqual([]);
+  expect(report).toHaveBeenCalledOnce();
+});
 
 it("keeps the last checkpoint of each failed widget across an oversized update and removes reset or published calls", async () => {
   const root = await mkdtemp(join(tmpdir(), "zpi-checkpoint-"));

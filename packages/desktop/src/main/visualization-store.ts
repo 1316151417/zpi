@@ -270,7 +270,7 @@ export class VisualizationStore {
           checkpoint.timer = undefined;
           void this.flush(path, checkpoint);
         },
-        checkpoint.flushed === -1 ? 0 : checkpointInterval,
+        checkpoint.revision === 1 ? 0 : checkpointInterval,
       );
       checkpoint.timer.unref();
     }
@@ -282,19 +282,21 @@ export class VisualizationStore {
   }
 
   private async flush(path: string, checkpoint: Checkpoint): Promise<void> {
+    if (this.checkpoints.get(path) !== checkpoint) return;
     if (checkpoint.writing) return checkpoint.writing;
     if (checkpoint.flushed === checkpoint.revision) return;
     const revision = checkpoint.revision;
-    checkpoint.flushed = revision;
     checkpoint.writing = (async () => {
       checkpoint.drafts = collectDrafts(checkpoint.blocks, checkpoint.drafts, true);
       const payload = serializeDrafts(checkpoint.drafts.values());
       if (payload === undefined) {
         await rm(path, { force: true });
-        return;
+      } else {
+        await this.ensure(dirname(path));
+        await atomicWrite(path, payload);
       }
-      await this.ensure(dirname(path));
-      await atomicWrite(path, payload);
+      // A failed write or withdrawal stays pending for the next read, update or close.
+      checkpoint.flushed = revision;
     })().catch(this.report);
     const writing = checkpoint.writing;
     await writing;
@@ -303,7 +305,7 @@ export class VisualizationStore {
     if (checkpoint.revision !== revision) {
       if (!checkpoint.running) await this.flush(path, checkpoint);
       else this.schedule(path, checkpoint);
-    } else if (!checkpoint.running || !checkpoint.drafts.size) {
+    } else if (checkpoint.flushed === revision && (!checkpoint.running || !checkpoint.drafts.size)) {
       this.checkpoints.delete(path);
     }
   }
