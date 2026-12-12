@@ -103,6 +103,23 @@ export class StreamingToolJournal {
   }
 }
 
+export function interruptedToolResult(toolCallId: string, toolName: string): ToolResultMessage {
+  return {
+    role: "toolResult",
+    toolCallId,
+    toolName,
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: "Tool execution was interrupted before a result was committed. Side effects may be unknown; inspect current state before retrying.",
+      },
+    ],
+    details: { type: "stream_recovery_interrupted_tool", reason: "unknown_execution_state" },
+    timestamp: Date.now(),
+  };
+}
+
 /** Missing canonical messages after a crash; never rerun a pending tool. */
 function interruptedMessages(entries: SessionEntry[]): { index: number; id: string; messages: Message[] }[] {
   // Read only unresolved journals. Completed calls do not add validation or
@@ -193,20 +210,7 @@ function interruptedMessages(entries: SessionEntry[]): { index: number; id: stri
     for (const call of calls) {
       if (paired.has(call.id)) continue;
       messages.push(
-        journal.results.find((r) => r.toolCallId === call.id) ?? {
-          role: "toolResult",
-          toolCallId: call.id,
-          toolName: call.name,
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: "Tool execution was interrupted before a result was committed. Side effects may be unknown; inspect current state before retrying.",
-            },
-          ],
-          details: { type: "stream_recovery_interrupted_tool", reason: "unknown_execution_state" },
-          timestamp: Date.now(),
-        },
+        journal.results.find((r) => r.toolCallId === call.id) ?? interruptedToolResult(call.id, call.name),
       );
     }
     return { index: insertion, id: journal.id, messages };

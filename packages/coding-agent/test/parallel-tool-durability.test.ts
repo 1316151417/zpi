@@ -87,6 +87,10 @@ for (const writeFirst of [true, false]) {
           entry.type === "message" && entry.message.role === "toolResult" ? [entry.message.toolCallId] : [],
         ),
       ).toEqual(calls.map((call) => call.id));
+      const live = storedRows(manager);
+      const reader = SessionManager.open(manager.getSessionFile() as string);
+      expect(reader.buildSessionContext().messages.filter((m) => m.role === "toolResult")).toHaveLength(0);
+      expect(storedRows(manager)).toEqual(live);
       // Copy only durable bytes, as if the process died while the other call was pending.
       const copy = copySession(manager, join(cwd, "crash-snapshot.sqlite"));
       const snapshot = copy.getSessionFile() as string;

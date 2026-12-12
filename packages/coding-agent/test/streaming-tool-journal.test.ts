@@ -1,4 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import type { AssistantMessage, Message, ToolCall } from "@zpi-dev/ai";
 import { createAssistantMessageEventStream, emptyAssistant, normalizeContext } from "@zpi-dev/ai";
 import {
@@ -53,6 +56,109 @@ async function fixture() {
     });
   return { manager, journal, message, call, second, start, end, file: manager.getSessionFile() as string };
 }
+
+it.each(["streaming", "settled", "published"])(
+  "does not repair a live %s writer but recovers its independent snapshot",
+  async (boundary) => {
+    const f = await fixture();
+    await f.manager.beginAssistantStep(f.message);
+    await f.start();
+    if (boundary !== "streaming") {
+      await f.end();
+      const message = { ...f.message, content: [f.call], stopReason: "toolUse" as const };
+      await f.journal.observe({ type: "message_end", message });
+      f.manager.appendMessage(message);
+      if (boundary === "published") {
+        f.manager.appendMessage({
+          role: "toolResult",
+          toolCallId: f.call.id,
+          toolName: f.call.name,
+          content: [{ type: "text", text: "result:read" }],
+          isError: false,
+          timestamp: 3,
+        });
+      }
+    }
+    f.manager.admitInput({ role: "user", content: "queued", inputId: "queued", timestamp: 2 }, "queue");
+    const before = storedRows(f.manager);
+    const reader = SessionManager.open(f.file);
+    expect(storedRows(f.manager)).toEqual(before);
+    const runtime = await ModelRuntime.create();
+    runtime.registerProvider("fake", { models: [fakeConfig("")], apiKey: "local" });
+    const resume = createAgentSession({
+      modelRuntime: runtime,
+      sessionManager: reader,
+      settingsManager: SettingsManager.inMemory(),
+      resourceLoader: new StaticResourceLoader(),
+      noTools: "all",
+    }).then(({ session }) => session.dispose());
+    await expect(resume).rejects.toThrow(/active writer/i);
+    const copy = copySession(f.manager, join(f.manager.getCwd(), "snapshot.sqlite"));
+    expect(
+      copy.buildSessionContext().messages.filter((message) => message.role === "toolResult"),
+    ).toMatchObject([
+      boundary !== "streaming"
+        ? { toolCallId: "read", isError: false, content: [{ text: "result:read" }] }
+        : { toolCallId: "read", isError: true, details: { reason: "unknown_execution_state" } },
+    ]);
+    expect(JSON.stringify(storedRows(copy))).not.toContain("zpi/pending_write");
+    expect(storedRows(f.manager)).toEqual(before);
+    if (boundary === "published") {
+      await f.journal.observe({ type: "turn_end", message: f.message, toolResults: [] });
+      expect(JSON.stringify(storedRows(f.manager))).not.toContain("zpi/pending_write");
+    }
+  },
+);
+
+it.each(["checkpoint", "published", "legacy"])(
+  "recovers a real writer exit at the %s boundary in declaration order",
+  async (boundary) => {
+    const cwd = await directory();
+    const manager = SessionManager.create(cwd, join(cwd, "sessions"));
+    manager.appendMessage({ role: "user", content: "read and write", timestamp: 1 });
+    const file = manager.getSessionFile() as string;
+    const writer = fileURLToPath(new URL("./helpers/interrupted-tools.ts", import.meta.url));
+    const child = spawnSync(
+      process.execPath,
+      [writer, file, boundary === "legacy" ? "published" : boundary],
+      { cwd, encoding: "utf8", timeout: 3000 },
+    );
+    expect(child.error, child.stderr).toBeUndefined();
+    expect(child.status, child.stderr).toBe(0);
+    if (boundary === "legacy") {
+      const db = new DatabaseSync(manager.getDatabasePath() as string);
+      try {
+        db.exec(
+          "update session_entry set data=json_quote(data->>'$.messageId') where type='zpi/pending_write' and json_type(data)='object'",
+        );
+        expect(
+          db.prepare("select json_type(data) as kind from session_entry where type='zpi/pending_write'").get()
+            ?.kind,
+        ).toBe("text");
+      } finally {
+        db.close();
+      }
+    }
+    const recovered = SessionManager.open(file);
+    const messages = recovered.buildSessionContext().messages;
+    expect(messages.filter((message) => message.role === "assistant")).toMatchObject([
+      { content: [{ id: "first" }, { id: "second" }] },
+    ]);
+    expect(messages.filter((message) => message.role === "toolResult")).toMatchObject([
+      { toolCallId: "first", isError: true, details: { reason: "unknown_execution_state" } },
+      {
+        toolCallId: "second",
+        isError: false,
+        content: [{ text: "durable output" }],
+        details: { source: "read" },
+      },
+    ]);
+    const rows = storedRows(recovered);
+    expect(JSON.stringify(rows)).not.toContain("zpi/pending_write");
+    SessionManager.open(file);
+    expect(storedRows(manager)).toEqual(rows);
+  },
+);
 
 for (const completed of [false, true]) {
   it(`restores ${completed ? "a completed" : "an unresolved"} streamed call after a crash without rerunning it`, async () => {

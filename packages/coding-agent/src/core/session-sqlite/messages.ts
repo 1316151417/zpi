@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type {
   AssistantMessage,
@@ -11,6 +12,7 @@ import type {
   ToolResultMessage,
   Usage,
 } from "@zpi-dev/ai";
+import { isJsonObject } from "@zpi-dev/ai";
 import type { CompactionEntry, SessionEntry } from "../session-manager.ts";
 import { compactSummaryContent } from "../session-manager.ts";
 
@@ -118,6 +120,62 @@ function pendingWriteId(messageId: string) {
 export function removePendingWrite(db: DatabaseSync, messageId: string) {
   statement(db, "delete from session_entry where id=?").run(pendingWriteId(messageId));
 }
+
+// VACUUM INTO retains live PIDs, but the copied file has no writer. Resolve aliases by
+// file identity once per connection, without storing the path in the transcript.
+const fileIds = new WeakMap<DatabaseSync, string>();
+export function writerFileId(db: DatabaseSync) {
+  const cached = fileIds.get(db);
+  if (cached) return cached;
+  const path = db.location();
+  if (!path) return "memory";
+  const { dev, ino } = statSync(path, { bigint: true });
+  const id = ino ? `${dev}:${ino}` : createHash("sha256").update(path).digest("hex");
+  fileIds.set(db, id);
+  return id;
+}
+
+export interface ToolWriter {
+  messageId: string;
+  journalId: string;
+  ownerPid: number;
+  fileId: string;
+  checkpointId?: string;
+}
+
+/** Keep the existing native marker until the journal commit, even after the last result. */
+export function trackToolJournal(
+  db: DatabaseSync,
+  sessionId: string,
+  messageId: string | undefined,
+  entry: Extract<SessionEntry, { type: "custom" }>,
+) {
+  const { data } = entry;
+  if (!isJsonObject(data) || typeof data.id !== "string") return;
+  if (data.committed === true) {
+    const row = statement(
+      db,
+      `update session_entry set data=json_quote(data->>'$.messageId')
+      where session_id=? and type='zpi/pending_write' and data->>'$.journalId'=? returning data->>'$' as messageId`,
+    ).get(sessionId, data.id);
+    if (row) removeFinishedWrite(db, String(row.messageId));
+    return;
+  }
+  if (!messageId || !Array.isArray(data.results) || data.results.length) return;
+  const writer: ToolWriter = {
+    messageId,
+    journalId: data.id,
+    ownerPid: process.pid,
+    fileId: writerFileId(db),
+    checkpointId: data.responseComplete === true ? entry.id : undefined,
+  };
+  statement(
+    db,
+    `update session_entry set data=? where id=? and session_id=?
+    and (json_type(data)='text' or ?)`,
+  ).run(JSON.stringify(writer), pendingWriteId(messageId), sessionId, writer.checkpointId ? 1 : 0);
+}
+
 function removeFinishedWrite(db: DatabaseSync, messageId: string) {
   if (
     statement(
@@ -133,7 +191,9 @@ function removeFinishedWrite(db: DatabaseSync, messageId: string) {
     ).get(messageId)
   )
     return;
-  removePendingWrite(db, messageId);
+  statement(db, "delete from session_entry where id=? and json_type(data)='text'").run(
+    pendingWriteId(messageId),
+  );
 }
 export function touchSession(db: DatabaseSync, sessionId: string, time: number) {
   statement(db, "update session set time_updated=max(time_updated,?) where id=?").run(time, sessionId);
@@ -317,6 +377,50 @@ export function settleAssistantTool(
   withTransaction(db, () => writeToolResult(db, sessionId, message, { streamingFor: messageId }));
 }
 
+function writeAssistantBlock(
+  db: DatabaseSync,
+  sessionId: string,
+  messageId: string,
+  timestamp: number,
+  block: Block,
+  index: number,
+) {
+  const part = nativePart(block, timestamp, index);
+  const existing = block.type === "toolCall" ? findToolPart(db, sessionId, messageId, block.id) : undefined;
+  if (existing) {
+    const old = JSON.parse(String(existing.data));
+    statement(db, "update part set data=?,time_updated=? where id=?").run(
+      JSON.stringify({ ...old, ...part, state: { ...old.state, input: (block as ToolCall).arguments } }),
+      Date.now(),
+      existing.id,
+    );
+  } else insertPart(db, sessionId, messageId, timestamp, part);
+}
+
+/** The final journal lists only tools. Keep any text and reasoning already staged in their slots. */
+export function restoreCheckpointTools(
+  db: DatabaseSync,
+  sessionId: string,
+  messageId: string,
+  checkpoint: AssistantMessage,
+) {
+  const occupied = new Set(
+    statement(
+      db,
+      `select data->>'$.blockIndex' as idx from part
+    where message_id=? and data->>'$.type'!='tool' and data->>'$.blockIndex' is not null`,
+    )
+      .all(messageId)
+      .map((row) => Number(row.idx)),
+  );
+  let index = 0;
+  for (const block of checkpoint.content) {
+    if (block.type !== "toolCall") throw new Error("Invalid streaming tool declaration");
+    while (occupied.has(index)) index++;
+    writeAssistantBlock(db, sessionId, messageId, checkpoint.timestamp, block, index++);
+  }
+}
+
 export function stageAssistantCompletion(
   db: DatabaseSync,
   sessionId: string,
@@ -348,18 +452,8 @@ export function stageAssistantCompletion(
   // ZCode writes returned reasoning before visible text. blockIndex retains the model block order.
   const ranked = (kind: string) => (kind === "thinking" ? 0 : kind === "text" ? 1 : 2);
   blocks.sort((a, b) => ranked(a.block.type) - ranked(b.block.type));
-  for (const { block, index } of recovering ? [] : blocks) {
-    const part = nativePart(block, message.timestamp, index);
-    const existing = block.type === "toolCall" ? findToolPart(db, sessionId, messageId, block.id) : undefined;
-    if (existing) {
-      const old = JSON.parse(String(existing.data));
-      statement(db, "update part set data=?,time_updated=? where id=?").run(
-        JSON.stringify({ ...old, ...part, state: { ...old.state, input: (block as ToolCall).arguments } }),
-        Date.now(),
-        existing.id,
-      );
-    } else insertPart(db, sessionId, messageId, message.timestamp, part);
-  }
+  for (const { block, index } of recovering ? [] : blocks)
+    writeAssistantBlock(db, sessionId, messageId, message.timestamp, block, index);
   if (completeMessage) {
     insertPart(db, sessionId, messageId, Date.now(), {
       type: "step-finish",

@@ -10,7 +10,7 @@ import { storedRows } from "./helpers/session-database.ts";
 import { directory } from "./helpers/session-fixture.ts";
 
 for (const mode of ["sequential", "parallel"] as const) {
-  it(`durably closes every declared call after cancellation during ${mode} execution`, async () => {
+  it.each([false, true])(`closes all cancelled ${mode} calls durably (native step %s)`, async (native) => {
     const cwd = await directory();
     const manager = SessionManager.create(cwd, join(cwd, "sessions"));
     const journal = new StreamingToolJournal(manager, () => {});
@@ -46,7 +46,8 @@ for (const mode of ["sequential", "parallel"] as const) {
       afterToolCall: async ({ toolCall }) => {
         after.push(toolCall.id);
       },
-      streamFn: () => {
+      streamFn: async () => {
+        if (native) await manager.beginAssistantStep(emptyAssistant(model));
         const stream = createAssistantMessageEventStream();
         const message = emptyAssistant(model);
         message.content = ["first", "second", "third"].map((id) => ({
@@ -78,6 +79,7 @@ for (const mode of ["sequential", "parallel"] as const) {
     expect(projectStreamedToolJournal(manager.getEntries())).toEqual(manager.getEntries());
     const path = manager.getSessionFile() as string;
     const before = storedRows(manager);
+    expect(JSON.stringify(before)).not.toContain("zpi/pending_write");
     expect(SessionManager.open(path).buildSessionContext().messages).toEqual(messages);
     expect(storedRows(manager)).toEqual(before);
   });

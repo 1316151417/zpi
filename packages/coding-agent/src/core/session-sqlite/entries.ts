@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { UserMessage } from "@zpi-dev/ai";
+import { type AssistantMessage, isJsonObject, type UserMessage } from "@zpi-dev/ai";
 import manifest from "../../../package.json" with { type: "json" };
-import { isSessionEntry, maxSessionEntryBytes } from "../record-validation.ts";
+import { isSessionEntry, maxSessionEntryBytes, validateMessage } from "../record-validation.ts";
 import type { SessionEntry, SessionHeader } from "../session-manager.ts";
+import { interruptedToolResult } from "../streaming-tool-journal.ts";
 import type { IndexedSessionEntry } from "../transcript-store.ts";
 import { entryKey, statement, withTransaction } from "./database.ts";
 import {
@@ -14,11 +15,15 @@ import {
   readMessage,
   recoverCompactions,
   removePendingWrite,
+  restoreCheckpointTools,
   stageAssistantCompletion,
   type ToolResultParts,
+  type ToolWriter,
   touchSession,
+  trackToolJournal,
   writeCompaction,
   writeMessage,
+  writerFileId,
   writeToolResult,
 } from "./messages.ts";
 
@@ -241,6 +246,8 @@ export function appendEntry(
         time,
         JSON.stringify({ ...payload, id, parentId, timestamp, seq }),
       );
+      if (entry.type === "custom" && entry.customType === "zpi.streaming_tools")
+        trackToolJournal(db, sessionId, activeAssistantId, entry);
       if (reference?.messageId) {
         removePendingWrite(db, reference.messageId);
         statement(
@@ -396,14 +403,7 @@ function publishInterruptedTool(db: DatabaseSync, sessionId: string, partId: str
   if (!part.zpiProvisionalResult && !["running", "pending"].includes(part.state.status)) return;
   const message = part.zpiProvisionalResult
     ? decodeToolResult(partId, part)
-    : {
-        role: "toolResult" as const,
-        toolCallId: part.callID,
-        toolName: part.tool,
-        timestamp: Date.now(),
-        isError: true,
-        content: [{ type: "text" as const, text: "Tool execution interrupted" }],
-      };
+    : interruptedToolResult(part.callID, part.tool);
   const ref = writeToolResult(db, sessionId, message, { partId });
   appendEntry(
     db,
@@ -421,19 +421,47 @@ function publishInterruptedTool(db: DatabaseSync, sessionId: string, partId: str
   );
 }
 
-/** Reconcile only steps whose writer exited. A history reader may open a still-running session. */
+function pendingWrites(db: DatabaseSync, sessionId: string): (ToolWriter | string)[] {
+  return statement(db, "select data from session_entry where session_id=? and type='zpi/pending_write'")
+    .all(sessionId)
+    .map((row) => JSON.parse(String(row.data)));
+}
+
+function ownsWrite(db: DatabaseSync, writer: ToolWriter) {
+  return writer.fileId === writerFileId(db) && processIsAlive(writer.ownerPid);
+}
+
+/** Native recovery has already removed interrupted legacy (string) markers at this point. */
+export function hasActiveWriter(db: DatabaseSync, sessionId: string) {
+  return pendingWrites(db, sessionId).some((writer) => typeof writer === "string" || ownsWrite(db, writer));
+}
+
+/** Return whether a live writer still owns this transcript. Readers must not commit its journal. */
 export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
   recoverCompactions(db, sessionId, processIsAlive);
   const dirty =
-    "select json_extract(data,'$') from session_entry where session_id=? and type='zpi/pending_write'";
-  if (!statement(db, `${dirty} limit 1`).get(sessionId)) return;
+    "select coalesce(data->>'$.messageId',data->>'$') from session_entry where session_id=? and type='zpi/pending_write'";
+  const markers = pendingWrites(db, sessionId);
+  if (!markers.length) return false;
+  const writers = new Map<string, ToolWriter>();
+  const active = new Set<string>();
+  for (const writer of markers) {
+    if (typeof writer === "string") continue;
+    writers.set(writer.messageId, writer);
+    if (ownsWrite(db, writer)) active.add(writer.messageId);
+  }
+  // Older databases and steps without a tool journal only have per-message PID markers.
+  function isActive(messageId: string, pid: number) {
+    if (!writers.has(messageId) && processIsAlive(pid)) active.add(messageId);
+    return active.has(messageId);
+  }
   const unpublished = statement(
     db,
     `select id,json_extract(data,'$.zpiUnpublishedEntry') as marker from message where id in (${dirty}) and json_type(data,'$.zpiUnpublishedEntry')='object' order by sequence`,
   ).all(sessionId);
   for (const row of unpublished) {
     const { ownerPid, stringContent, ...envelope } = JSON.parse(String(row.marker));
-    if (processIsAlive(Number(ownerPid))) continue;
+    if (isActive(String(row.id), Number(ownerPid))) continue;
     withTransaction(db, () => {
       if (
         !statement(
@@ -470,7 +498,7 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
     where id in (${dirty}) and json_extract(data,'$.zpi.writingPid') is not null order by sequence`,
   ).all(sessionId);
   for (const row of rows) {
-    if (processIsAlive(Number(row.pid))) continue;
+    if (isActive(String(row.id), Number(row.pid))) continue;
     withTransaction(db, () => {
       const messageId = String(row.id);
       if (
@@ -480,6 +508,24 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
         )
       )
         return;
+      const writer = writers.get(messageId);
+      let completed: AssistantMessage | undefined;
+      if (writer?.checkpointId) {
+        const checkpoint = readEntryById(db, sessionId, writer.checkpointId)?.entry;
+        if (
+          checkpoint?.type !== "custom" ||
+          checkpoint.customType !== "zpi.streaming_tools" ||
+          !isJsonObject(checkpoint.data) ||
+          checkpoint.data.id !== writer.journalId ||
+          checkpoint.data.responseComplete !== true
+        )
+          throw new Error("Missing streaming tool checkpoint");
+        const declaration: unknown = checkpoint.data.assistant;
+        validateMessage(declaration);
+        if (declaration.role !== "assistant") throw new Error("Invalid streaming tool checkpoint");
+        completed = declaration;
+        restoreCheckpointTools(db, sessionId, messageId, declaration);
+      }
       const message = readMessage(db, sessionId, { role: "assistant", messageId });
       if (message.role !== "assistant") throw new Error("Invalid interrupted assistant step");
       const timestamp = new Date().toISOString();
@@ -491,14 +537,19 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
           id: randomUUID(),
           parentId: (tail(db, sessionId)?.id ?? null) as string | null,
           timestamp,
-          message: { ...message, stopReason: "aborted", errorMessage: "Assistant step interrupted" },
+          // Aborted declarations are dropped from provider context, orphaning completed tool effects.
+          message: completed
+            ? { ...completed, content: message.content }
+            : writer && message.content.some((block) => block.type === "toolCall")
+              ? { ...message, stopReason: "toolUse" }
+              : { ...message, stopReason: "aborted", errorMessage: "Assistant step interrupted" },
         },
         messageId,
         true,
       );
       const tools = statement(
         db,
-        "select id from part where message_id=? and json_extract(data,'$.type')='tool' order by sequence",
+        "select id from part where message_id=? and json_extract(data,'$.type')='tool' order by coalesce(data->>'$.blockIndex',sequence),sequence",
       ).all(messageId);
       for (const tool of tools) publishInterruptedTool(db, sessionId, String(tool.id));
     });
@@ -507,14 +558,15 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
   // but before publishing its separate SDK toolResult entry. Use native facts at that boundary.
   const unfinished = statement(
     db,
-    `select p.id,coalesce(json_extract(p.data,'$.zpiResultPid'),json_extract(m.data,'$.zpi.toolWriterPid')) as pid
+    `select p.id,p.message_id,coalesce(json_extract(p.data,'$.zpiResultPid'),json_extract(m.data,'$.zpi.toolWriterPid')) as pid
     from part p join message m on m.id=p.message_id where p.message_id in (${dirty}) and json_extract(p.data,'$.type')='tool'
       and (json_extract(p.data,'$.zpiProvisionalResult')=1 or
         (json_extract(m.data,'$.zpi.toolWriterPid') is not null and json_extract(p.data,'$.state.status') in ('pending','running')))
-    order by m.sequence,p.sequence`,
+    order by m.sequence,coalesce(p.data->>'$.blockIndex',p.sequence),p.sequence`,
   ).all(sessionId);
   for (const row of unfinished) {
-    if (processIsAlive(Number(row.pid))) continue;
+    if (isActive(String(row.message_id), Number(row.pid))) continue;
     withTransaction(db, () => publishInterruptedTool(db, sessionId, String(row.id)));
   }
+  return active.size > 0;
 }

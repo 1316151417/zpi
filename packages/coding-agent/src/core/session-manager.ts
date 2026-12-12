@@ -10,6 +10,7 @@ import { buildCompactSummaryMessage } from "./compact-prompt.ts";
 import { importLegacyTranscript, openLegacyTranscript } from "./legacy-sessions.ts";
 import { applyMicrocompactBoundary, microcompactClearedIds } from "./microcompact.ts";
 import { isSessionEntry, maxSessionEntryBytes, validateMessage } from "./record-validation.ts";
+import { recoverAssistantSteps } from "./session-sqlite/entries.ts";
 import {
   parseSessionLocator,
   SqliteTranscriptStore,
@@ -107,7 +108,12 @@ export class SessionManager {
     manager.store = store;
     manager.currentState = currentState;
     if (recover) {
-      if (store instanceof SqliteTranscriptStore) store.recoverAssistantSteps();
+      if (store instanceof SqliteTranscriptStore && recoverAssistantSteps(store.db, store.sessionId)) {
+        manager.storageError = new Error(
+          "storage: Session has an active writer. Reopen it after the turn ends.",
+        );
+        return manager;
+      }
       recoverStreamedToolJournal(manager);
     }
     return manager;
@@ -283,6 +289,7 @@ export class SessionManager {
     this.store?.settleInputs?.(ids, status, reason);
   }
   discardResumedInputs() {
+    if (this.storageError) throw this.storageError;
     this.settleInputs(this.store?.pendingInputs?.() ?? [], "discarded", "session_resumed");
   }
   getSessionId(): string {

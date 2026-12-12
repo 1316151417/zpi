@@ -25,6 +25,7 @@ import {
   type SessionHeader,
   SqliteTranscriptStore,
 } from "@zpi-dev/coding-agent";
+import { hasActiveWriter } from "../../../coding-agent/src/core/session-sqlite/entries.ts";
 import { entryFileChange } from "./file-changes.ts";
 import { HistoryPerformance } from "./history-performance.ts";
 import { readTranscriptRecords } from "./transcript-copy.ts";
@@ -703,6 +704,8 @@ export class HistoryIndex implements TranscriptStore {
   }
   // The desktop retains its paused queue across reopen. Clear interrupted startNow/guide admissions only.
   pendingInputs(): string[] {
+    if (hasActiveWriter(this.sessionDb, this.source.sessionId))
+      throw new Error("storage: Session has an active writer. Reopen it after the turn ends.");
     return this.sessionDb
       .prepare(
         "SELECT id FROM session_input WHERE session_id=? AND status='admitted' AND delivery='startNow' ORDER BY admitted_sequence",
@@ -1036,6 +1039,7 @@ export class HistoryIndex implements TranscriptStore {
               "SELECT journal_id,MIN(seq) AS first_seq,MAX(anchor_id) AS anchor_id FROM transcript_journals WHERE path=? AND seq<=? GROUP BY journal_id HAVING MAX(committed)=0",
             )
             .all(this.key, snapshot.endSeq);
+    if (groups.length && hasActiveWriter(this.sessionDb, this.source.sessionId)) return;
     for (const item of groups) {
       const row = item as Row;
       const entries: SessionEntry[] = [];
