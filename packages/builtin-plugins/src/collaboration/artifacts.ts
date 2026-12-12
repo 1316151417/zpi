@@ -1,5 +1,5 @@
 // Local agent output and resultBudget behavior follow ZCode (Apache-2.0).
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { JsonValue } from "@zpi-dev/ai";
@@ -126,7 +126,7 @@ export class SubagentArtifacts {
       return "";
     }
   }
-  async result(parentId: string, callId: string, name: string, text: string, output?: unknown) {
+  async result(parentId: string, _callId: string, name: string, text: string, output?: unknown) {
     const limit =
       name === "Agent" ? 120000 : name === "TaskOutput" ? 400000 : name === "TaskStop" ? 100000 : 4096;
     const originalBytes = Buffer.byteLength(text, "utf8");
@@ -134,12 +134,12 @@ export class SubagentArtifacts {
     if (originalBytes <= limit && !characterBudget) return textResult(text, output);
     const artifact = name === "Agent" || name === "TaskOutput";
     if (artifact) {
-      // IDs supplied by model providers are not filesystem paths.
-      const key = createHash("sha256").update(callId).digest("hex");
-      const path = join(this.root, parentId, "tool-results", `${name}-${key}.txt`);
+      // Providers may reuse a call ID in later turns. Keep each historical
+      // envelope bound to its own bytes, independent of the supplied ID.
+      const path = join(this.root, parentId, "tool-results", `${name}-${randomUUID()}.txt`);
       try {
         await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, text, { mode: 0o600 });
+        await writeFile(path, text, { mode: 0o600, flag: "wx" });
         return textResult(
           name === "TaskOutput"
             ? formatPersistedOutputEnvelope({
