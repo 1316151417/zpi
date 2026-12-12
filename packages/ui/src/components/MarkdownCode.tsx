@@ -33,6 +33,14 @@ const displayFiles: Record<string, string> = {
   zsh: "script.zsh",
 };
 
+// Tokenization and the resulting spans both run on the renderer thread.
+// Keep the complete plain source for large fences and minified lines.
+function withinHighlightLimits(source: string) {
+  if (source.length > 65_536) return false;
+  const lines = source.split("\n", 1201);
+  return lines.length <= 1200 && lines.every((line) => line.length <= 32_768);
+}
+
 export function MarkdownCode({
   source,
   language,
@@ -48,7 +56,13 @@ export function MarkdownCode({
   const [highlight, setHighlight] = useState<{ source: string; language: string; result: HighlightResult }>();
   useEffect(() => {
     // Wait for the message to finish; asynchronous highlighting must not compete with streaming updates.
-    if (streaming || incomplete || !code.supportsLanguage(language as HighlightOptions["language"])) return;
+    if (
+      streaming ||
+      incomplete ||
+      !code.supportsLanguage(language as HighlightOptions["language"]) ||
+      !withinHighlightLimits(source)
+    )
+      return;
     let active = true;
     const receive = (result: HighlightResult) => {
       if (active) setHighlight({ source, language, result });

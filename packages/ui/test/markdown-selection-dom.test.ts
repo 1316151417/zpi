@@ -1,7 +1,10 @@
+import { code } from "@streamdown/code";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Markdown } from "../src/components/Markdown.tsx";
+import { MarkdownContext } from "../src/components/MarkdownActions.tsx";
+import { MarkdownCode } from "../src/components/MarkdownCode.tsx";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -16,6 +19,36 @@ afterEach(async () => {
   document.getSelection()?.removeAllRanges();
   container.remove();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it("keeps oversized code readable and copyable without tokenizing it", async () => {
+  const highlight = vi.spyOn(code, "highlight").mockReturnValue(null);
+  const onCopy = vi.fn(async () => {});
+  for (const source of ["x++;\n".repeat(3500), "a,".repeat(17000), `${"x".repeat(80)}\n`.repeat(900)]) {
+    await act(async () => {
+      root.render(
+        createElement(
+          MarkdownContext.Provider,
+          { value: { streaming: false, onCopy } },
+          createElement(MarkdownCode, {
+            key: source.length,
+            source,
+            language: "typescript",
+            incomplete: false,
+          }),
+        ),
+      );
+    });
+    expect(container.querySelector("pre code")?.textContent).toBe(source);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="复制代码"]')?.click());
+    expect(onCopy).toHaveBeenLastCalledWith(source);
+  }
+  expect(highlight).not.toHaveBeenCalled();
+  await act(async () => {
+    root.render(createElement(MarkdownCode, { source: "x++;", language: "typescript", incomplete: false }));
+  });
+  expect(highlight).toHaveBeenCalledOnce();
 });
 
 it("preserves selected Markdown nodes across callback and workspace updates and uses current routing", async () => {
