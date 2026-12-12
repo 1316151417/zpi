@@ -27,7 +27,7 @@ import {
   isJsonObject,
 } from "../utils/transcript.ts";
 import { responsesCache } from "./responses-cache.ts";
-import { responsesEvents } from "./responses-events.ts";
+import { responsesError, responsesEvents } from "./responses-events.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 export function responsesInput(model: Model, context: TranscriptContext): ResponseInput {
@@ -272,6 +272,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       payload.store = false;
     }
     output.contextBreakdown = measureContextBreakdown(payload);
+    let responseHeaders: Headers | undefined;
     async function http(signal = options.signal) {
       const { data: chunks, response } = await retryProviderRequest<{
         data: readonly ResponseStreamEvent[] | AsyncIterable<ResponseStreamEvent>;
@@ -312,6 +313,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
           await abortable(response.body.cancel(signal.reason), signal);
         signal.throwIfAborted();
       }
+      responseHeaders = response.headers;
       return responsesEvents(chunks, response);
     }
     const session = options.responsesSession;
@@ -578,23 +580,9 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
           itemDone(event.item);
           break;
         case "error":
-          throw Object.assign(new Error(`OpenAI Responses: ${event.code ?? "error"}: ${event.message}`), {
-            code: event.code,
-          });
-        case "response.failed": {
-          const failure = event.response.error;
-          throw Object.assign(
-            new Error(
-              `OpenAI Responses: ${failure?.code ?? "failed"}: ${failure?.message ?? "Request failed"}`,
-            ),
-            {
-              code: failure?.code,
-              ...(model.auth === "chatgpt" && String(failure?.code) === "server_is_overloaded"
-                ? { error: failure }
-                : {}),
-            },
-          );
-        }
+          throw responsesError(event, responseHeaders);
+        case "response.failed":
+          throw responsesError(event.response.error, responseHeaders);
         case "response.incomplete":
         case "response.completed": {
           if (

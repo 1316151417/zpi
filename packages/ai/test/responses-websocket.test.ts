@@ -142,6 +142,27 @@ it.each([
   },
 );
 
+it.each(["response.failed", "error"])("keeps nested WebSocket retry advice for %s", async (type) => {
+  const error = {
+    code: "rate_limit_exceeded",
+    message: "Rate limit. Please try again in 7s.",
+    headers: { "Retry-After": "93" },
+  };
+  const f = await fixture(({ socket }) => {
+    const frame =
+      type === "error"
+        ? { type, status: 429, headers: { "x-request-id": "test" }, error }
+        : { type, response: { id: "failed", status: "failed", error } };
+    socket.send(JSON.stringify(frame));
+  });
+  const result = await f.run([user("first")]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorDetails: { code: error.code, retryable: true, retryAfterMs: 93000 },
+  });
+  expect(f.httpCalls()).toBe(0);
+});
+
 it.each([false, true])(
   "carries fast mode on WebSocket and resets continuation when switching to standard (subscription=%s)",
   async (subscription) => {

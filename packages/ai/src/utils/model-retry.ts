@@ -142,12 +142,12 @@ export function modelFailure(
   });
   const overload = model?.auth === "chatgpt" && codes[0] === "server_is_overloaded";
   const headerValues = records.map((r) => r.headers ?? r.responseHeaders).filter((value) => value != null);
-  // Responses can carry overload retry advice inside the error body, even on a live stream.
-  const headers = overload
-    ? headerValues.slice().reverse().map(errorHeaders)
-    : [errorHeaders(headerValues[0])];
+  // Advice can be nested inside a streaming error. For subscription overload the inner delay wins.
+  const headers = (overload ? headerValues.reverse() : headerValues).map(errorHeaders);
   const instructions = headers.map((value) => value.get("x-should-retry")?.trim().toLowerCase());
-  const shouldRetry = instructions.find((value) => value === "false" || value === "0") ?? instructions[0];
+  const shouldRetry =
+    instructions.find((value) => value === "false" || value === "0") ??
+    instructions.find((value) => value === "true");
   const retryAfterMs =
     shouldRetry === "false" || shouldRetry === "0"
       ? undefined

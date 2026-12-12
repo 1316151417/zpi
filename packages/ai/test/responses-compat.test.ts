@@ -229,6 +229,34 @@ it.each([
   expect(result.errorMessage).toContain(error);
 });
 
+it.each([
+  { advice: { "Retry-After": "93" }, http: {}, retryable: true, delay: 93000 },
+  { advice: {}, http: { "retry-after-ms": "300" }, retryable: true, delay: 300 },
+  { advice: { "x-should-retry": "false" }, http: { "retry-after": "10" }, retryable: false },
+  { advice: { "retry-after": "6" }, http: { "x-should-retry": "0" }, retryable: false },
+  { advice: { "x-should-retry": "true" }, http: {}, retryable: false, code: "insufficient_quota" },
+])(
+  "honors failed Responses retry advice $advice and HTTP headers $http",
+  async ({ advice, http, retryable, delay, code = "rate_limit_exceeded" }) => {
+    const error = {
+      code,
+      message: "Rate limit. Please try again in 7s.",
+      headers: { ...advice, "x-provider-private": "internal diagnostic" },
+    };
+    const failure = response([], "failed", { error });
+    for (const wire of [Response.json(failure), sse([{ type: "response.failed", response: failure }])]) {
+      for (const [key, value] of Object.entries(http)) wire.headers.set(key, value);
+      const result = await streamSimple(model, normalizeContext({ messages: [] }), {
+        apiKey: "fake",
+        fetch: async () => wire,
+      }).result();
+      expect(result).toMatchObject({ stopReason: "error", errorDetails: { code, retryable } });
+      expect(result.errorDetails?.retryAfterMs).toBe(delay);
+      expect(result.errorMessage).not.toContain("internal diagnostic");
+    }
+  },
+);
+
 it("separates reported cache writes from ordinary input and calculates their cost", async () => {
   const body = response([message("Answer")]);
   body.usage.input_tokens_details = {
