@@ -546,11 +546,17 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
   pendingSnapshots.set(id, []);
   const request = (async () => {
     try {
-      const [snapshot] = await Promise.all([
+      // Publishing a fallback view mounts the editor, which initializes an empty
+      // draft. Wait for the saved draft even when another request fails first.
+      const [history, draft, active] = await Promise.allSettled([
         window.zpi.getSessionSnapshot(id).then(unwrap),
         loadDraft(id),
         activation,
       ]);
+      if (draft.status === "rejected") throw draft.reason;
+      if (history.status === "rejected") throw history.reason;
+      if (active.status === "rejected") throw active.reason;
+      const snapshot = history.value;
       let view = snapshot.view,
         cursor = snapshot.historyCursor ?? null;
       try {
@@ -601,7 +607,7 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
       queue = queue.filter((event) => event.sessionId !== id);
       queueChars = queue.reduce((chars, event) => chars + streamEventChars(event), 0);
       pendingSnapshots.delete(id);
-      if (!useStore.getState().views.has(id)) {
+      if (draftLoaded.has(id) && !useStore.getState().views.has(id)) {
         const state = useStore.getState();
         useStore.setState({
           views: new Map(state.views).set(id, emptySession(id, state.sessions.get(id)?.title)),

@@ -570,6 +570,39 @@ it("snapshot failure replays both buffered and pending-frame events and allows a
   f.unsubscribe();
 });
 
+it.each(["getSessionSnapshot", "activateSession", "getDraft"] as const)(
+  "%s failure cannot expose an empty editor ahead of a saved draft",
+  async (failed) => {
+    const f = await setup();
+    vi.useFakeTimers();
+    const { id } = f.session;
+    const gate = deferred();
+    f.bridge.getDraft.mockImplementation(async () => {
+      await gate.promise;
+      return { ok: true, value: { text: "saved", revision: 9, selection: [2, 2], fileReferences: [] } };
+    });
+    f.bridge[failed].mockRejectedValueOnce(new Error("unavailable"));
+    const selecting = expect(f.store.selectSession(id)).rejects.toThrow("unavailable");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.store.useStore.getState().views.has(id)).toBe(false);
+    gate.resolve();
+    await selecting;
+    if (failed === "getDraft") await f.store.selectSession(id);
+    expect(f.store.useStore.getState().views.has(id)).toBe(true);
+    const draft = f.store.drafts.get(id);
+    if (!draft) throw new Error("missing draft");
+    expect(draft).toMatchObject({ text: "saved", selection: [2, 2] });
+    expect(f.bridge.saveDraft).not.toHaveBeenCalled();
+    f.store.drafts.set(id, { ...draft, text: "saved + edit" });
+    await f.beforeQuit();
+    expect(f.bridge.saveDraft).toHaveBeenCalledExactlyOnceWith(
+      id,
+      expect.objectContaining({ text: "saved + edit", revision: 10 }),
+    );
+    f.unsubscribe();
+  },
+);
+
 it("keeps the latest task selection when an earlier navigation waits for a draft save", async () => {
   const f = await setup();
   await f.store.selectSession(f.session.id);
