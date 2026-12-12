@@ -293,10 +293,14 @@ export class AgentSession {
     });
     const streamingTools = new StreamingToolJournal(manager, () => this.notifyLastEntry());
     this.agent.subscribe(async (event) => {
+      const owner = this.agent.signal;
       try {
         if (event.type === "tool_execution_start") this.performance.toolStart(event.toolCallId);
         if (event.type === "tool_execution_end") this.performance.toolEnd(event.toolCallId);
         await streamingTools.observe(event);
+        // A streamed tool's storage acknowledgement may finish after the
+        // cancellation drain. It no longer belongs to the current Agent run.
+        if (this.agent.signal !== owner) return;
         if (
           event.type === "message_end" &&
           event.message.role === "assistant" &&
@@ -316,6 +320,7 @@ export class AgentSession {
           this.notifyLastEntry();
         }
       } catch (e) {
+        if (this.agent.signal !== owner) throw e;
         this.fault = e instanceof Error ? e : new Error(String(e));
         this.agent.abort();
         throw this.fault;

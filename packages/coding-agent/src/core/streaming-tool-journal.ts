@@ -69,6 +69,7 @@ export class StreamingToolJournal {
         (block) => block.type === "toolCall" && block.id === call.id,
       );
       await this.manager.startAssistantTool(call, index === -1 ? undefined : index);
+      if (this.journal !== journal) return;
       if (!journal.assistant.content.some((c) => c.type === "toolCall" && c.id === call.id)) {
         journal.assistant.content.push(structuredClone(call));
         await this.save({ ...journal, assistant: { ...journal.assistant, content: [call] }, results: [] });
@@ -88,6 +89,7 @@ export class StreamingToolJournal {
         timestamp: Date.now(),
       };
       await this.manager.settleAssistantTool(result);
+      if (this.journal !== journal) return;
       const call = journal.assistant.content.find((c) => c.type === "toolCall" && c.id === event.toolCallId);
       await this.save({
         ...journal,
@@ -96,9 +98,11 @@ export class StreamingToolJournal {
       });
     }
     if (event.type === "turn_end") {
-      if (journal.assistant.content.length) await this.save({ id: journal.id, committed: true });
+      // Close before enqueueing the commit. A late tool acknowledgement must
+      // never append another record after this journal's terminal marker.
       this.journal = undefined;
       this.partial = undefined;
+      if (journal.assistant.content.length) await this.save({ id: journal.id, committed: true });
     }
   }
 }
