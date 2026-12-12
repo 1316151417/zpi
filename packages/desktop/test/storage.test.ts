@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
@@ -8,8 +8,21 @@ import { StateStore } from "../src/main/state-store.ts";
 import { SettingsStore } from "../src/main/storage.ts";
 import type { InterfacePreferences } from "../src/shared/bridge.ts";
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    existsSync: vi.fn(actual.existsSync),
+    readFileSync: vi.fn(actual.readFileSync),
+    rmSync: vi.fn(actual.rmSync),
+  };
+});
+
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  vi.mocked(existsSync).mockReset();
+  vi.mocked(readFileSync).mockReset();
+  vi.mocked(rmSync).mockReset();
   vi.restoreAllMocks();
   for (const close of cleanup.splice(0).reverse()) await close();
 });
@@ -261,6 +274,55 @@ it("restores credential bytes and public state when the database commit fails", 
   expect(store.snapshot("saved").apiKey).toBe("secret");
   expect(await readFile(join(f.dir, "credentials.enc"))).toEqual(credentials);
 });
+it.each(["credential access", "credential removal", "database commit"])(
+  "keeps settings and credential bytes in sync after losing encryption and failing %s",
+  async (failure) => {
+    const f = await fixture();
+    const store = f.open();
+    store.saveProvider(provider);
+    store.saveWebSearch({ provider: "deepseek", apiKey: "web-secret", enabled: true });
+    const previous = store.get();
+    const data = f.state.getSetting("app");
+    const path = join(f.dir, "credentials.enc");
+    const bytes = await readFile(path);
+    f.lock();
+    if (failure === "credential access") {
+      // A directory traversal error is indistinguishable from a missing file to existsSync.
+      vi.mocked(existsSync).mockReturnValueOnce(false);
+      vi.mocked(readFileSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error(failure), { code: "EACCES" });
+      });
+    } else if (failure === "credential removal") {
+      const real = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(rmSync).mockImplementation((file, options) => {
+        if (file === path) throw Object.assign(new Error(failure), { code: "EACCES" });
+        return real.rmSync(file, options);
+      });
+    } else {
+      vi.spyOn(f.state, "setSetting").mockImplementationOnce(() => {
+        throw new Error(failure);
+      });
+    }
+    expect(() =>
+      store.saveProvider({
+        ...provider,
+        name: "Replacement",
+        baseUrl: "https://other.example/v1",
+        apiKey: "replacement",
+      }),
+    ).toThrow(failure);
+    expect(store.get()).toEqual(previous);
+    expect(f.state.getSetting("app")).toEqual(data);
+    expect(await readFile(path)).toEqual(bytes);
+    expect((await readdir(f.dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    vi.mocked(existsSync).mockReset();
+    f.unlock();
+    const reopened = f.open();
+    expect(reopened.get()).toEqual(previous);
+    expect(reopened.snapshot("saved").apiKey).toBe("secret");
+    expect(reopened.getWebSearchApiKey()).toBe("web-secret");
+  },
+);
 it("does not close an injected shared database", async () => {
   const f = await fixture();
   f.open().close();

@@ -567,7 +567,6 @@ export class SettingsStore {
     if (this.unreadCredentials) throw new Error("configuration: 保存的凭据尚未解锁");
     const encrypted = this.encryption.isEncryptionAvailable();
     this.writeConfiguration(data, encrypted ? credentials : undefined, webApiKey);
-    if (!encrypted) rmSync(join(this.dir, "credentials.enc"), { force: true });
     this.data = data;
     this.credentials = credentials;
     this.webApiKey = webApiKey;
@@ -578,36 +577,38 @@ export class SettingsStore {
     credentials?: Record<string, Credentials>,
     webApiKey = this.webApiKey,
   ): void {
-    // Credential-only updates reuse this.data; rotated tokens must not depend on an unchanged DB write.
-    if (!credentials) {
-      if (data !== this.data) this.state.setSetting("app", data);
-      return;
-    }
-    // Preserve the encrypted-file contract; restore its bytes if the database commit fails.
-    const encrypted = this.encryption.encryptString(
-      JSON.stringify({ version: 4, providers: credentials, webSearch: { apiKey: webApiKey } }),
-    );
-    mkdirSync(this.dir, { recursive: true });
+    const encrypted =
+      credentials &&
+      this.encryption.encryptString(
+        JSON.stringify({ version: 4, providers: credentials, webSearch: { apiKey: webApiKey } }),
+      );
     const creds = join(this.dir, "credentials.enc");
-    const token = randomUUID(),
-      credsTemp = `${creds}.${token}.tmp`;
-    const previous = existsSync(creds) ? readFileSync(creds) : undefined;
-    let replaced = false;
+    let previous: Buffer | undefined;
     try {
-      writeFileSync(credsTemp, encrypted, { mode: 0o600 });
-      renameSync(credsTemp, creds);
-      replaced = true;
+      previous = readFileSync(creds);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const replace = (bytes: Buffer | undefined) => {
+      if (!bytes) return rmSync(creds, { force: true });
+      mkdirSync(this.dir, { recursive: true });
+      const temporary = `${creds}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, bytes, { mode: 0o600 });
+        renameSync(temporary, creds);
+      } catch (error) {
+        rmSync(temporary, { force: true });
+        throw error;
+      }
+    };
+    // Removing a previously saved key must succeed before publishing a changed endpoint.
+    if (encrypted || previous) replace(encrypted);
+    try {
+      // Credential-only updates must not depend on an unchanged DB write.
       if (data !== this.data) this.state.setSetting("app", data);
     } catch (error) {
-      if (replaced) {
-        if (previous) {
-          writeFileSync(credsTemp, previous, { mode: 0o600 });
-          renameSync(credsTemp, creds);
-        } else rmSync(creds, { force: true });
-      }
+      if (encrypted || previous) replace(previous);
       throw error;
-    } finally {
-      rmSync(credsTemp, { force: true });
     }
   }
   private validateData(data: SettingsData): void {
