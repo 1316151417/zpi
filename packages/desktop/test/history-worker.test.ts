@@ -285,6 +285,43 @@ it("retains inherited usage without indexing the assistant body and clears it at
   expect(() => inherited.next()).toThrow(/Stale/);
 });
 
+it("repairs only the local projection of a side chat and leaves a healthy reopen read-only", async () => {
+  const { storage, index, dir } = await fixture();
+  await index.appendAsync(entry("parent"));
+  const { source } = await index.prepareForkAsync(index.snapshot(), "selection_side_chat");
+  const child = await storage.open(
+    "",
+    undefined,
+    { ...index.getHeader(), id: "child" },
+    "task",
+    "selection_side_chat",
+    { source, parentId: "task", commandId: "fork" },
+  );
+  const parent = child.getTail(child.snapshot())?.entry.id;
+  if (!parent) throw new Error("Missing shared prefix");
+  await child.appendAsync(entry("local", parent));
+  await child.appendAsync(entry("next", "local"));
+  const before = child.page();
+  expect(before.entries.map((row) => row.id)).toEqual(["local", "next"]);
+  const db = new DatabaseSync(join(dir, "history.sqlite"));
+  cleanup.push(() => db.close());
+  db.prepare("delete from transcript_entries where path=? and entry_id='local'").run(child.key);
+  await child.load();
+  expect(child.page()).toEqual(before);
+  expect([...child.readRange(1, 3, child.snapshot())].map((row) => row.entry.id)).toEqual([
+    parent,
+    "local",
+    "next",
+  ]);
+  expect([...child.readReverse(child.snapshot())].map((row) => row.entry.id)).toEqual(["next", "local"]);
+  expect(index.page().entries.map((row) => row.id)).toEqual(["parent"]);
+  db.exec(
+    "create trigger reject_rebuild before delete on transcript_entries begin select raise(abort,'unnecessary rebuild'); end",
+  );
+  await child.load();
+  expect(child.page()).toEqual(before);
+});
+
 it("pins only the selected prefix and rolls back a failed child creation", async () => {
   const { storage, index } = await fixture();
   const body = "private payload ".repeat(20_000);

@@ -180,6 +180,42 @@ it("rebuilds only derived tables and catches up an unindexed durable tail", asyn
   expect(rebuilt.snapshot().endSeq).toBe(2);
   expect(rebuilt.getTail(rebuilt.snapshot())?.entry.id).toBe("e2");
 });
+it.each([1, 2])("repairs missing projection row %i despite an intact tail and watermark", async (seq) => {
+  const { db, index, path, append } = fixture();
+  for (const content of ["first", "middle", "last"])
+    append({ type: "message", message: { role: "user", content, timestamp: 1 } });
+  const bytes = readHistory(path);
+  const page = index.page();
+  const snapshot = index.snapshot();
+  const all = [...index.readRange(1, 3, snapshot)];
+  db.prepare("DELETE FROM transcript_entries WHERE path=? AND seq=?").run(index.key, seq);
+  const repaired = new HistoryIndex(path, db);
+  await repaired.load();
+  expect(repaired.page()).toEqual(page);
+  expect([...repaired.readRange(1, 3, snapshot)]).toEqual(all);
+  expect(readHistory(path)).toEqual(bytes);
+  repaired.close();
+  const writes = () => db.prepare("SELECT total_changes() AS n").get()?.n;
+  const before = writes();
+  const warm = new HistoryIndex(path, db);
+  await warm.load();
+  expect(writes()).toBe(before);
+  expect(warm.readBytes).toBe(0);
+  expect(warm.page()).toEqual(page);
+  warm.close();
+});
+
+it.each([1, 2, 3])("refuses to skip missing row %i or return a stalled history cursor", (seq) => {
+  const { db, index, append } = fixture();
+  for (const content of ["first", "middle", "last"])
+    append({ type: "message", message: { role: "user", content, timestamp: 1 } });
+  db.prepare("DELETE FROM transcript_entries WHERE path=? AND seq=?").run(index.key, seq);
+  expect(() => index.page(seq + 1)).toThrow(/boundary mismatch/);
+  expect(() => [...index.readRange(1, 3, index.snapshot())]).toThrow(/boundary mismatch/);
+  expect(() => [...index.readReverse(index.snapshot())]).toThrow(/boundary mismatch/);
+  expect(index.page(seq + 1, 1, seq)).toEqual({ entries: [], cursor: null, calls: 0 });
+});
+
 it("searches complete long histories and rebuilds truncated search projections only once", async () => {
   const { db, path, index, append } = fixture();
   append({

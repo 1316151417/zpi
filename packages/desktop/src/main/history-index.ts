@@ -368,7 +368,14 @@ export class HistoryIndex implements TranscriptStore {
         cached.seq === (tail?.seq ?? hiddenEndSeq) &&
         Number(cached.seq) <= snapshot.endSeq &&
         cached.parent_id === (tail?.entry_id ?? boundary?.id ?? null) &&
-        cached.size === (tail ? Number(tail.offset) + Number(tail.length) : baseSize);
+        cached.size === (tail ? Number(tail.offset) + Number(tail.length) : baseSize) &&
+        // The tail can survive a gap. Count only the local keys on the covering (path,seq) index.
+        this.one(
+          "SELECT COUNT(*) AS n FROM transcript_entries WHERE path=? AND seq>? AND seq<=?",
+          hiddenEndSeq,
+          Number(cached.seq),
+        )?.n ===
+          Number(cached.seq) - hiddenEndSeq;
       if (current) {
         this.seq = Number(cached.seq);
         this.currentRun = String(cached.current_run);
@@ -948,7 +955,7 @@ export class HistoryIndex implements TranscriptStore {
     );
   }
   readReverse(snapshot: TranscriptSnapshot) {
-    return this.indexedRange(1, snapshot.endSeq, snapshot, true);
+    return this.indexedRange(this.data.hiddenEndSeq + 1, snapshot.endSeq, snapshot, true);
   }
   private *indexedRange(
     start: number,
@@ -965,6 +972,12 @@ export class HistoryIndex implements TranscriptStore {
     while (start <= end) {
       this.check(snapshot);
       const rows = this.all(sql, start, end, ...(types ?? []));
+      if (!types) {
+        const first = reverse ? end : start;
+        const last = reverse ? end - rows.length + 1 : start + rows.length - 1;
+        if (rows[0]?.seq !== first || rows.at(-1)?.seq !== last)
+          throw new Error("storage: Session index boundary mismatch");
+      }
       if (!rows.length) return;
       let bytes = 0;
       for (const [i, row] of rows.entries()) {
@@ -1148,14 +1161,17 @@ export class HistoryIndex implements TranscriptStore {
       LEFT JOIN transcript_calls c USING(path,seq) WHERE e.path=? AND e.seq<? AND e.seq>? ORDER BY e.seq DESC`);
     for (const value of rows.iterate(this.key, before, after)) {
       const row = value as Row;
+      if (row.seq !== before - selected.length - 1)
+        throw new Error("storage: Session index boundary mismatch");
       if (selected.length && bytes + Number(row.length) > pageByteLimit) break;
       selected.push(row);
       bytes += Number(row.length);
       if (row.call_seq !== null && ++calls >= count) break;
     }
+    if (!selected.length) throw new Error("storage: Session index boundary mismatch");
     selected.reverse();
     const entries = this.readIndexedBatch(selected, this.snapshot()).map(({ entry }) => entry);
-    const first = Number(selected[0]?.seq ?? before);
+    const first = Number(selected[0].seq);
     // Prefix the enclosing run for UI grouping, without reading its complete body.
     const offset = selected[0]?.offset;
     if (offset !== undefined) {
