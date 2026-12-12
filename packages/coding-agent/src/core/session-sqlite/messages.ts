@@ -734,15 +734,22 @@ export function readMessage(
         (a.part.blockIndex ?? a.sequence ?? -Infinity) - (b.part.blockIndex ?? b.sequence ?? -Infinity) ||
         Number(a.sequence === null) - Number(b.sequence === null),
     );
-  const content = blocks.map(({ part }) => decodePart(part));
-  if (ref.role !== "assistant")
+  if (ref.role !== "assistant") {
+    // Even an empty string has one text part. Only multipart inputs can have an empty prefix.
+    const first = blocks[0]?.part;
+    if (ref.stringContent && (blocks.length !== 1 || first.type !== "text" || typeof first.text !== "string"))
+      throw new Error(`Missing or invalid text part for transcript message ${ref.messageId}`);
     return {
       role: ref.role,
       ...data.zpi,
       timestamp: data.time.created,
-      content: ref.stringContent ? ((content[0] as TextContent | undefined)?.text ?? "") : content,
+      content: ref.stringContent ? first.text : blocks.map(({ part }) => decodePart(part)),
     } as Message;
-  return decodeAssistant(data, content);
+  }
+  return decodeAssistant(
+    data,
+    blocks.map(({ part }) => decodePart(part)),
+  );
 }
 
 export function decodeAssistant(data: MessageData, content: Block[]): AssistantMessage {

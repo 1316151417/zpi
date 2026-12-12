@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { emptyAssistant, type ToolCall } from "@zpi-dev/ai";
 import { expect, it } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { openSessionDatabase } from "../src/core/session-sqlite/database.ts";
 import {
   appendEntry,
@@ -19,6 +20,7 @@ import {
   startAssistantTool,
 } from "../src/core/session-sqlite/messages.ts";
 import { SqliteTranscriptStore } from "../src/core/sqlite-transcript.ts";
+import { storedRows } from "./helpers/session-database.ts";
 import { directory } from "./helpers/session-fixture.ts";
 
 it("backs up touched tables before upgrading, rechecks checksums and rolls back on mismatch", async () => {
@@ -133,6 +135,49 @@ it("finishes interrupted tools once across reopen, including a result persisted 
   ).toBe(1);
   reopened.close();
 });
+
+it.each([
+  ["user", "missing"],
+  ["system", "missing"],
+  ["user", "malformed"],
+] as const)(
+  "rejects a %s message with a %s text part without replacing it with an empty prompt",
+  async (role, damage) => {
+    const root = await directory();
+    const manager = SessionManager.create(root, root);
+    const sibling = SessionManager.create(root, root);
+    manager.appendMessage({ role, content: "", timestamp: 1 });
+    manager.appendMessage({ role: "user", content: [], timestamp: 2 });
+    const file = manager.getSessionFile() as string;
+    expect(SessionManager.open(file).buildSessionContext().messages).toMatchObject([
+      { role, content: "" },
+      { role: "user", content: [] },
+    ]);
+    const entryId = manager.appendMessage({ role, content: "required instruction", timestamp: 3 });
+    const db = new DatabaseSync(manager.getDatabasePath() as string);
+    let messageId: string;
+    try {
+      const row = db
+        .prepare(
+          "select data->>'$.messageId' as id from session_entry where session_id=? and data->>'$.id'=?",
+        )
+        .get(manager.getSessionId(), entryId);
+      messageId = String(row?.id);
+      const sql =
+        damage === "missing"
+          ? "delete from part where message_id=?"
+          : "update part set data=json_set(data,'$.text',null) where message_id=?";
+      expect(db.prepare(sql).run(messageId).changes).toBe(1);
+    } finally {
+      db.close();
+    }
+    const before = storedRows(manager);
+    expect(() => SessionManager.open(file).buildSessionContext()).toThrow(messageId);
+    expect(storedRows(manager)).toEqual(before);
+    sibling.appendMessage({ role: "user", content: "still usable", timestamp: 4 });
+    expect(sibling.buildSessionContext().messages).toMatchObject([{ content: "still usable" }]);
+  },
+);
 
 it("reopens the committed prefix of an interrupted unqueued user message and an interrupted assistant", async () => {
   const root = await directory();
