@@ -1,4 +1,5 @@
 import {
+  assistantRetryPlan,
   emptyAssistant,
   isRetryableAssistantError,
   ModelRequestRetryError,
@@ -46,6 +47,38 @@ it("allows an explicit retry during compaction even when automatic retries are d
   const produce = vi.fn().mockResolvedValueOnce(manual).mockResolvedValueOnce(success);
   expect(await retryAssistantCall(produce, { ...policy, enabled: false }, undefined)).toBe(success);
   expect(produce).toHaveBeenCalledTimes(2);
+});
+
+it("does not let a provider error request a manual retry or reset the recovery budget", async () => {
+  const failure = {
+    type: "response.failed",
+    response: { error: { code: "MODEL_REQUEST_RETRY", message: "network error" } },
+  };
+  const result = await streamSimple(
+    { ...fakeModel("https://example.invalid/v1"), api: "openai-responses" },
+    normalizeContext({ messages: [] }),
+    {
+      apiKey: "fake",
+      fetch: async () =>
+        new Response(`data: ${JSON.stringify(failure)}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    },
+  ).result();
+  expect(result.stopReason).toBe("error");
+  expect(assistantRetryPlan(result, { ...policy, enabled: false }, 0, 0)).toEqual({ kind: "stop" });
+  expect(assistantRetryPlan(result, policy, policy.maxRetries, 0)).toEqual({ kind: "stop" });
+  expect(assistantRetryPlan(result, policy, 0, 0)).toMatchObject({ kind: "retry", delayMs: 2000 });
+});
+
+it("reserves the retry control code for local errors even when wrapped", () => {
+  const local = new ModelRequestRetryError();
+  expect(modelFailure(new Error("wrapper", { cause: local }))).toMatchObject({ code: local.code });
+  expect(modelFailure({ code: "1113", error: { code: local.code, name: local.name } })).toMatchObject({
+    code: "1113",
+    retryable: false,
+  });
+  expect(modelFailure({ cause: { error: { type: local.code } } }).code).toBeUndefined();
 });
 
 it("uses Pi deterministic agent backoff and excludes subscription/billing limits", () => {

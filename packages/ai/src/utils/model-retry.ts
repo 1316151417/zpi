@@ -1,6 +1,7 @@
 // Structured error details adapted from ZCode failure-classifier.ts (Apache-2.0).
 // Retry decisions use Pi utils/retry.ts. See licenses/third-party-notices.txt.
 import type { Model, ModelFailure } from "../types.ts";
+import { ModelRequestRetryError } from "./stream-idle-timeout.ts";
 
 const TERMINAL_CODES = new Set([
   "MODEL_RECOVERY_DEADLINE",
@@ -131,9 +132,11 @@ export function modelFailure(
     | undefined;
   const codes = records.flatMap((r) => {
     const body = record(r.error);
-    return [r.code, body.code, body.type].flatMap((v) =>
-      typeof v === "string" || typeof v === "number" ? [String(v)] : [],
-    );
+    return [r.code, body.code, body.type].flatMap((v) => {
+      // Only a local retry request can bypass automatic retry limits and backoff.
+      if (v === "MODEL_REQUEST_RETRY" && !(r instanceof ModelRequestRetryError)) return [];
+      return typeof v === "string" || typeof v === "number" ? [String(v)] : [];
+    });
   });
   const overload = model?.auth === "chatgpt" && codes[0] === "server_is_overloaded";
   const headerValues = records.map((r) => r.headers ?? r.responseHeaders).filter((value) => value != null);
