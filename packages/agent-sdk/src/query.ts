@@ -252,9 +252,8 @@ class AgentQuery implements Query {
       if (options.agent && !Object.hasOwn(options.agents, options.agent))
         throw new Error(`Unknown agent: ${options.agent}`);
       const primary = options.agent ? options.agents[options.agent] : undefined;
-      const callerTools = Array.isArray(options.tools) ? options.tools : undefined;
-      const selection =
-        primary?.tools?.filter((name) => !callerTools || callerTools.includes(name)) ?? callerTools;
+      // Explicit agent tools replace the default selection. Both sets of deny rules still apply.
+      const selection = primary?.tools ?? (Array.isArray(options.tools) ? options.tools : undefined);
       if (primary) {
         options.disallowedTools = [...(options.disallowedTools ?? []), ...(primary.disallowedTools ?? [])];
         if (primary.maxTurns !== undefined)

@@ -341,7 +341,7 @@ function structuredOptions(options: Options, url: string): Options {
   };
 }
 
-async function requestTool(options: Options, name: string, input: Record<string, unknown>) {
+async function requestTool(options: Options, name: string, input: Record<string, unknown>, tools = [name]) {
   const server = await fakeServer((_, response, index) => {
     if (index === 0) {
       send(
@@ -364,7 +364,7 @@ async function requestTool(options: Options, name: string, input: Record<string,
     }
   });
   cleanup.push(() => server.close());
-  return collect({ ...structuredOptions(options, server.url), tools: [name] });
+  return collect({ ...structuredOptions(options, server.url), tools });
 }
 
 test.each([
@@ -929,6 +929,57 @@ test("a configured agent executes a real isolated child query", async () => {
   );
 });
 
+test.each([true, false])(
+  "child tools follow the delegated selection and both deny lists (explicit=%s)",
+  async (explicit) => {
+    const f = await fixture();
+    const execute = vi.fn(() => "child counted");
+    const count = defineTool({ name: "Count", description: "Count", parameters: Type.Object({}), execute });
+    const selections: string[][] = [];
+    const server = await fakeServer((body, response, index) => {
+      const tools = body.tools as { function: { name: string } }[] | undefined;
+      selections.push(tools?.map((tool) => tool.function.name).sort() ?? []);
+      if (index <= 1) {
+        const call =
+          index === 0
+            ? {
+                name: "Agent",
+                arguments: JSON.stringify({ description: "Run", subagent_type: "worker", prompt: "Count" }),
+              }
+            : { name: "Count", arguments: "{}" };
+        send(
+          response,
+          chunk({ tool_calls: [{ index: 0, id: call.name, type: "function", function: call }] }),
+        );
+        done(response, "tool_calls");
+      } else {
+        send(response, chunk({ content: index === 2 ? "Child done" : "Parent done" }));
+        done(response);
+      }
+    });
+    cleanup.push(() => server.close());
+    const options = structuredOptions(f.options, server.url);
+    const messages = await collect({
+      ...options,
+      tools: explicit ? ["Agent"] : ["Agent", "Count", "Read", "Edit", "Write"],
+      disallowedTools: ["Write"],
+      agents: {
+        worker: {
+          description: "Worker",
+          prompt: "Worker only",
+          tools: explicit ? ["Count", "Read", "Edit", "Write"] : undefined,
+          disallowedTools: ["Edit"],
+        },
+      },
+      zpi: { ...options.zpi, customTools: [count] },
+    });
+    const parent = explicit ? ["Agent"] : ["Agent", "Count", "Edit", "Read"];
+    expect(selections).toEqual([parent, ["Count", "Read"], ["Count", "Read"], parent]);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(result(messages)).toMatchObject({ subtype: "success", result: "Parent done" });
+  },
+);
+
 test("tools can be denied and file checkpoints restore changes without touching external edits", async () => {
   const f = await fixture();
   await writeFile(join(f.dir, "checkpoint.txt"), "original");
@@ -1093,40 +1144,49 @@ test.each([
   expect(result(messages)).toMatchObject({ subtype: "error_max_turns", num_turns: 1 });
 });
 
-test("the primary agent cannot enlarge the caller's tool or skill selection", async () => {
+test("primary tools override the default selection while both deny lists and skill limits apply", async () => {
   const f = await fixture();
-  const messages = await collect({
-    ...f.options,
-    tools: ["Read", "Edit", "Skill"],
-    skills: ["shared", "caller"],
-    disallowedTools: ["Edit"],
-    agent: "limited",
-    agents: {
-      limited: {
-        description: "Limited",
-        prompt: "One",
-        tools: ["Read", "Write", "Edit", "Skill"],
-        skills: ["shared", "agent"],
+  const execute = vi.fn(() => "counted");
+  const count = defineTool({ name: "Count", description: "Count", parameters: Type.Object({}), execute });
+  const messages = await requestTool(
+    {
+      ...f.options,
+      skills: ["shared", "caller"],
+      disallowedTools: ["Edit"],
+      agent: "limited",
+      agents: {
+        limited: {
+          description: "Limited",
+          prompt: "One",
+          tools: ["Count", "Read", "Write", "Edit", "Skill"],
+          disallowedTools: ["Write"],
+          skills: ["shared", "agent"],
+        },
+      },
+      zpi: {
+        ...f.options.zpi,
+        customTools: [count],
+        plugins: [
+          {
+            id: "catalog",
+            version: "1",
+            skills: ["shared", "caller", "agent"].map((name) => ({
+              name,
+              description: name,
+              path: "/virtual/SKILL.md",
+              baseDir: "/virtual",
+              body: name,
+            })),
+          },
+        ],
       },
     },
-    zpi: {
-      ...f.options.zpi,
-      plugins: [
-        {
-          id: "catalog",
-          version: "1",
-          skills: ["shared", "caller", "agent"].map((name) => ({
-            name,
-            description: name,
-            path: "/virtual/SKILL.md",
-            baseDir: "/virtual",
-            body: name,
-          })),
-        },
-      ],
-    },
-  });
-  expect(messages[0]).toMatchObject({ tools: ["Read", "Skill"], skills: ["shared"] });
+    "Count",
+    {},
+    ["Read", "Edit", "Skill"],
+  );
+  expect(execute).toHaveBeenCalledOnce();
+  expect(messages[0]).toMatchObject({ tools: ["Count", "Read", "Skill"], skills: ["shared"] });
 });
 
 test.each(["shared", "hidden"])(
