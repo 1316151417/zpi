@@ -1,6 +1,11 @@
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertSupportedOptions } from "@zpi-dev/ai";
-import { type HookRegistration, resolveReadPathAsync, resolveToCwd } from "@zpi-dev/coding-agent";
+import {
+  type HookRegistration,
+  resolveFileIdentity,
+  resolveReadPathAsync,
+  resolveToCwd,
+} from "@zpi-dev/coding-agent";
 import type { Options, SDKPermissionDenial } from "./types.ts";
 
 interface Rule {
@@ -25,6 +30,27 @@ function glob(text: string, pattern: string): boolean {
 function fileTool(name: string): boolean {
   return name === "Read" || name === "Write" || name === "Edit";
 }
+
+async function deniedFileAlias(rules: Rule[], name: string, path: string, cwd: string): Promise<boolean> {
+  let target: Awaited<ReturnType<typeof resolveFileIdentity>> | undefined;
+  for (const rule of rules) {
+    if (!rule.argument || !glob(name, rule.name)) continue;
+    target ??= await resolveFileIdentity(path);
+    const pattern = resolveToCwd(rule.argument, cwd);
+    const wildcard = pattern.search(/[*?]/);
+    if (wildcard < 0) {
+      const denied = await resolveFileIdentity(pattern);
+      if (target.path === denied.path || (target.inode && target.inode === denied.inode)) return true;
+    } else {
+      // Resolve the literal directory prefix without enumerating files or following a literal "*" file.
+      const prefix = dirname(pattern.slice(0, wildcard + 1));
+      const directory = await resolveFileIdentity(prefix);
+      if (glob(target.path, join(directory.path, relative(prefix, pattern)))) return true;
+    }
+  }
+  return false;
+}
+
 export function matchesRule(rule: Rule, name: string, input: Record<string, unknown>, cwd: string): boolean {
   if (!glob(name, rule.name)) return false;
   if (rule.argument === undefined) return true;
@@ -61,19 +87,22 @@ export function permissionHooks(
       const { toolName, cwd } = event;
       const input = event.toolInput as Record<string, unknown>;
       const targets = [input];
+      let nativePath: string | undefined;
       if (
         fileTool(toolName) &&
         typeof input.file_path === "string" &&
         qualified.some((rule) => glob(toolName, rule.name))
       ) {
-        const file_path =
+        nativePath =
           toolName === "Read"
             ? await resolveReadPathAsync(input.file_path, cwd)
             : resolveToCwd(input.file_path, cwd);
-        targets.push({ file_path });
+        targets.push({ file_path: nativePath });
       }
       // Never extend an automatic approval to a different native target.
-      const denied = targets.some((target) => deny.some((rule) => matchesRule(rule, toolName, target, cwd)));
+      const denied =
+        targets.some((target) => deny.some((rule) => matchesRule(rule, toolName, target, cwd))) ||
+        (nativePath !== undefined && (await deniedFileAlias(deny, toolName, nativePath, cwd)));
       const allowed =
         final || targets.every((target) => allow.some((rule) => matchesRule(rule, toolName, target, cwd)));
       try {

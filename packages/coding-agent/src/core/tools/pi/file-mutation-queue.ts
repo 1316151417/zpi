@@ -74,6 +74,13 @@ async function getMutationQueueKeys(filePath: string, includeIdentity = true): P
   }
 }
 
+/** Use the same path and file identity for local permission checks and mutation locking. */
+export async function resolveFileIdentity(filePath: string): Promise<{ path: string; inode?: string }> {
+  const keys = await getMutationQueueKeys(filePath);
+  if (!keys) throw new Error(`File target is not valid UTF-8: ${filePath}`);
+  return { path: keys[0], inode: keys[1] };
+}
+
 export interface MutationTarget {
   path: string;
   check(): Promise<void>;
