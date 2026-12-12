@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import OpenAI from "openai";
 import type {
   ResponseCreateParamsStreaming,
@@ -320,9 +321,20 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
     events.push({ type: "start", partial: output });
     const blocks = new Map<string, number>();
     const thinkingParts = new Map<string, string[]>();
-    const args = new Map<string, string>();
     const ended = new Set<string>();
-    const invalidToolInputs = new Map<string, unknown>();
+    const callIds = new Set<string>();
+    const inputs = new Map<
+      string,
+      { text: string; final?: ToolCall["arguments"]; done?: boolean; error?: Error }
+    >();
+    function toolInput(itemId: string) {
+      let input = inputs.get(itemId);
+      if (!input) {
+        input = { text: "" };
+        inputs.set(itemId, input);
+      }
+      return input;
+    }
     const contentKey = (itemId: string, index: number) => `${itemId}:${index}`;
     function append(key: string, type: "text" | "thinking", delta: string) {
       let index = blocks.get(key);
@@ -388,43 +400,94 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
         return;
       }
       if (item.type !== "function_call") return;
-      if (!item.id) throw new Error("Incomplete tool call item ID");
-      if (blocks.has(item.id)) return;
+      if (
+        typeof item.id !== "string" ||
+        !item.id.trim() ||
+        item.id.includes("|") ||
+        typeof item.call_id !== "string" ||
+        !item.call_id.trim() ||
+        item.call_id.includes("|") ||
+        typeof item.name !== "string" ||
+        !item.name.trim() ||
+        (item.namespace != null && typeof item.namespace !== "string")
+      )
+        throw new Error("Incomplete tool call identity");
+      const id = `${item.call_id}|${item.id}`;
+      const existing = blocks.get(item.id);
+      if (existing !== undefined) {
+        const block = output.content[existing];
+        if (
+          block.type !== "toolCall" ||
+          block.id !== id ||
+          block.name !== item.name ||
+          (block.namespace && item.namespace && block.namespace !== item.namespace)
+        )
+          throw new Error("Conflicting tool call identity");
+        if (item.namespace && !block.namespace) block.namespace = item.namespace;
+        return;
+      }
+      // Results are addressed by call_id alone, even though local history also retains the item ID.
+      if (callIds.has(item.call_id)) throw new Error("Duplicate tool call ID");
+      callIds.add(item.call_id);
       const call: ToolCall = {
         type: "toolCall",
-        id: `${item.call_id}|${item.id}`,
+        id,
         name: item.name,
         arguments: {},
         ...(item.namespace ? { namespace: item.namespace } : {}),
       };
       blocks.set(item.id, output.content.length);
-      args.set(item.id, item.arguments ?? "");
+      if (typeof item.arguments === "string") toolInput(item.id).text ||= item.arguments;
       output.content.push(call);
       events.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
+    }
+    // arguments.done and output_item.done may arrive in either order. Only the latter
+    // authorizes closing the item, and repeated final declarations must agree.
+    function finishToolCall(itemId: string, text: string) {
+      const input = toolInput(itemId);
+      if (input.error) return;
+      if (text !== undefined && typeof text !== "string") {
+        input.error = new Error("Invalid tool call arguments");
+        return;
+      }
+      if (text && (!input.final || text !== input.text)) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          // A truncated item may precede response.incomplete with max_output_tokens.
+          input.error = new Error("Invalid tool call arguments");
+          return;
+        }
+        if (!isJsonObject(parsed) || (input.final && !isDeepStrictEqual(input.final, parsed))) {
+          input.error = new Error("Invalid or conflicting tool call arguments");
+          return;
+        }
+        if (!input.final && text !== input.text) events.generated();
+        input.text = text;
+        input.final = parsed;
+      }
+      if (!input.done || !input.final || ended.has(itemId)) return;
+      const index = blocks.get(itemId);
+      if (index === undefined) throw new Error("Incomplete tool call");
+      const block = output.content[index];
+      if (block.type !== "toolCall") throw new Error("Conflicting tool call identity");
+      block.arguments = input.final;
+      complete.add(block);
+      ended.add(itemId);
+      events.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: output });
     }
     function itemDone(item: ResponseOutputItem) {
       if (item.type === "function_call") {
         if (!item.id) throw new Error("Incomplete tool call item ID");
         itemAdded(item);
-        if (ended.has(item.id)) return;
-        const index = blocks.get(item.id);
-        if (index === undefined) throw new Error("Incomplete tool call");
-        const block = output.content[index];
-        if (item.arguments && item.arguments !== args.get(item.id)) events.generated();
-        try {
-          const argumentsValue: unknown = JSON.parse(item.arguments || args.get(item.id) || "{}");
-          if (block.type !== "toolCall" || !item.call_id || !item.name || !isJsonObject(argumentsValue))
-            throw new Error("Incomplete tool call");
-          block.arguments = argumentsValue;
-        } catch (error) {
-          // Item completion precedes response.incomplete; wait for the terminal reason before failing.
-          invalidToolInputs.set(item.id, error);
+        const input = toolInput(item.id);
+        if (item.status !== undefined && item.status !== "completed") {
+          input.error = new Error("Incomplete tool call");
           return;
         }
-        invalidToolInputs.delete(item.id);
-        complete.add(block);
-        ended.add(item.id);
-        events.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: output });
+        input.done = true;
+        finishToolCall(item.id, item.arguments);
       } else if (item.type === "reasoning") {
         itemAdded(item);
         const parts = item.summary.length ? item.summary : (item.content ?? []);
@@ -492,12 +555,17 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
           updateThinkingPart(event.item_id, event.content_index, event.text);
           break;
         case "response.function_call_arguments.delta": {
-          args.set(event.item_id, (args.get(event.item_id) ?? "") + event.delta);
+          const input = toolInput(event.item_id);
+          if (input.final) break;
+          input.text += event.delta;
           const index = blocks.get(event.item_id);
           if (index !== undefined)
             events.push({ type: "toolcall_delta", contentIndex: index, delta: event.delta, partial: output });
           break;
         }
+        case "response.function_call_arguments.done":
+          finishToolCall(event.item_id, event.arguments);
+          break;
         case "response.output_item.done":
           itemDone(event.item);
           break;
@@ -522,6 +590,12 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
         case "response.incomplete":
         case "response.completed": {
           if (
+            event.type === "response.completed" &&
+            event.response.status !== undefined &&
+            event.response.status !== "completed"
+          )
+            throw new Error("Conflicting OpenAI Responses completion status");
+          if (
             event.type === "response.incomplete" &&
             event.response.incomplete_details?.reason !== "max_output_tokens"
           )
@@ -529,6 +603,11 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
               `OpenAI Responses incomplete: ${event.response.incomplete_details?.reason ?? "unknown"}`,
             );
           for (const item of event.response.output) itemDone(item);
+          let invalidInput: Error | undefined;
+          for (const [id, input] of inputs) {
+            if (input.done && !input.final) finishToolCall(id, input.text || "{}");
+            invalidInput ??= input.error;
+          }
           const usage = event.response.usage;
           if (usage) {
             const cached = usage.input_tokens_details?.cached_tokens ?? 0;
@@ -553,6 +632,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
           output.responseId = event.response.id;
           output.responseModel = event.response.model;
           output.rawStopReason = event.response.status;
+          if (invalidInput && event.type !== "response.incomplete") throw invalidInput;
           output.stopReason =
             event.type === "response.incomplete" ? "length" : complete.size ? "toolUse" : "stop";
           terminal = true;
@@ -563,8 +643,6 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
     }
     if (options.signal?.aborted) throw new Error("Request aborted");
     if (!terminal) throw new Error("Stream ended without response.completed");
-    if (invalidToolInputs.size && output.stopReason !== "length")
-      throw invalidToolInputs.values().next().value;
     for (const key of blocks.keys()) close(key);
     output.content = output.content.filter((block) => block.type !== "toolCall" || complete.has(block));
     if (
