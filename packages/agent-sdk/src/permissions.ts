@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { assertSupportedOptions } from "@zpi-dev/ai";
 import {
   type HookRegistration,
@@ -19,16 +19,33 @@ export function permissionRules(rules: readonly string[] = []): Rule[] {
     return { name: match[1], argument: match[2] };
   });
 }
-function glob(text: string, pattern: string): boolean {
+function glob(text: string, pattern: string, includeNewlines = false): boolean {
   return new RegExp(
     `^${pattern
       .replace(/[.+^${}()|[\]\\]/g, "\\$&")
       .replaceAll("*", ".*")
       .replaceAll("?", ".")}$`,
+    includeNewlines ? "s" : "",
   ).test(text);
 }
 function fileTool(name: string): boolean {
   return name === "Read" || name === "Write" || name === "Edit";
+}
+
+function filePattern(pattern: string, cwd: string) {
+  // A literal working directory can contain '*' or '?' on POSIX.
+  const local = relative(cwd, pattern);
+  const wildcard = local.search(/[*?]/);
+  if (wildcard < 0) return { path: pattern };
+  const path = resolve(cwd, dirname(local.slice(0, wildcard + 1)));
+  return { path, suffix: relative(path, pattern) };
+}
+
+function matchesPath(text: string, path: string, suffix: string | undefined, denying: boolean) {
+  if (!suffix) return text === path;
+  const prefix = path.endsWith(sep) ? path : path + sep;
+  // Denials cover every legal filename without broadening existing automatic approvals.
+  return text.startsWith(prefix) && glob(text.slice(prefix.length), suffix, denying);
 }
 
 async function deniedFileAlias(rules: Rule[], name: string, path: string, cwd: string): Promise<boolean> {
@@ -36,22 +53,21 @@ async function deniedFileAlias(rules: Rule[], name: string, path: string, cwd: s
   for (const rule of rules) {
     if (!rule.argument || !glob(name, rule.name)) continue;
     target ??= await resolveFileIdentity(path);
-    const pattern = resolveToCwd(rule.argument, cwd);
-    const wildcard = pattern.search(/[*?]/);
-    if (wildcard < 0) {
-      const denied = await resolveFileIdentity(pattern);
-      if (target.path === denied.path || (target.inode && target.inode === denied.inode)) return true;
-    } else {
-      // Resolve the literal directory prefix without enumerating files or following a literal "*" file.
-      const prefix = dirname(pattern.slice(0, wildcard + 1));
-      const directory = await resolveFileIdentity(prefix);
-      if (glob(target.path, join(directory.path, relative(prefix, pattern)))) return true;
-    }
+    const pattern = filePattern(resolveToCwd(rule.argument, cwd), cwd);
+    const denied = await resolveFileIdentity(pattern.path);
+    if (matchesPath(target.path, denied.path, pattern.suffix, true)) return true;
+    if (!pattern.suffix && target.inode && target.inode === denied.inode) return true;
   }
   return false;
 }
 
-export function matchesRule(rule: Rule, name: string, input: Record<string, unknown>, cwd: string): boolean {
+export function matchesRule(
+  rule: Rule,
+  name: string,
+  input: Record<string, unknown>,
+  cwd: string,
+  denying = false,
+): boolean {
   if (!glob(name, rule.name)) return false;
   if (rule.argument === undefined) return true;
   if (!fileTool(name) && typeof input.command === "string") {
@@ -63,7 +79,8 @@ export function matchesRule(rule: Rule, name: string, input: Record<string, unkn
   }
   if (name !== "Bash" && typeof input.file_path === "string") {
     const pattern = isAbsolute(rule.argument) ? rule.argument : resolve(cwd, rule.argument);
-    return glob(resolve(cwd, input.file_path), pattern);
+    const { path, suffix } = filePattern(pattern, cwd);
+    return matchesPath(resolve(cwd, input.file_path), path, suffix, denying);
   }
   return false;
 }
@@ -101,7 +118,7 @@ export function permissionHooks(
       }
       // Never extend an automatic approval to a different native target.
       const denied =
-        targets.some((target) => deny.some((rule) => matchesRule(rule, toolName, target, cwd))) ||
+        targets.some((target) => deny.some((rule) => matchesRule(rule, toolName, target, cwd, true))) ||
         (nativePath !== undefined && (await deniedFileAlias(deny, toolName, nativePath, cwd)));
       const allowed =
         final || targets.every((target) => allow.some((rule) => matchesRule(rule, toolName, target, cwd)));

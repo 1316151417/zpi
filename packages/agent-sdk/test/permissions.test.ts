@@ -91,3 +91,50 @@ test.skipIf(process.platform === "win32")(
     expect(custom.blocked).toBe(false);
   },
 );
+
+test.skipIf(process.platform === "win32").each(["private/*", "private/a?b"])(
+  "a newline in a file name cannot escape %s or acquire automatic approval",
+  async (pattern) => {
+    const cwd = await directory();
+    await mkdir(join(cwd, "private"));
+    const file = join("private", "a\nb");
+    await writeFile(join(cwd, file), "secret");
+    await symlink(file, join(cwd, "alias"));
+    const rules = [`Read(${pattern})`];
+    for (const input of [file, "alias"]) {
+      const denied = await check(cwd, "Read", input, { disallowedTools: rules });
+      expect(denied.blocked).toBe(true);
+      expect(denied.denials).toHaveLength(1);
+    }
+    const canUseTool = vi.fn(async () => ({ behavior: "deny" as const, message: "Review" }));
+    const guarded = await check(cwd, "Read", file, { canUseTool, allowedTools: rules });
+    expect(canUseTool).toHaveBeenCalledOnce();
+    expect(guarded.blocked).toBe(true);
+  },
+);
+
+test.skipIf(process.platform === "win32").each(["a?b", "a*b"])(
+  "relative rules do not treat the literal working directory %s as a glob",
+  async (name) => {
+    const root = await directory();
+    const cwd = join(root, name);
+    await mkdir(cwd);
+    await mkdir(join(root, "axb"));
+    const sibling = join(root, "axb", "data.txt");
+    await writeFile(sibling, "other");
+    await writeFile(join(cwd, "data.txt"), "mine");
+    const canUseTool = vi.fn(async () => ({ behavior: "deny" as const, message: "Review" }));
+    for (const pattern of ["data.txt", "*.txt", join(cwd, "*.txt")]) {
+      const rules = [`Write(${pattern})`];
+      const foreign = await check(cwd, "Write", sibling, { canUseTool, allowedTools: rules });
+      expect(foreign.blocked).toBe(true);
+      const mine = await check(cwd, "Write", "data.txt", { canUseTool, allowedTools: rules });
+      expect(mine.blocked).toBe(false);
+      expect((await check(cwd, "Write", sibling, { disallowedTools: rules })).blocked).toBe(false);
+    }
+    expect(canUseTool).toHaveBeenCalledTimes(3);
+    await link(join(cwd, "data.txt"), join(cwd, "alias"));
+    const hardlink = await check(cwd, "Write", "alias", { disallowedTools: ["Write(data.txt)"] });
+    expect(hardlink.blocked).toBe(true);
+  },
+);
