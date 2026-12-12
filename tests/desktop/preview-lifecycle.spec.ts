@@ -138,7 +138,7 @@ test("delayed file checks stay with their task, stable projections share checks 
     await page.getByLabel("停止", { exact: true }).click();
     await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "aborted");
     await expect(page.getByTestId("run").last().locator(".assistant-preview-title")).toHaveText("a.pdf");
-    await page.getByRole("button", { name: "B", exact: true }).click();
+    await page.getByTestId("session-row").getByRole("button", { name: "B", exact: true }).click();
     await rm(join(project, "a.pdf"));
     await page.locator(`[data-session-id="${a}"] .session-name`).click();
     await expect

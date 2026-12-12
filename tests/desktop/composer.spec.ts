@@ -14,7 +14,8 @@ test("add panel shares the composer width, lists files and preserves the inserti
   const dir = await mkdtemp(join(tmpdir(), "zpi-composer-add-"));
   const project = join(dir, "project");
   await mkdir(join(project, "src"), { recursive: true });
-  await writeFile(join(project, "src", "main.ts"), "export const main = 1;");
+  // File search also scores the absolute path. The temporary root may itself match "main".
+  await writeFile(join(project, "src", "main-入口.ts"), "export const main = 1;");
   await writeFile(join(project, "README.md"), "Project");
   const server = await fakeServer((_, response) => done(response));
   let app: ElectronApplication | undefined;
@@ -70,16 +71,16 @@ test("add panel shares the composer width, lists files and preserves the inserti
       "aria-selected",
       "true",
     );
-    await panel.getByRole("option", { name: "main.ts src/", exact: true }).click();
+    await panel.getByRole("option", { name: "main-入口.ts src/", exact: true }).click();
     await expect(panel).toHaveCount(0);
     await expect(editor).toBeFocused();
-    await expect(editor).toHaveText("前main.ts 尾");
+    await expect(editor).toHaveText("前main-入口.ts 尾");
     await expect(editor.locator(".inline-mention.file")).toHaveAttribute(
       "data-markdown",
-      `[main.ts](${await realpath(join(project, "src", "main.ts"))})`,
+      `[main-入口.ts](${await realpath(join(project, "src", "main-入口.ts"))})`,
     );
     await page.keyboard.type("X");
-    await expect(editor).toHaveText("前main.ts X尾");
+    await expect(editor).toHaveText("前main-入口.ts X尾");
     await add.click();
     await panel.press("Escape");
     await expect(panel).toHaveCount(0);
@@ -92,14 +93,14 @@ test("add panel shares the composer width, lists files and preserves the inserti
     await add.click();
     await editor.click();
     await expect(panel).toHaveCount(0);
-    await editor.fill("@main");
+    await editor.fill("@main-入");
     await expect(page.getByRole("listbox", { name: "引用上下文", exact: true })).toBeVisible();
     await expect(page.locator(".file-option")).toHaveCount(1);
-    await page.getByRole("option", { name: "main.ts src/", exact: true }).click();
+    await page.getByRole("option", { name: "main-入口.ts src/", exact: true }).click();
     await expect(editor).toBeFocused();
     await page.keyboard.type("Y");
-    await expect(editor).toHaveText("main.ts Y");
-    await editor.fill("@main");
+    await expect(editor).toHaveText("main-入口.ts Y");
+    await editor.fill("@main-入");
     await expect(page.getByRole("listbox", { name: "引用上下文", exact: true })).toBeVisible();
     await add.click();
     await expect(panel).toBeVisible();
@@ -607,7 +608,7 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       skillDir = join(dir, ".zpi", "skills", "review");
     await mkdir(cwd);
     await mkdir(skillDir, { recursive: true });
-    await writeFile(join(cwd, "main.txt"), "file content");
+    await writeFile(join(cwd, "main-入口.txt"), "file content");
     await writeFile(
       join(skillDir, "SKILL.md"),
       "---\nname: review\ndescription: Review code\n---\nSKILL BODY ON DEMAND",
@@ -673,7 +674,13 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
         ok: true,
         value: { text: "$review" },
       });
-    await expect(page.getByRole("option")).toHaveCount(1);
+    // The built-in skill description contains "previews". An exact name must win.
+    const skills = page.getByRole("listbox", { name: "技能", exact: true });
+    await expect(skills.getByRole("option").locator("strong")).toHaveText(["review", "zpi-visualize"]);
+    await expect(skills.getByRole("option", { name: /^review 用户/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     await editor.press("Enter");
     await expect(editor.locator(".inline-mention.skill")).toHaveText("review");
     expect(server.requests).toHaveLength(count);
@@ -686,15 +693,15 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       }),
     );
     await expect(editor).toHaveText("");
-    await editor.fill("@main");
+    await editor.fill("@main-入");
     await expect(page.locator(".file-option")).toHaveCount(1);
     await editor.press("Tab");
-    await expect(editor.locator(".inline-mention.file")).toHaveText("main.txt");
+    await expect(editor.locator(".inline-mention.file")).toHaveText("main-入口.txt");
     expect(server.requests).toHaveLength(count + 1);
     await editor.press("Enter");
     await expect.poll(() => server.requests.length).toBe(count + 2);
     expect(JSON.stringify(server.requests[count + 1])).toContain("Referenced project files");
-    expect(JSON.stringify(server.requests[count + 1])).toContain(join(cwd, "main.txt"));
+    expect(JSON.stringify(server.requests[count + 1])).toContain(join(cwd, "main-入口.txt"));
     await expect(editor).toHaveText("");
   } finally {
     await runCleanup([

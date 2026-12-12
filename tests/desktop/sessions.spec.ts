@@ -58,7 +58,11 @@ test("A/B background runs, sidebar indicators and hover pin; stop, reload and un
     await expect(rowA.getByLabel("置顶任务 A", { exact: true })).toHaveCSS("opacity", "1");
     expect((await rowA.locator(".session-name").boundingBox())?.x).toBe(titleX);
     await rowA.getByLabel("置顶任务 A", { exact: true }).click();
-    await expect(page.locator(".pinned-tasks").getByRole("button", { name: "A", exact: true })).toBeVisible();
+    const pinnedA = page
+      .locator(".pinned-tasks")
+      .getByTestId("session-row")
+      .getByRole("button", { name: "A", exact: true });
+    await expect(pinnedA).toBeVisible();
     await page.getByLabel("消息", { exact: true }).hover();
     await expect(leadingA).toHaveCSS("opacity", "1");
     await expect(rowA.getByLabel("取消置顶任务 A", { exact: true })).toHaveCSS("opacity", "0");
@@ -67,15 +71,19 @@ test("A/B background runs, sidebar indicators and hover pin; stop, reload and un
     await expect(rowA).toHaveCount(1);
     await expect(page.locator('.pinned-tasks [data-loading-indicator="true"]')).toHaveCount(1);
     await page.locator(".sidebar").screenshot({ path: "test-results/sidebar-running.png" });
-    await page.locator(".pinned-tasks").getByRole("button", { name: "A", exact: true }).click();
+    await pinnedA.click();
     await page.getByLabel("停止", { exact: true }).click();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "aborted");
-    await page.locator(".projects").getByRole("button", { name: "B", exact: true }).click();
+    await page
+      .locator(".projects")
+      .getByTestId("session-row")
+      .getByRole("button", { name: "B", exact: true })
+      .click();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "running");
     await page.reload();
     await expect(page.locator(".answer")).toContainText("B first");
     await expect(page.locator('.projects [data-loading-indicator="true"]')).toHaveCount(1);
-    await page.locator(".pinned-tasks").getByRole("button", { name: "A", exact: true }).click();
+    await pinnedA.click();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "aborted");
     releaseB.resolve();
     const rowB = () =>

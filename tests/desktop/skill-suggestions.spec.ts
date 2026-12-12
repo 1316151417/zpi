@@ -12,8 +12,11 @@ test("existing conversation skill suggestions follow live switches and files wit
   const cwd = join(dir, "workspace");
   const root = join(dir, ".agents", "skills");
   await mkdir(cwd);
-  await mkdir(join(root, "review"), { recursive: true });
-  await writeFile(join(root, "review", "SKILL.md"), "---\ndescription: Original review\n---\nReview body");
+  await mkdir(join(root, "review-local"), { recursive: true });
+  await writeFile(
+    join(root, "review-local", "SKILL.md"),
+    "---\ndescription: Original review\n---\nReview body",
+  );
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "Ready" }));
     done(response);
@@ -28,17 +31,17 @@ test("existing conversation skill suggestions follow live switches and files wit
     await editor.press("Enter");
     await expect(page.getByText("Ready", { exact: true })).toBeVisible();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
-    await editor.fill("$review");
-    await expect(panel.locator("strong")).toHaveText("review");
+    await editor.fill("$review-local");
+    await expect(panel.locator("strong")).toHaveText("review-local");
     await editor.press("Escape");
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "技能", exact: true }).click();
-    const toggle = page.getByRole("checkbox", { name: "启用技能 review user" });
+    const toggle = page.getByRole("checkbox", { name: "启用技能 review-local user" });
     await toggle.click();
     await expect(toggle).not.toBeChecked();
     await expect(toggle).toBeEnabled();
     await page.getByLabel("关闭设置").click();
-    await editor.fill("$review");
+    await editor.fill("$review-local");
     await expect(panel).toHaveText("暂无匹配技能");
     await editor.press("Escape");
     await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -47,14 +50,17 @@ test("existing conversation skill suggestions follow live switches and files wit
     await expect(toggle).toBeChecked();
     await expect(toggle).toBeEnabled();
     await page.getByLabel("关闭设置").click();
-    await editor.fill("$review");
-    await expect(panel.locator("strong")).toHaveText("review");
-    await mkdir(join(root, "late"));
-    await writeFile(join(root, "late", "SKILL.md"), "---\ndescription: Newly installed\n---\nLate body");
+    await editor.fill("$review-local");
+    await expect(panel.locator("strong")).toHaveText("review-local");
+    await mkdir(join(root, "late-local"));
+    await writeFile(
+      join(root, "late-local", "SKILL.md"),
+      "---\ndescription: Newly installed\n---\nLate body",
+    );
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await editor.fill("$late");
-    await expect(panel.locator("strong")).toHaveText("late");
-    await rm(join(root, "late"), { recursive: true });
+    await editor.fill("$late-local");
+    await expect(panel.locator("strong")).toHaveText("late-local");
+    await rm(join(root, "late-local"), { recursive: true });
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(panel).toHaveText("暂无匹配技能");
     await editor.fill("Continue with captured context");
