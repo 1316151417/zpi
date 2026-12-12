@@ -691,6 +691,7 @@ async function openFileTab(
     const live = findOpenFile(sessionId, path);
     if (live) {
       if (tabOwner(live) !== ownerSessionId) return false;
+      fileManagerRequests.delete(live.id);
       showTab(live);
       return true;
     }

@@ -1122,10 +1122,15 @@ it("selects an already open file without replacing its newer preview", async () 
   bridge.readFilePreview.mockResolvedValueOnce(ok(current));
   await openFile("A", file.path);
   await openFileManager("A");
+  const delayed = Promise.withResolvers<Result<FilePreview>>();
+  bridge.readFilePreview.mockReturnValueOnce(delayed.promise);
+  const navigating = navigateFileManager(id, "/shared/other.md");
   await reopenPaneTab(id);
+  delayed.resolve(ok({ ...file, path: "/shared/other.md" }));
+  await navigating;
   expect(usePane.getState().active).toBe(id);
   expect(visiblePaneTabs("A")[0]).toMatchObject({ preview: current });
-  expect(bridge.readFilePreview).toHaveBeenCalledTimes(2);
+  expect(bridge.readFilePreview).toHaveBeenCalledTimes(3);
 });
 
 it("reopening a navigated tab cannot overwrite its former source after that ID was reused", async () => {
