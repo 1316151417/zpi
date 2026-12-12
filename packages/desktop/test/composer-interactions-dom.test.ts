@@ -749,7 +749,12 @@ it("a pending send only locks its own task across switches", async () => {
   expect(drafts.get("A")?.text).toBe("");
 });
 
-it.each(["", "中文"])("handles IME completion %j when a send finishes during composition", async (data) => {
+it.each([
+  ["", "during"],
+  ["", "after"],
+  ["中文", "during"],
+  ["中文", "after"],
+])("handles IME completion %j when a send finishes %s composition", async (data, timing) => {
   const draftStorage = new ComposerDraftStore();
   const text = "[file](/sample.ts)尾";
   draftStorage.set("ime", { text, attachments: [], fileReferences: ["/sample.ts"], pending: 0 });
@@ -759,12 +764,15 @@ it.each(["", "中文"])("handles IME completion %j when a send finishes during c
   await frame();
   const editor = element(".mention-editor");
   const composing = document.createTextNode("中文");
+  const backspace = () => {
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+  };
   await act(async () => {
     editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     editor.insertBefore(composing, editor.lastChild);
   });
-  await act(async () => sent.resolve());
+  if (timing === "during") await act(async () => sent.resolve());
   await act(async () => {
     if (data) window.getSelection()?.collapse(composing, data.length);
     else {
@@ -772,8 +780,12 @@ it.each(["", "中文"])("handles IME completion %j when a send finishes during c
       window.getSelection()?.collapse(editor.lastChild, 1);
     }
     editor.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
-    if (!data) editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+    if (!data && timing === "during") backspace();
   });
+  if (timing === "after") {
+    await act(async () => sent.resolve());
+    if (!data) await act(async () => backspace());
+  }
   await frame();
   if (!data) {
     expect(editor.textContent).toBe("");

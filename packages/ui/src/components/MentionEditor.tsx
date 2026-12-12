@@ -206,8 +206,14 @@ export const MentionEditor = forwardRef<
     );
     const reconcileEditor = () => {
       const element = root.current;
-      if (!element || composing.current || compositionFrame.current !== null) return;
+      if (!element || composing.current) return;
       const reset = appliedReset.current !== resetVersion;
+      if (compositionFrame.current !== null) {
+        // A send can clear the draft between compositionend and the next frame.
+        if (!reset) return;
+        cancelAnimationFrame(compositionFrame.current);
+        compositionFrame.current = null;
+      }
       if (reset || last.current.text !== value) {
         if (reset) {
           // A consumed draft starts a new undo history, even while the editor stays mounted.
@@ -306,7 +312,6 @@ export const MentionEditor = forwardRef<
       // cleared draft before another key can edit the submitted text.
       if (appliedReset.current !== resetVersion) {
         if (next === last.current.text) {
-          reconcileComposition();
           reconcileEditor();
           return;
         }
