@@ -1,5 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Model } from "@zpi-dev/ai";
 import {
@@ -69,6 +80,20 @@ export function atomicJson(path: string, data: unknown): void {
     renameSync(temp, path);
   } finally {
     rmSync(temp, { force: true });
+  }
+}
+// Only a missing file permits creating a new identity or starting with empty credentials.
+function readSettingsFile(path: string, expected = lstatSync(path, { bigint: true, throwIfNoEntry: false })) {
+  if (!expected) return;
+  if (!expected.isFile()) throw new Error("storage: 设置文件不可用");
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const actual = fstatSync(fd, { bigint: true });
+    if (!actual.isFile() || expected.dev !== actual.dev || expected.ino !== actual.ino)
+      throw new Error("storage: 设置文件已变化");
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
   }
 }
 export interface CredentialEncryption {
@@ -174,31 +199,41 @@ export class SettingsStore {
           shortcuts: normalizeShortcuts(raw.shortcuts, process.platform),
         };
       }
-      if (existsSync(creds)) {
-        if (!encryption.isEncryptionAvailable()) this.unreadCredentials = true;
-        else {
-          const raw: unknown = JSON.parse(encryption.decryptString(readFileSync(creds)));
-          if (!isJsonObject(raw)) throw new Error("storage: Invalid credential record");
-          if (raw.version !== 4) throw new Error("storage: Unsupported credential format");
-          const values = raw.providers;
-          if (!isJsonObject(values)) throw new Error("storage: Invalid credential providers");
-          for (const [id, value] of Object.entries(values)) {
-            if (!isJsonObject(value) || typeof value.baseUrl !== "string" || typeof value.apiKey !== "string")
-              throw new Error("storage: Invalid credential record");
-            if (this.data.providers.find((p) => p.id === id)?.baseUrl === value.baseUrl)
-              this.credentials[id] = {
-                baseUrl: value.baseUrl,
-                apiKey: value.apiKey,
-                ...(isChatGPTCredential(value.chatgpt) ? { chatgpt: value.chatgpt } : {}),
-              };
-          }
-          if (raw.webSearch !== undefined) {
-            if (!isJsonObject(raw.webSearch) || typeof raw.webSearch.apiKey !== "string")
-              throw new Error("storage: Invalid web search credentials");
-            this.webApiKey = raw.webSearch.apiKey;
-          }
-          this.persisted = true;
+      let bytes: Buffer | undefined;
+      try {
+        const file = lstatSync(creds, { bigint: true, throwIfNoEntry: false });
+        if (file) {
+          if (!file.isFile() || !encryption.isEncryptionAvailable()) this.unreadCredentials = true;
+          else bytes = readSettingsFile(creds, file);
         }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EACCES" && code !== "EPERM") throw error;
+        // Preserve the existing locked state until the next successful open.
+        this.unreadCredentials = true;
+      }
+      if (bytes) {
+        const raw: unknown = JSON.parse(encryption.decryptString(bytes));
+        if (!isJsonObject(raw)) throw new Error("storage: Invalid credential record");
+        if (raw.version !== 4) throw new Error("storage: Unsupported credential format");
+        const values = raw.providers;
+        if (!isJsonObject(values)) throw new Error("storage: Invalid credential providers");
+        for (const [id, value] of Object.entries(values)) {
+          if (!isJsonObject(value) || typeof value.baseUrl !== "string" || typeof value.apiKey !== "string")
+            throw new Error("storage: Invalid credential record");
+          if (this.data.providers.find((p) => p.id === id)?.baseUrl === value.baseUrl)
+            this.credentials[id] = {
+              baseUrl: value.baseUrl,
+              apiKey: value.apiKey,
+              ...(isChatGPTCredential(value.chatgpt) ? { chatgpt: value.chatgpt } : {}),
+            };
+        }
+        if (raw.webSearch !== undefined) {
+          if (!isJsonObject(raw.webSearch) || typeof raw.webSearch.apiKey !== "string")
+            throw new Error("storage: Invalid web search credentials");
+          this.webApiKey = raw.webSearch.apiKey;
+        }
+        this.persisted = true;
       }
     } catch (error) {
       this.close();
@@ -352,8 +387,9 @@ export class SettingsStore {
   }
   getChatGPTHostId(): string {
     const file = join(this.dir, "chatgpt-host.json");
-    if (existsSync(file)) {
-      const data: unknown = JSON.parse(readFileSync(file, "utf8"));
+    const bytes = readSettingsFile(file);
+    if (bytes) {
+      const data: unknown = JSON.parse(bytes.toString("utf8"));
       if (isJsonObject(data) && typeof data.hostId === "string") return data.hostId;
       throw new Error("storage: ChatGPT 安装标识损坏");
     }
@@ -581,12 +617,7 @@ export class SettingsStore {
         JSON.stringify({ version: 4, providers: credentials, webSearch: { apiKey: webApiKey } }),
       );
     const creds = join(this.dir, "credentials.enc");
-    let previous: Buffer | undefined;
-    try {
-      previous = readFileSync(creds);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+    const previous = readSettingsFile(creds);
     const replace = (bytes: Buffer | undefined) => {
       if (!bytes) return rmSync(creds, { force: true });
       mkdirSync(this.dir, { recursive: true });

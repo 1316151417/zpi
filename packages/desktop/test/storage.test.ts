@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
@@ -13,6 +13,7 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...actual,
     existsSync: vi.fn(actual.existsSync),
+    lstatSync: vi.fn(actual.lstatSync),
     readFileSync: vi.fn(actual.readFileSync),
     rmSync: vi.fn(actual.rmSync),
   };
@@ -21,6 +22,7 @@ vi.mock("node:fs", async (importOriginal) => {
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   vi.mocked(existsSync).mockReset();
+  vi.mocked(lstatSync).mockReset();
   vi.mocked(readFileSync).mockReset();
   vi.mocked(rmSync).mockReset();
   vi.restoreAllMocks();
@@ -227,6 +229,67 @@ it.each([
   store.setPluginEnabled(id, !expected);
   expect(f.open().get().plugins.enabled[id]).toBe(!expected);
 });
+function denyAccess() {
+  vi.mocked(existsSync).mockReturnValueOnce(false);
+  vi.mocked(lstatSync).mockImplementationOnce(() => {
+    throw Object.assign(new Error("access denied"), { code: "EACCES" });
+  });
+}
+
+it.each([true, false])(
+  "keeps inaccessible credentials locked across a later save with encryption=%s",
+  async (available) => {
+    const f = await fixture();
+    const initial = f.open();
+    initial.saveWebSearch({ provider: "deepseek", apiKey: "synthetic", enabled: true });
+    const file = join(f.dir, "credentials.enc");
+    const bytes = await readFile(file);
+    const decrypt = vi.spyOn(f.encryption, "decryptString");
+    if (!available) f.lock();
+    denyAccess();
+    const store = f.open();
+    vi.mocked(lstatSync).mockReset();
+    vi.mocked(existsSync).mockReset();
+    f.unlock();
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(store.get().webSearch).toMatchObject({ enabled: true, credentialsLocked: true });
+    expect(() => store.saveProvider(provider)).toThrow("尚未解锁");
+    expect(() => store.saveWebSearch({ provider: "deepseek", apiKey: "" })).toThrow("尚未解锁");
+    store.updateAutoArchive({ enabled: true, olderThanDays: 7 });
+    expect(await readFile(file)).toEqual(bytes);
+    const recovered = f.open();
+    expect(recovered.get().providers).toEqual([]);
+    expect(recovered.getWebSearchApiKey()).toBe("synthetic");
+  },
+);
+
+it("does not regenerate an existing installation ID on a temporary access failure", async () => {
+  const store = (await fixture()).open();
+  const id = store.getChatGPTHostId();
+  denyAccess();
+  expect(() => store.getChatGPTHostId()).toThrow("access denied");
+  expect(store.getChatGPTHostId()).toBe(id);
+});
+
+it.skipIf(process.platform === "win32")(
+  "neither follows nor replaces an indirect credential file",
+  async () => {
+    const f = await fixture();
+    const original = f.open();
+    original.saveProvider(provider);
+    const file = join(f.dir, "credentials.enc");
+    const saved = join(f.dir, "saved");
+    await rename(file, saved);
+    await symlink(saved, file);
+    const decrypt = vi.spyOn(f.encryption, "decryptString");
+    expect(f.open().get().webSearch.credentialsLocked).toBe(true);
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(() => original.saveProvider({ ...provider, name: "Changed" })).toThrow();
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(f.state.getSetting("app")).toMatchObject({ providers: [{ name: "Saved" }] });
+  },
+);
+
 it.each([1, 2, 3])("rejects credential format %s without rewriting the encrypted file", async (version) => {
   const f = await fixture();
   const file = join(f.dir, "credentials.enc");
