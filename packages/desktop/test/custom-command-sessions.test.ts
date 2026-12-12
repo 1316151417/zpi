@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, symlink, unlink, writeFile } from "node:fs/p
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
+import { CustomCommandsStore } from "../src/main/custom-commands.ts";
 import { fixture } from "./helpers/host-fixture.ts";
 
 it("canonicalizes trusted home aliases before checking command storage descendants", async () => {
@@ -55,6 +56,47 @@ it("disabled project command does not fall back to user command, and no request 
   expect(server.requests).toHaveLength(0);
   expect(host.getSessionSnapshot(session.id).view.runs).toHaveLength(0);
 });
+
+it.each([{ maxEntries: 1 }, { maxCommands: 1 }, { maxTotalBytes: 1 }, { maxDepth: 1 }])(
+  "will not substitute a user command when the project scan stops at %o",
+  async (limits) => {
+    const shell = vi.fn(async () => "MOCK SHELL");
+    const { host, a, server } = await fixture((_, response) => done(response), shell);
+    const services = host.commandServices(a.id);
+    const { rootDirectory, stateFilePath } = services.commands;
+    const name = limits.maxDepth ? "tools/text/review" : "review";
+    const id = `${name.toUpperCase()}.MD`;
+    const user = join(host.customCommands.rootDirectory, `${name}.md`);
+    await mkdir(dirname(user), { recursive: true });
+    await writeFile(user, "WRONG !`fixture`");
+    await host.customCommands.create({ name: "unrelated", prompt: "USER" });
+    await services.commands.create({ name: "0-first", prompt: "a" });
+    await mkdir(dirname(join(rootDirectory, id)), { recursive: true });
+    await writeFile(join(rootDirectory, id), "PROJECT");
+    await services.commands.setEnabled({ id, enabled: false });
+    const normal = services.commands;
+    services.commands = new CustomCommandsStore({ rootDirectory, stateFilePath, limits });
+    const task = await host.createSession(a.id);
+    const catalog = await host.listSessionCustomCommands(task.id);
+    expect(catalog.diagnostics.some((item) => item.code === "scan_limit")).toBe(true);
+    const invoke = (command: string) => host.startRun({ sessionId: task.id, text: `/${command}` });
+    await expect(invoke(name)).rejects.toThrow("禁用");
+    expect(catalog.commands.find((entry) => entry.name === `/${name}`)?.enabled).toBe(false);
+    expect(host.getSessionSnapshot(task.id).view.runs).toHaveLength(0);
+    expect(shell).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(0);
+    if (!limits.maxEntries) {
+      await invoke("unrelated");
+      await host.activeRuns.get(task.id)?.done;
+      expect(JSON.stringify(server.requests.at(-1)?.messages)).toContain("USER");
+    }
+    services.commands = normal;
+    await unlink(join(rootDirectory, id));
+    await invoke(name);
+    await host.activeRuns.get(task.id)?.done;
+    expect(shell).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(["review", "tools/review"])(
   "an unreadable project /%s cannot activate the user template of the same name",

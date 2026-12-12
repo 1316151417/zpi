@@ -2063,8 +2063,15 @@ export class SessionHost {
       this.commandServicesForDirectory(this.cwd(record)).commands.list({ forInvocation: true }),
       this.customCommands.list(),
     ]);
+    const inherited = user.commands.map((command) => {
+      if (!project.unscanned) return command;
+      const parts = command.id.toLowerCase().split("/");
+      for (let i = 0; i <= parts.length; i++)
+        if (project.unscanned.has(parts.slice(0, i).join("/"))) return { ...command, enabled: false };
+      return command;
+    });
     const names = new Set<string>();
-    const commands = [...project.commands, ...user.commands].filter((command) => {
+    const commands = [...project.commands, ...inherited].filter((command) => {
       const key = command.name.toLowerCase();
       if (names.has(key)) return false;
       names.add(key);

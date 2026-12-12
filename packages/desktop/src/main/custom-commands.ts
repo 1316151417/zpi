@@ -534,10 +534,14 @@ export class CustomCommandsStore {
     if (Buffer.byteLength(content) > this.limits.maxFileBytes)
       fail("file_limit", "Command exceeds the byte limit");
   }
-  list(options: { forInvocation?: boolean } = {}): Promise<CustomCommandsList> {
+  list(
+    options: { forInvocation?: boolean } = {},
+  ): Promise<CustomCommandsList & { unscanned?: ReadonlySet<string> }> {
     return this.serialize(async () => {
       const commands: CustomCommand[] = [];
       const diagnostics: CustomCommandDiagnostic[] = [];
+      // A partial project scan cannot establish that a lower-priority command is safe to select.
+      const unscanned = options.forInvocation ? new Set<string>() : undefined;
       let disabled = new Set<string>();
       let stateInvalid = false;
       try {
@@ -569,23 +573,30 @@ export class CustomCommandsStore {
           if (!entry.name.startsWith(".")) entries.push(entry.name);
         }
         for (const entry of entries.sort()) {
-          if (exhausted) break;
-          if (commands.length >= this.limits.maxCommands || bytesRead >= this.limits.maxTotalBytes) {
+          if (
+            !exhausted &&
+            (commands.length >= this.limits.maxCommands || bytesRead >= this.limits.maxTotalBytes)
+          ) {
             exhausted = true;
             diagnostics.push({
               code: "scan_limit",
               message: "Command scan size limit reached",
               path: directory,
             });
-            break;
+          }
+          const id = prefix ? `${prefix}/${entry}` : entry;
+          if (exhausted) {
+            if (!unscanned || entryLimitReached) break;
+            unscanned.add(id.toLowerCase());
+            continue;
           }
           const path = join(directory, entry);
-          const id = prefix ? `${prefix}/${entry}` : entry;
           try {
             await safeDirectory(directory);
             const stat = await fs.lstat(path);
             if (stat.isDirectory()) {
               if (depth >= this.limits.maxDepth) {
+                unscanned?.add(id.toLowerCase());
                 diagnostics.push({
                   code: "scan_limit",
                   message: "Command directory depth limit reached",
@@ -606,11 +617,13 @@ export class CustomCommandsStore {
               if (bytesRead > this.limits.maxTotalBytes) {
                 exhausted = true;
                 diagnostics.push({ code: "scan_limit", message: "Command scan byte limit reached", path });
-                break;
+                unscanned?.add(id.toLowerCase());
+                continue;
               }
               if (stateInvalid) read.command.enabled = false;
               commands.push(read.command);
             } else if (stat.isSymbolicLink()) {
+              unscanned?.add(id.toLowerCase());
               diagnostics.push({
                 code: "unsafe_path",
                 message: "Skipped symlink directory or non-command",
@@ -619,6 +632,7 @@ export class CustomCommandsStore {
             }
           } catch (error) {
             diagnostics.push(diagnostic(error, path));
+            unscanned?.add(id.toLowerCase());
             // A broken project template must not silently invoke a user template of the same name.
             if (options.forInvocation && isCustomCommandId(id))
               commands.push({
@@ -636,8 +650,12 @@ export class CustomCommandsStore {
         await visit(this.rootDirectory, "", 0);
       } catch (error) {
         diagnostics.push(diagnostic(error, this.rootDirectory));
+        unscanned?.add("");
       }
-      if (entryLimitReached) commands.length = 0;
+      if (entryLimitReached) {
+        commands.length = 0;
+        unscanned?.add("");
+      }
       commands.sort((a, b) =>
         a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
       );
@@ -663,7 +681,12 @@ export class CustomCommandsStore {
             });
         }
       }
-      return { commands: [...selected.values()], diagnostics, directoryPath: this.rootDirectory };
+      return {
+        commands: [...selected.values()],
+        diagnostics,
+        directoryPath: this.rootDirectory,
+        ...(unscanned?.size ? { unscanned } : {}),
+      };
     });
   }
   create(input: CustomCommandInput): Promise<CustomCommand> {
