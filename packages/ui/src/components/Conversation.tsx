@@ -1092,6 +1092,13 @@ export function Conversation({
   const readingReady = useRef(true);
   const scrollNavigation = useRef(0);
   const findQuery = normalizeFindQuery(findRequest?.query ?? "");
+  const findFrame = useRef<number | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      if (findFrame.current !== undefined) cancelAnimationFrame(findFrame.current);
+    },
+    [sessionId, findQuery, findRequest?.navigationId],
+  );
   const [findRun, setFindRun] = useState<{ sessionId: string; query: string; runId: string }>();
   const lastScrollTop = useRef(0);
   const lastScrolledRunId = useRef<string | undefined>(undefined);
@@ -1099,7 +1106,7 @@ export function Conversation({
     (match: FindMatch, range?: Range) => {
       const root = ref.current;
       if (!root) return;
-      scrollNavigation.current++;
+      const navigation = ++scrollNavigation.current;
       readingReady.current = true;
       if (match.runId)
         setFindRun((current) =>
@@ -1150,7 +1157,10 @@ export function Conversation({
       };
       if (content) {
         content.dispatchEvent(new Event("zpi-reveal-user-message"));
-        requestAnimationFrame(scroll);
+        findFrame.current = requestAnimationFrame(() => {
+          if (navigation !== scrollNavigation.current || !root.contains(content)) return;
+          if (content.contains(range.startContainer)) scroll();
+        });
       } else scroll();
     },
     [sessionId, findQuery, view.runs, visualizationServices],
@@ -1826,6 +1836,7 @@ export function Conversation({
             type="button"
             aria-label="回到最新"
             onClick={() => {
+              scrollNavigation.current++;
               readingReady.current = true;
               following.current = true;
               scrollToBottom();

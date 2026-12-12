@@ -337,6 +337,69 @@ it("does not publish a previous session's delayed history failure", async () => 
   expect(container.textContent).not.toContain("late failure from a");
 });
 
+it.each(["keep", "session", "close", "latest", "query"])(
+  "only a current find hit may scroll after expanding a message (%s)",
+  async (action) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("CSS", { highlights: new Map(), escape: (value: string) => value });
+    vi.stubGlobal("Highlight", class extends Set<Range> {});
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1000);
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(() => {});
+    const runs: RunView[] = [
+      {
+        runId: "same",
+        status: "completed",
+        startedAt: 1,
+        userMessage: "search needle",
+        orderedBlocks: [],
+        finalAnswerBlockIds: [],
+      },
+    ];
+    const render = (sessionId: string, query: string) =>
+      act(async () =>
+        root.render(
+          createElement(Conversation, {
+            view: { sessionId, seq: 0, title: "test", runs },
+            onLink: vi.fn(),
+            persistReading: false,
+            findRequest: query ? { query, activeIndex: 0, navigationId: 1 } : undefined,
+          }),
+        ),
+      );
+    const frame = () =>
+      act(async () => {
+        await vi.advanceTimersToNextFrame();
+      });
+    try {
+      await render("a", "needle");
+      const viewport = container.querySelector<HTMLElement>(".conversation");
+      if (!viewport) throw new Error("missing conversation");
+      await act(async () => {
+        viewport.scrollTop = 120;
+        viewport.dispatchEvent(new Event("scroll"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await frame();
+      expect(container.querySelector(".user-message-body")?.getAttribute("data-expanded")).toBe("true");
+      expect(scroll).not.toHaveBeenCalled();
+      if (action === "session") await render("b", "needle");
+      if (action === "close") await render("a", "");
+      if (action === "query") await render("a", "other");
+      if (action === "latest") {
+        const latest = container.querySelector<HTMLButtonElement>(".latest");
+        if (!latest) throw new Error("missing latest");
+        await act(async () => latest.click());
+      }
+      await frame();
+      expect(scroll).toHaveBeenCalledTimes(action === "keep" ? 1 : 0);
+      if (action === "latest") expect(viewport.scrollTop).toBe(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each([1, 60])("keeps a clamped pixel bookmark until content can restore it (%i runs)", async (count) => {
   vi.useFakeTimers();
   const key = "zpi.reading.delayed-layout";
