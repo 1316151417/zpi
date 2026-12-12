@@ -144,7 +144,8 @@ const bridge: DesktopBridge = {
   readWebSourceIcon: (id, runId, sourceUrl) => call("readWebSourceIcon", id, runId, sourceUrl),
   downloadImage: (src) => call("downloadImage", src),
   checkPreviewFiles: (id, paths) => call("checkPreviewFiles", id, paths),
-  readPreviewRange: (id, path, offset, length) => call("readPreviewRange", id, path, offset, length),
+  readPreviewRange: (id, path, offset, length, version) =>
+    call("readPreviewRange", id, path, offset, length, version),
   readVisualization: (id, runId, artifact) => call("readVisualization", id, runId, artifact),
   readVisualizationDrafts: (id, runId) => call("readVisualizationDrafts", id, runId),
   readFilePreview: (id, path, location) => call("readFilePreview", id, path, location),

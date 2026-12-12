@@ -100,6 +100,41 @@ test("Office, PDF and media cards preview actual existing files without turn cha
     await open("文档.pdf");
     await expect(page.getByRole("application", { name: "PDF 预览", exact: true })).toBeVisible();
     await expect(page.locator(".react-pdf__Page canvas").first()).toBeVisible();
+
+    // Move the cross-reference table outside the first range, leaving object offsets intact.
+    await close();
+    const padding = " ".repeat(2 * 1024 * 1024);
+    const large =
+      pdf.slice(0, xref).replace("200 200", "300 200") +
+      padding +
+      pdf.slice(xref).replace(`startxref\n${xref}`, `startxref\n${xref + padding.length}`);
+    await writeFile(join(project, "文档.pdf"), large);
+    await open("文档.pdf");
+    await expect
+      .poll(() =>
+        page
+          .locator(".react-pdf__Page canvas")
+          .evaluateAll((pages) =>
+            pages.some((el) => el instanceof HTMLCanvasElement && el.height > 0 && el.width > el.height),
+          ),
+      )
+      .toBe(true);
+    const request = await page.evaluate(async () => {
+      const id = localStorage.getItem("zpi.selectedSession");
+      if (!id) throw new Error("Missing active task");
+      const result = await window.zpi.readFilePreview(id, "文档.pdf");
+      if (!result.ok || result.value.kind !== "pdf" || !result.value.rangeVersion)
+        throw new Error("Missing PDF version");
+      return { id, path: result.value.path, version: result.value.rangeVersion };
+    });
+    const read = () =>
+      page.evaluate(({ id, path, version }) => window.zpi.readPreviewRange(id, path, 0, 4, version), request);
+    expect(await read()).toMatchObject({ ok: true });
+    await writeFile(join(project, "文档.pdf"), large.replace("300 200", "400 200"));
+    expect(await read()).toMatchObject({
+      ok: false,
+      error: { code: "invalid_input", message: expect.stringContaining("文件已变化") },
+    });
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),

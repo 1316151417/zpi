@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Document, Page, pdfjs } from "react-pdf";
 import { readPdfRange } from "./pdf-range.ts";
 import { unwrap } from "./unwrap.ts";
+import { userErrorMessage } from "./user-error.ts";
 import "react-pdf/dist/Page/TextLayer.css";
 import pdfWorkerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
@@ -144,7 +145,7 @@ export function PdfViewer({ source, labels, onLoadError, className, ...props }: 
   const [renderScale, setRenderScale] = useState(pdfZoom.DEFAULT_SCALE);
   const [displayScale, setDisplayScale] = useState(pdfZoom.DEFAULT_SCALE);
   const [pageIntrinsicSize, setPageIntrinsicSize] = useState<pdfZoom.PdfPageSize | null>(null);
-  const [rangeError, setRangeError] = useState(false);
+  const [rangeError, setRangeError] = useState<string>();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollToTopRef = useRef(false);
   const displayScaleRef = useRef(pdfZoom.DEFAULT_SCALE);
@@ -159,7 +160,7 @@ export function PdfViewer({ source, labels, onLoadError, className, ...props }: 
       return null;
     }
     return new PdfViewerRangeTransport(source, (error) => {
-      setRangeError(true);
+      setRangeError(userErrorMessage(error));
       onLoadErrorRef.current?.(error);
     });
   }, [source]);
@@ -185,7 +186,7 @@ export function PdfViewer({ source, labels, onLoadError, className, ...props }: 
     setRenderScale(pdfZoom.DEFAULT_SCALE);
     setDisplayScale(pdfZoom.DEFAULT_SCALE);
     setPageIntrinsicSize(null);
-    setRangeError(false);
+    setRangeError(undefined);
     displayScaleRef.current = pdfZoom.DEFAULT_SCALE;
     renderScaleRef.current = pdfZoom.DEFAULT_SCALE;
     pendingScrollToTopRef.current = false;
@@ -357,7 +358,7 @@ export function PdfViewer({ source, labels, onLoadError, className, ...props }: 
       <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto w-max p-4">
           {rangeError ? (
-            <div className="p-3 text-ui-base text-destructive">{mergedLabels.loadError}</div>
+            <div className="p-3 text-ui-base text-destructive">{rangeError}</div>
           ) : (
             <div ref={pageViewportRef} className="relative" style={pageDisplaySize}>
               <div style={pagePreviewStyle}>
@@ -471,7 +472,7 @@ export default function PdfPreview({
   preview,
   sessionId,
 }: {
-  preview: { bytes: Uint8Array; path: string; totalBytes?: number };
+  preview: { bytes: Uint8Array; path: string; totalBytes?: number; rangeVersion?: string };
   sessionId: string;
 }) {
   const source = useMemo<PdfViewerSource>(
@@ -485,7 +486,9 @@ export default function PdfPreview({
                 offset,
                 length,
                 (start, size) =>
-                  window.zpi.readPreviewRange(sessionId, preview.path, start, size).then(unwrap),
+                  window.zpi
+                    .readPreviewRange(sessionId, preview.path, start, size, preview.rangeVersion)
+                    .then(unwrap),
                 signal,
               ),
           }

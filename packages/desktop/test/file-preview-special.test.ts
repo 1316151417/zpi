@@ -84,3 +84,31 @@ test.each(readers)("%s refuses a symlink substituted after path resolution", asy
   });
   await expect(read(path)).rejects.toMatchObject({ code: "ELOOP" });
 });
+
+test.each(["initial", "range"])("a PDF changed during its %s read is rejected and closed", async (phase) => {
+  const path = join(root, "editing.pdf");
+  await writeFile(path, Buffer.alloc(3 * 1024 * 1024, 1));
+  const preview = await readFilePreview(root, path);
+  if (preview.kind !== "pdf") throw new Error("Missing PDF");
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  let opened: Awaited<ReturnType<typeof open>> | undefined;
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const file = await actual.open(...args);
+    opened = file;
+    const read = file.read.bind(file);
+    Object.defineProperty(file, "read", {
+      value: async (...params: Parameters<typeof read>) => {
+        const result = await read(...params);
+        await writeFile(path, "changed");
+        return result;
+      },
+    });
+    return file;
+  });
+  const reading =
+    phase === "initial"
+      ? readFilePreview(root, path)
+      : readPreviewRange(root, path, 0, 5, preview.rangeVersion);
+  await expect(reading).rejects.toThrow("文件已变化");
+  expect(opened?.fd).toBe(-1);
+});

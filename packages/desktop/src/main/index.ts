@@ -604,7 +604,7 @@ async function launch(): Promise<void> {
         watchWorkspaceDirectory: 4,
         watchReviewDirectory: 2,
         unwatchWorkspaceDirectory: 1,
-        readPreviewRange: 4,
+        readPreviewRange: 5,
         checkPreviewFiles: 2,
         downloadImage: 1,
         readWebSourceIcon: 3,
@@ -939,7 +939,13 @@ async function launch(): Promise<void> {
           value = await checkPreviewFiles(host.workspaceInfo(string(0)).cwd, args[1]);
           break;
         case "readPreviewRange":
-          value = await readPreviewRange(host.workspaceInfo(string(0)).cwd, string(1), args[2], args[3]);
+          value = await readPreviewRange(
+            host.workspaceInfo(string(0)).cwd,
+            string(1),
+            args[2],
+            args[3],
+            args[4] === undefined ? undefined : string(4),
+          );
           break;
         case "readWorkspaceDirectory":
           value = await readWorkspaceDirectory(fileTreeRoot(2), string(1));

@@ -231,6 +231,7 @@ export type FilePreview = { location?: FileLocation } & (
       kind: "image" | "media" | "xlsx" | "docx" | "doc" | "pdf" | "pptx";
       bytes: Uint8Array;
       totalBytes?: number;
+      rangeVersion?: string;
       mime?: string;
     }
   | { path: string; kind: "unsupported" }
@@ -382,6 +383,7 @@ export interface DesktopBridge {
     path: string,
     offset: number,
     length: number,
+    version?: string,
   ): Promise<Result<Uint8Array>>;
   readVisualization(sessionId: string, runId: string, artifactId: string): Promise<Result<string>>;
   readVisualizationDrafts(

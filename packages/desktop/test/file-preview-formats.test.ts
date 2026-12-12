@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import JSZip from "jszip";
@@ -94,6 +94,29 @@ test("large PDFs load only their first chunk, then bounded ranges", async () => 
   await expect(readPreviewRange(root, "../escape.pdf", 0, 1)).rejects.toThrow();
   await writeFile(join(root, "secret.txt"), "secret");
   await expect(readPreviewRange(root, "secret.txt", 0, 1)).rejects.toThrow("PDF");
+});
+test.each(["rename", "save"])("PDF ranges cannot mix same-length revisions after a %s", async (mode) => {
+  const path = join(root, "large.pdf");
+  const bytes = new Uint8Array(2 * 1024 * 1024 + 17).fill(29);
+  await writeFile(path, bytes);
+  await utimes(path, 1, 1);
+  const preview = await readFilePreview(root, path);
+  if (preview.kind !== "pdf") throw new Error("Missing PDF");
+  const offset = bytes.length - 10;
+  expect(await readPreviewRange(root, path, offset, 10, preview.rangeVersion)).toEqual(bytes.slice(offset));
+  bytes.fill(80, offset);
+  if (mode === "rename") {
+    const replacement = join(root, "replacement.pdf");
+    await writeFile(replacement, bytes);
+    await rename(replacement, path);
+  } else await writeFile(path, bytes);
+  await utimes(path, 1, 1);
+  await expect(readPreviewRange(root, path, offset, 10, preview.rangeVersion)).rejects.toThrow("文件已变化");
+  const fresh = await readFilePreview(root, path);
+  if (fresh.kind !== "pdf") throw new Error("Missing PDF");
+  expect(fresh.rangeVersion).not.toBe(preview.rangeVersion);
+  expect(await readPreviewRange(root, path, offset, 10, fresh.rangeVersion)).toEqual(bytes.slice(offset));
+  await expect(readPreviewRange(root, path, offset, 10, preview.rangeVersion)).rejects.toThrow("文件已变化");
 });
 test("office fit only shrinks paper and validates sizes", () => {
   expect(calculateDocxPreviewFit({ availableWidth: 400, naturalWidth: 800, naturalHeight: 1000 })).toEqual({

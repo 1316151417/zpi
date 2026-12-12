@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { type BigIntStats, constants } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { extname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,13 @@ export function downloadableImageUrl(src: string): boolean {
   return !!mime && downloadableImageTypes.has(mime);
 }
 
+function rangeVersion(info: BigIntStats) {
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+}
+function checkRangeVersion(info: BigIntStats, expected: string) {
+  if (rangeVersion(info) !== expected) throw new Error("invalid_input: 文件已变化，请刷新预览");
+}
+
 async function openPreviewFile(path: string) {
   if (!(await stat(path)).isFile()) throw new Error("invalid_input: 仅支持预览普通文件");
   // A writer can replace the checked path with a FIFO or symlink before open completes.
@@ -40,9 +47,9 @@ async function openPreviewFile(path: string) {
     constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0),
   );
   try {
-    const info = await file.stat();
+    const info = await file.stat({ bigint: true });
     if (!info.isFile()) throw new Error("invalid_input: 仅支持预览普通文件");
-    return { file, info };
+    return { file, info, size: Number(info.size) };
   } catch (error) {
     await file.close();
     throw error;
@@ -53,7 +60,7 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
   const location = validateFileLocation(input);
   const path = await resolvePreviewPath(cwd, target, input);
   if ((await stat(path)).isDirectory()) return { path, location, kind: "directory" };
-  const { file, info } = await openPreviewFile(path);
+  const { file, info, size } = await openPreviewFile(path);
   try {
     const extension = extname(path).slice(1).toLowerCase();
     const mediaType = MEDIA_PREVIEW_FORMATS.find((format) => format.extension === `.${extension}`)?.mediaType;
@@ -68,10 +75,10 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
             ? extension
             : "text";
     const limit = kind === "text" ? 2 * 1024 * 1024 : (kind === "pptx" ? 64 : 32) * 1024 * 1024;
-    if (kind !== "text" && kind !== "pdf" && info.size > limit)
+    if (kind !== "text" && kind !== "pdf" && size > limit)
       throw new Error(`invalid_input: 文件超过 ${limit / 1024 / 1024} MB 预览限制`);
-    const partialPdf = kind === "pdf" && info.size > 2 * 1024 * 1024;
-    const bytes = Buffer.alloc(Math.min(info.size, partialPdf ? 256 * 1024 : limit));
+    const partialPdf = kind === "pdf" && size > 2 * 1024 * 1024;
+    const bytes = Buffer.alloc(Math.min(size, partialPdf ? 256 * 1024 : limit));
     let bytesRead = 0;
     while (bytesRead < bytes.length) {
       const chunk = await file.read(bytes, bytesRead, bytes.length - bytesRead, bytesRead);
@@ -79,6 +86,8 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
       bytesRead += chunk.bytesRead;
     }
     const data = bytes.subarray(0, bytesRead);
+    const version = partialPdf ? rangeVersion(info) : undefined;
+    if (version) checkRangeVersion(await file.stat({ bigint: true }), version);
     if (kind !== "text")
       return {
         path,
@@ -86,7 +95,7 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
         kind,
         mime,
         bytes: new Uint8Array(data),
-        ...(partialPdf ? { totalBytes: info.size } : {}),
+        ...(partialPdf ? { totalBytes: size, rangeVersion: version } : {}),
       };
     let text: string;
     if (data.includes(0)) {
@@ -99,7 +108,7 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
       if (controls / data.length > 0.01) return { path, location, kind: "unsupported" };
       try {
         text = new TextDecoder("utf-8", { fatal: true })
-          .decode(data, { stream: info.size > bytesRead })
+          .decode(data, { stream: size > bytesRead })
           .replaceAll("\0", "\uFFFD");
       } catch {
         return { path, location, kind: "unsupported" };
@@ -110,7 +119,7 @@ export async function readFilePreview(cwd: string, target: string, input?: unkno
       location,
       kind: "text",
       text,
-      truncated: info.size > bytesRead,
+      truncated: size > bytesRead,
     };
   } finally {
     await file.close();
@@ -140,6 +149,7 @@ export async function readPreviewRange(
   target: string,
   offset: unknown,
   length: unknown,
+  version?: string,
 ): Promise<Uint8Array> {
   if (
     typeof offset !== "number" ||
@@ -154,9 +164,11 @@ export async function readPreviewRange(
   }
   const path = await resolvePreviewPath(cwd, target);
   if (extname(path).toLowerCase() !== ".pdf") throw new Error("invalid_input: 仅支持 PDF 分段预览");
-  const { file, info } = await openPreviewFile(path);
+  const { file, info, size } = await openPreviewFile(path);
   try {
-    if (offset + length > info.size) throw new Error("invalid_input: 文件读取范围越界");
+    const expected = version ?? rangeVersion(info);
+    checkRangeVersion(info, expected);
+    if (offset + length > size) throw new Error("invalid_input: 文件读取范围越界");
     const bytes = Buffer.alloc(length);
     let read = 0;
     while (read < length) {
@@ -164,6 +176,7 @@ export async function readPreviewRange(
       if (!result.bytesRead) throw new Error("invalid_input: 文件已变化，请刷新预览");
       read += result.bytesRead;
     }
+    checkRangeVersion(await file.stat({ bigint: true }), expected);
     return new Uint8Array(bytes);
   } finally {
     await file.close();
