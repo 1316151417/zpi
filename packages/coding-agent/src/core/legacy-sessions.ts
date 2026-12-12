@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import {
   closeSync,
   existsSync,
@@ -82,7 +83,25 @@ export function importTranscriptRecords(
   });
 }
 /** Split bounded records before decoding and detect a source replaced while its descriptor was open. */
-export function* readTranscriptLines(path: string, sizeError = "Session entry exceeds 8 MiB") {
+export function readTranscriptLines(path: string, sizeError?: string) {
+  return transcriptLines(path, "strict", sizeError);
+}
+
+function* transcriptLines(
+  path: string,
+  mode: "strict" | "legacy",
+  sizeError = "Session entry exceeds 8 MiB",
+) {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let line = 0;
+  function decode(bytes: Buffer, stream = false) {
+    line++;
+    try {
+      return decoder.decode(bytes, { stream });
+    } catch (cause) {
+      throw new Error(`Invalid UTF-8 at line ${line}`, { cause });
+    }
+  }
   const fd = openSync(path, "r");
   try {
     const before = fstatSync(fd);
@@ -106,7 +125,7 @@ export function* readTranscriptLines(path: string, sizeError = "Session entry ex
         const bytes = pieces.length ? Buffer.concat([...pieces, tail], length) : tail;
         pieces.length = 0;
         length = 0;
-        yield { text: bytes.toString("utf8"), terminated: true };
+        yield { text: decode(bytes), terminated: true };
         start = end + 1;
       }
     }
@@ -118,7 +137,15 @@ export function* readTranscriptLines(path: string, sizeError = "Session entry ex
       before.mtimeMs !== after.mtimeMs
     )
       throw new Error(`Session changed during migration: ${path}`);
-    if (length) yield { text: Buffer.concat(pieces, length).toString("utf8"), terminated: false };
+    if (length) {
+      const bytes = Buffer.concat(pieces, length);
+      if (mode === "legacy" && line > 0 && !isUtf8(bytes)) {
+        // Only an unfinished final code point can remain buffered. An invalid byte still throws.
+        decode(bytes, true);
+        return;
+      }
+      yield { text: decode(bytes), terminated: false };
+    }
   } finally {
     closeSync(fd);
   }
@@ -126,7 +153,7 @@ export function* readTranscriptLines(path: string, sizeError = "Session entry ex
 
 function* records(path: string): Generator<unknown, void> {
   let line = 0;
-  for (const { text, terminated } of readTranscriptLines(path)) {
+  for (const { text, terminated } of transcriptLines(path, "legacy")) {
     line++;
     let value: unknown;
     try {

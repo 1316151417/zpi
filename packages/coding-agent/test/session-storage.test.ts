@@ -1,7 +1,13 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createAgentSession, ModelRuntime, readTranscriptLines, SessionManager } from "@zpi-dev/coding-agent";
+import {
+  createAgentSession,
+  ModelRuntime,
+  readTranscriptLines,
+  SessionManager,
+  sessionDatabasePath,
+} from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { demoServer, fakeConfig, fakeModel } from "../../../tests/fake-server.ts";
 import { storedRows } from "./helpers/session-database.ts";
@@ -91,6 +97,61 @@ it("rejects a source replaced after its header was read", async () => {
   expect(lines.next().value).toEqual({ text: "1", terminated: true });
   await rename(replacement, path);
   expect(() => Array.from(lines)).toThrow("Session changed during migration");
+});
+
+it.each([true, false])(
+  "rolls back invalid UTF-8 inside a JSON string and permits a repaired retry (newline=%s)",
+  async (newline) => {
+    const cwd = await directory();
+    const path = join(cwd, "legacy.jsonl");
+    const source = SessionManager.inMemory(cwd, { id: "legacy" });
+    source.appendMessage({ role: "user", content: "valid prefix", timestamp: 1 });
+    source.appendMessage({ role: "user", content: "marker", timestamp: 2 });
+    const lines = [source.getHeader(), ...source.getEntries()].map((row) => JSON.stringify(row)).join("\n");
+    const [before, after] = lines.split("marker");
+    // Split a code point over the reader's 64 KiB boundary. A literal U+FFFD is valid input.
+    const content = `${"x".repeat(65535 - Buffer.byteLength(before))}汉🙂\uFFFD`;
+    const bytes = Buffer.from(`${before}${content}${after}${newline ? "\n" : ""}`);
+    const damaged = Buffer.from(bytes);
+    damaged[65536] = 0xff;
+    await writeFile(path, damaged);
+    expect(() => SessionManager.open(path)).toThrow(/UTF-8.*line 3/);
+    expect(() => Array.from(readTranscriptLines(path))).toThrow(/UTF-8.*line 3/);
+    expect((await readFile(path)).equals(damaged)).toBe(true);
+    const db = new DatabaseSync(sessionDatabasePath(cwd), { readOnly: true });
+    try {
+      for (const table of ["session", "session_entry", "message", "part"])
+        expect(db.prepare(`select count(*) as n from ${table}`).get()?.n).toBe(0);
+      expect(
+        db.prepare("select 1 from local_setting where namespace='zpi.jsonl_import'").get(),
+      ).toBeUndefined();
+    } finally {
+      db.close();
+    }
+    await writeFile(path, bytes);
+    const recovered = SessionManager.open(path);
+    expect(recovered.buildSessionContext().messages).toMatchObject([
+      { content: "valid prefix" },
+      { content },
+    ]);
+    expect(SessionManager.open(path).getEntries()).toEqual(recovered.getEntries());
+  },
+);
+
+it("only the legacy importer can ignore an interrupted final UTF-8 code point after a valid prefix", async () => {
+  const cwd = await directory();
+  const path = join(cwd, "legacy.jsonl");
+  const source = SessionManager.inMemory(cwd);
+  source.appendMessage({ role: "user", content: "kept", timestamp: 1 });
+  const prefix = [source.getHeader(), ...source.getEntries()].map((row) => JSON.stringify(row)).join("\n");
+  const interrupted = Buffer.concat([
+    Buffer.from(`${prefix}\n{"content":"`),
+    Buffer.from("汉").subarray(0, 2),
+  ]);
+  await writeFile(path, interrupted);
+  expect(() => Array.from(readTranscriptLines(path))).toThrow(/UTF-8.*line 3/);
+  expect(SessionManager.open(path).getEntries()).toEqual(source.getEntries());
+  expect(await readFile(path)).toEqual(interrupted);
 });
 
 it("legacy import preserves a truncated tail, rejects middle damage and recovers an unpaired call without executing", async () => {
