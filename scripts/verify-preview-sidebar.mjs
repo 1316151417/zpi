@@ -121,6 +121,18 @@ const special = {
   runUserAction: "({operation})=>operation()",
   testId: '(...parts)=>parts.join(":")',
 };
+const artifacts = join(reference, "packages/shared/src/conversation-preview-artifacts.ts");
+const stubSources = new Map([
+  ...["FileApplicationChoices", "FileSaveAsMenuItem", "DefaultFileApplicationLabel"].map((name) => [
+    name,
+    join(refUI, "file-menu", `${name}.tsx`),
+  ]),
+  ["buildConversationPreviewArtifactCandidatesFromReferences", artifacts],
+  ["CONVERSATION_PREVIEW_CARD_CANDIDATE_LIMIT", artifacts],
+  ["CONVERSATION_PREVIEW_CARD_VISIBLE_LIMIT", artifacts],
+  ["extractConversationPreviewFileReferences", artifacts],
+  ["MEDIA_PREVIEW_FORMATS", join(reference, "packages/shared/src/media-preview.ts")],
+]);
 const prelude = `import messages from ${JSON.stringify(messagesFile)};globalThis.__intl={formatMessage:({id},values={})=>(messages[id]??id).replace(/\\{(\\w+)\\}/g,(_,k)=>values[k]??k)};globalThis.__apps=[{id:'finder',name:'Finder',iconDataUrl:'/file-actions/finder.png'}];globalThis.__fileService={checkFilesExist:async({paths})=>paths.map(path=>({path,exists:true}))};`;
 await writeFile(join(output, "prelude.ts"), prelude);
 let bundlingName = "ref";
@@ -138,8 +150,7 @@ const plugin = {
           } catch {}
         }
       }
-      if (args.path === "@zcode/shared/conversation-preview-artifacts")
-        return { path: join(reference, "packages/shared/src/conversation-preview-artifacts.ts") };
+      if (args.path === "@zcode/shared/conversation-preview-artifacts") return { path: artifacts };
       const importer = await read(args.importer);
       const stubKey = `${args.path}::${args.importer}`;
       const names = exportsForStub.get(stubKey) ?? new Set();
@@ -158,20 +169,12 @@ const plugin = {
     });
     build.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({
       contents: [...(exportsForStub.get(args.path) ?? [])]
-        .map((name) =>
-          ["FileApplicationChoices", "FileSaveAsMenuItem", "DefaultFileApplicationLabel"].includes(name)
-            ? `export {${name}} from ${JSON.stringify(join(refUI, "file-menu", `${name}.tsx`))};`
-            : [
-                  "buildConversationPreviewArtifactCandidatesFromReferences",
-                  "CONVERSATION_PREVIEW_CARD_CANDIDATE_LIMIT",
-                  "CONVERSATION_PREVIEW_CARD_VISIBLE_LIMIT",
-                  "extractConversationPreviewFileReferences",
-                ].includes(name)
-              ? `export {${name}} from ${JSON.stringify(join(reference, "packages/shared/src/conversation-preview-artifacts.ts"))};`
-              : name === "MEDIA_PREVIEW_FORMATS"
-                ? `export {MEDIA_PREVIEW_FORMATS} from ${JSON.stringify(join(reference, "packages/shared/src/media-preview.ts"))};`
-                : `export const ${name}=${special[name] ?? "()=>null"};`,
-        )
+        .map((name) => {
+          const source = stubSources.get(name);
+          return source
+            ? `export {${name}} from ${JSON.stringify(source)};`
+            : `export const ${name}=${special[name] ?? "()=>null"};`;
+        })
         .join("\n"),
       loader: "tsx",
       resolveDir: root,
