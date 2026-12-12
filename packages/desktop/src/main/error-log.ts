@@ -1,4 +1,13 @@
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import type { MediaBudgetStats, ResponsesSessionDiagnostic } from "@zpi-dev/ai";
 
@@ -20,6 +29,47 @@ function redact(value: string): string {
     .slice(0, 32_000);
 }
 
+function logFile(path: string) {
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (file && (!file.isFile() || file.nlink !== 1n)) throw new Error("Unexpected error log target");
+  return file;
+}
+
+function appendLog(path: string, entry: string) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  let expected = logFile(path);
+  if (
+    entry &&
+    expected?.size &&
+    expected.size + BigInt(Buffer.byteLength(entry)) > BigInt(maxErrorLogBytes)
+  ) {
+    const backup = `${path}.1`;
+    logFile(backup);
+    renameSync(path, backup);
+    expected = undefined;
+  }
+  // Never block startup on a pipe or redirect a diagnostic into another file.
+  const flags =
+    constants.O_WRONLY |
+    constants.O_APPEND |
+    (constants.O_NONBLOCK ?? 0) |
+    (constants.O_NOFOLLOW ?? 0) |
+    (expected ? 0 : constants.O_CREAT | constants.O_EXCL);
+  const fd = openSync(path, flags, 0o600);
+  try {
+    const actual = fstatSync(fd, { bigint: true });
+    if (
+      !actual.isFile() ||
+      actual.nlink !== 1n ||
+      (expected && (expected.dev !== actual.dev || expected.ino !== actual.ino))
+    )
+      throw new Error("Error log target changed");
+    if (entry) appendFileSync(fd, entry);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Synchronous, best-effort writes also retain errors immediately before a process exits. */
 export class ErrorLog {
   readonly path: string;
@@ -29,10 +79,7 @@ export class ErrorLog {
   constructor(dataDir: string, context: Context = {}) {
     this.path = join(dataDir, "agent", "logs", "error.log");
     this.context = context;
-    this.safely(() => {
-      mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-      appendFileSync(this.path, "", { mode: 0o600 });
-    });
+    this.safely(() => appendLog(this.path, ""));
   }
 
   write(source: string, error: unknown, context: Context = {}): void {
@@ -56,15 +103,7 @@ export class ErrorLog {
         message: redact(message),
         ...(typeof details?.stack === "string" ? { stack: redact(details.stack) } : {}),
       })}\n`;
-      mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-      let size = 0;
-      try {
-        size = statSync(this.path).size;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      if (size && size + Buffer.byteLength(entry) > maxErrorLogBytes) renameSync(this.path, `${this.path}.1`);
-      appendFileSync(this.path, entry, { mode: 0o600 });
+      appendLog(this.path, entry);
     });
   }
 

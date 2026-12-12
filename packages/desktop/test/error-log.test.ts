@@ -1,4 +1,16 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import {
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ResponsesSession } from "@zpi-dev/ai/api/responses-session";
@@ -41,6 +53,63 @@ it("appends JSON records beside sessions and preserves earlier errors across res
   expect(records[1]).toMatchObject({ source: "main.startup", message: "failed again" });
   expect((await stat(log.path)).mode & 0o777).toBe(0o600);
 });
+
+it.skipIf(process.platform === "win32").each([
+  ["startup", "symbolic"],
+  ["startup", "hard"],
+  ["append", "symbolic"],
+  ["append", "hard"],
+  ["rotation", "symbolic"],
+  ["rotation", "hard"],
+])("error log %s does not change an unrelated %s link", async (stage, type) => {
+  const dir = await directory();
+  const target = join(dir, "unrelated");
+  const path = join(dir, "agent", "logs", "error.log");
+  const linked = stage === "rotation" ? `${path}.1` : path;
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const active = stage === "startup" ? undefined : new ErrorLog(dir);
+  await mkdir(dirname(path), { recursive: true });
+  if (stage === "append") await rm(path);
+  if (stage === "rotation") await writeFile(path, "x".repeat(maxErrorLogBytes));
+  await writeFile(target, "untouched");
+  await (type === "hard" ? link : symlink)(target, linked);
+  const log = active ?? new ErrorLog(dir);
+  log.write("main", "one");
+  log.write("main", "two");
+  expect(await readFile(target, "utf8")).toBe("untouched");
+  expect((await lstat(linked)).isSymbolicLink()).toBe(type === "symbolic");
+  expect((await stat(linked)).ino).toBe((await stat(target)).ino);
+  if (stage === "rotation") expect((await stat(path)).size).toBe(maxErrorLogBytes);
+  expect(stderr).toHaveBeenCalledTimes(1);
+});
+
+it.skipIf(process.platform === "win32")(
+  "startup and error logging never wait for a FIFO reader",
+  async () => {
+    const dir = await directory();
+    const path = join(dir, "agent", "logs", "error.log");
+    await mkdir(dirname(path), { recursive: true });
+    expect(spawnSync("mkfifo", [path]).status).toBe(0);
+    const source = new URL("../src/main/error-log.ts", import.meta.url).href;
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+    import { ErrorLog } from ${JSON.stringify(source)};
+    new ErrorLog(process.argv[1]).write("main","synthetic");
+  `,
+        dir,
+      ],
+      { timeout: 3000, encoding: "utf8" },
+    );
+    expect(child.error, child.stderr).toBeUndefined();
+    expect(child.status, child.stderr).toBe(0);
+    expect(child.stderr.match(/could not write the error log/g)).toHaveLength(1);
+    expect((await lstat(path)).isFIFO()).toBe(true);
+  },
+);
 
 it("redacts common credentials from error messages, stacks and diagnostic context", async () => {
   const log = new ErrorLog(await directory());
