@@ -23,7 +23,8 @@ const args = (index: number, partial_json: unknown = '{"value":"one"}') => ({
   delta: { type: "input_json_delta", partial_json },
 });
 
-async function execute(frames: { type: string; [key: string]: unknown }[]) {
+type Frame = { type: string; label?: string; [key: string]: unknown };
+async function execute(frames: Frame[]) {
   const executions: unknown[] = [];
   let requests = 0;
   const tool: AgentTool = {
@@ -44,9 +45,13 @@ async function execute(frames: { type: string; [key: string]: unknown }[]) {
         ...options,
         apiKey: "fake",
         fetch: async () => {
-          const events = requests++ === 0 ? frames : [start, text, close(0), endTurn, stop];
+          const events: Frame[] = requests++ === 0 ? frames : [start, text, close(0), endTurn, stop];
           return new Response(
-            events.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
+            events
+              .map(
+                ({ label, ...frame }) => `event: ${label ?? frame.type}\ndata: ${JSON.stringify(frame)}\n\n`,
+              )
+              .join(""),
             { headers: { "content-type": "text/event-stream" } },
           );
         },
@@ -58,6 +63,19 @@ async function execute(frames: { type: string; [key: string]: unknown }[]) {
 
 const first = [write(0), close(0)];
 it.each([
+  ["a mislabeled message start", [{ ...start, label: "content_block_stop" }, ...first, finish, stop]],
+  ["a mislabeled tool", [start, { ...write(0), label: "message_stop" }, close(0), finish, stop]],
+  ["a mislabeled message stop", [start, ...first, finish, { ...stop, label: "content_block_stop" }]],
+  [
+    "a mislabeled provider error",
+    [
+      start,
+      ...first,
+      { label: "message_delta", type: "error", index: 0, error: { message: "provider failed" } },
+      finish,
+      stop,
+    ],
+  ],
   ["no message boundaries", [...first, finish]],
   ["missing message_start", [...first, finish, stop]],
   ["missing message_stop", [start, ...first, finish]],
@@ -119,6 +137,18 @@ it("preserves a text-only gateway stream without the outer message frames", asyn
     stopReason: "stop",
     content: [{ type: "text", text: "ok" }],
   });
+});
+
+it("ignores unknown extension frames without disabling valid tool calls", async () => {
+  const result = await execute([
+    start,
+    { ...write(0, "ignored"), label: "proxy.event" },
+    { label: "message_delta", type: "proxy.counter" },
+    ...first,
+    finish,
+    stop,
+  ]);
+  expect(result.executions).toEqual([{ id: "one", input: { value: "one" } }]);
 });
 
 it.each([

@@ -569,18 +569,21 @@ async function* iterateAnthropicEvents(
       continue;
     }
 
-    let event: RawMessageStreamEvent;
+    let event: RawMessageStreamEvent | { type: "error" };
     try {
-      event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
+      event = parseJsonWithRepair(sse.data);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(
         `Could not parse Anthropic SSE event ${sse.event}: ${message}; data=${sse.data}; raw=${sse.raw.join("\\n")}`,
       );
     }
+    if (event.type === "error") throw anthropicStreamError(sse.data, response.headers);
+    if (!ANTHROPIC_MESSAGE_EVENTS.has(event.type)) continue;
 
     // Some text-only gateways omit message boundaries. Remember earlier violations in
     // case a local tool appears later, without requiring contiguous or ordered indices.
+    invalidSequence ||= sse.event !== event.type;
     if (event.type === "message_start") {
       invalidSequence ||= sawMessageStart;
       sawMessageStart = true;
