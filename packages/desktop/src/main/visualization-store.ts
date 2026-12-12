@@ -58,7 +58,10 @@ async function atomicWrite(path: string, content: string): Promise<void> {
 }
 
 async function readBounded(path: string, limit: number): Promise<string> {
-  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const file = await open(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
   try {
     const info = await file.stat();
     if (!info.isFile() || info.size > limit) throw new Error("invalid_input: 无效的可视化文件");
@@ -183,6 +186,11 @@ export class VisualizationStore {
     if (!(await lstat(directory)).isDirectory()) throw new Error("storage: 可视化目录不可用");
   }
 
+  private async checkDirectory(directory: string): Promise<void> {
+    if (!(await lstat(this.root)).isDirectory() || !(await lstat(directory)).isDirectory())
+      throw new Error("storage: 可视化目录不可用");
+  }
+
   async publish(
     directory: string,
     content: VisualizationContent,
@@ -198,8 +206,7 @@ export class VisualizationStore {
 
   async read(directory: string, id: string): Promise<string> {
     if (!visualizationIdPattern.test(id)) throw new Error("invalid_input: 可视化标识无效");
-    if (!(await lstat(this.root)).isDirectory() || !(await lstat(directory)).isDirectory())
-      throw new Error("storage: 可视化目录不可用");
+    await this.checkDirectory(directory);
     return readBounded(join(directory, `${id}.html`), visualizationMaxBytes);
   }
 
@@ -226,7 +233,7 @@ export class VisualizationStore {
       }
     }
     try {
-      if (!(await lstat(this.root)).isDirectory() || !(await lstat(directory)).isDirectory()) return [];
+      await this.checkDirectory(directory);
       const value: unknown = JSON.parse(await readBounded(path, checkpointLimit));
       return Array.isArray(value) ? value.filter(isDraft) : [];
     } catch (error) {
@@ -302,7 +309,12 @@ export class VisualizationStore {
       }
       const payload = serializeDrafts(checkpoint.drafts, !checkpoint.running);
       if (payload === undefined) {
-        await rm(path, { force: true });
+        try {
+          await this.checkDirectory(dirname(path));
+          await rm(path, { force: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
       } else {
         await this.ensure(dirname(path));
         await atomicWrite(path, payload);

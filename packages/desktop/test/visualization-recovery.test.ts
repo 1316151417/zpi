@@ -1,18 +1,23 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rename,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { promisify } from "node:util";
 import type { RunView, ViewBlock } from "@zpi-dev/ui";
 import { expect, it, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
@@ -48,6 +53,80 @@ async function checkpointStore() {
   });
   return { root, report, store, dir };
 }
+
+it.skipIf(process.platform === "win32").each(["published", "draft"])(
+  "rejects a %s widget FIFO without waiting for a writer",
+  async (action) => {
+    const { report, store, dir } = await checkpointStore();
+    let name: string;
+    let read: () => Promise<unknown>;
+    if (action === "published") {
+      const { id } = await store.publish(dir, { title: "图表", html: "<p>draft</p>" });
+      name = `${id}.html`;
+      read = () => store.read(dir, id);
+    } else {
+      store.observe(dir, turn([widget("card", "call", "<p>draft</p>")], "interrupted"));
+      await store.close();
+      [name] = await readdir(dir);
+      read = () => store.readDrafts(dir, "run");
+    }
+    const path = join(dir, name);
+    await rm(path);
+    await promisify(execFile)("mkfifo", [path]);
+    const reading = read();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = Promise.race([
+        reading,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Widget read blocked")), 1000);
+        }),
+      ]);
+      if (action === "published") await expect(result).rejects.toThrow("无效的可视化文件");
+      else {
+        await expect(result).resolves.toEqual([]);
+        expect(report).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringContaining("无效的可视化文件") }),
+        );
+      }
+    } finally {
+      clearTimeout(timer);
+      // Release the reader even if a regression blocks a libuv worker.
+      const release = await open(path, constants.O_RDWR | constants.O_NONBLOCK);
+      await reading.catch(() => {});
+      await release.close();
+    }
+  },
+);
+
+it.each(["root", "session"])(
+  "does not withdraw a widget from another directory through a replaced %s symlink",
+  async (target) => {
+    const { root, report } = await checkpointStore();
+    const storage = join(root, "widgets");
+    const store = new VisualizationStore(storage, report);
+    const dir = store.directory("workspace", "session");
+    store.observe(dir, turn([widget("card", "call", "<p>draft</p>")]));
+    await store.close();
+    const [name] = await readdir(dir);
+    const backup = join(root, "original");
+    const other = join(root, "unrelated");
+    const replaced = target === "session" ? dir : storage;
+    const unrelated = target === "session" ? other : join(other, basename(dir));
+    await rename(replaced, backup);
+    await mkdir(unrelated, { recursive: true });
+    await writeFile(join(unrelated, name), "unrelated data");
+    await symlink(other, replaced, "junction");
+    store.observe(dir, turn([], "interrupted"));
+    await store.close();
+    expect(await readFile(join(unrelated, name), "utf8")).toBe("unrelated data");
+    expect(report).toHaveBeenCalled();
+    await rm(replaced);
+    await rename(backup, replaced);
+    await store.close();
+    expect(await readdir(dir)).toEqual([]);
+  },
+);
 
 it.each(["running", "interrupted"] as const)(
   "retries a failed %s widget checkpoint at close without requiring another event",
