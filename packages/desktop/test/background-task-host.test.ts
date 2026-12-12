@@ -1,7 +1,8 @@
 import { TaskControls } from "@zpi-dev/builtin-plugins/tasks/controls";
 import { SessionManager } from "@zpi-dev/coding-agent";
 import { expect, test, vi } from "vitest";
-import { chunk, done, send } from "../../../tests/fake-server.ts";
+import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
+import { SessionHooks } from "../../coding-agent/src/plugins/session-hooks.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
 import { cleanup, codec, fixture, run } from "./helpers/context-fixture.ts";
@@ -139,6 +140,21 @@ test("completion wakes an idle owner with a model-only task notification", async
   expect(JSON.stringify(f.server.requests.at(-1))).toContain("task-notification");
 });
 
+function deliverBuildResult(host: SessionHost, parentSessionId: string) {
+  return host.plugins.inbox.deliver(
+    {
+      parentSessionId,
+      agentId: "exec_job",
+      agentType: "bash",
+      description: "Build",
+      status: "completed",
+      result: "PENDING_BUILD_RESULT",
+    },
+    undefined,
+    true,
+  );
+}
+
 test.each(["idle", "active"])(
   "a failed %s Bash notification wake survives restart and is accepted once",
   async (state) => {
@@ -151,19 +167,7 @@ test.each(["idle", "active"])(
       attempts.push(input.deliveryId ?? "");
       throw new Error("model temporarily unavailable");
     });
-    const deliver = () =>
-      f.host.plugins.inbox.deliver(
-        {
-          parentSessionId: id,
-          agentId: "exec_job",
-          agentType: "bash",
-          description: "Build",
-          status: "completed",
-          result: "PENDING_BUILD_RESULT",
-        },
-        undefined,
-        true,
-      );
+    const deliver = () => deliverBuildResult(f.host, id);
     const deliveries: Promise<void>[] = [];
     const off = f.host.subscribe(({ event }) => {
       if (state === "active" && event.type === "started") deliveries.push(deliver());
@@ -203,6 +207,142 @@ test.each(["idle", "active"])(
     ).toHaveLength(1);
   },
 );
+
+test.each(["idle", "tool", "restart"])(
+  "a stopped notification wake remains deliverable once via %s",
+  async (mode) => {
+    const f = await fixture((_, response, index) => {
+      if (mode === "tool" && index === 1) {
+        send(
+          response,
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "read",
+                type: "function",
+                function: { name: "read", arguments: '{"path":"missing"}' },
+              },
+            ],
+          }),
+        );
+        done(response, "tool_calls");
+      } else {
+        send(response, chunk({ content: "ok" }));
+        done(response);
+      }
+    });
+    const id = f.session.id;
+    await run(f, "Build");
+    const preparing = deferred();
+    const release = deferred();
+    const hook = vi.spyOn(SessionHooks.prototype, "preparePrompt").mockImplementationOnce(async () => {
+      preparing.resolve();
+      await release.promise;
+      return [];
+    });
+    let host = f.host,
+      settings = f.settings;
+    let deliveryId: string;
+    const row = () =>
+      settings.state.db
+        .prepare(
+          "SELECT status,status_reason,promoted_message_id FROM agent_db.session_input WHERE session_id=? AND id=?",
+        )
+        .get(id, deliveryId);
+    try {
+      await deliverBuildResult(host, id);
+      await preparing.promise;
+      const notification = host.plugins.inbox.followUp(id)[0];
+      const wake = host.activeRuns.get(id);
+      if (!wake || !notification?.deliveryId) throw new Error("Missing notification wake");
+      deliveryId = notification.deliveryId;
+      expect(row()?.status).toBe("admitted");
+      const stopped = host.abortRun({ sessionId: id, runId: wake.runId });
+      release.resolve();
+      await stopped;
+    } finally {
+      release.resolve();
+      hook.mockRestore();
+    }
+    expect(row()).toMatchObject({
+      status: "cancelled",
+      status_reason: "turn_cancelled",
+      promoted_message_id: null,
+    });
+    expect(f.server.requests).toHaveLength(1);
+    expect(host.plugins.inbox.followUp(id)).toMatchObject([{ deliveryId }]);
+    if (mode === "restart") {
+      await host.close();
+      settings = new SettingsStore(f.dir, codec);
+      host = new SessionHost(f.dir, settings, f.resources, f.workspace);
+      cleanup.push(() => host.close());
+      await host.init();
+    }
+    await run({ ...f, host, settings }, "Continue");
+    await expect.poll(() => row()?.status).toBe("promoted");
+    await host.activeRuns.get(id)?.done;
+    expect(row()?.status_reason).toBeNull();
+    expect(settings.state.getRuntime(id, "subagent_inbox")[0]?.data).toEqual([]);
+    expect(f.server.requests).toHaveLength(3);
+    expect(JSON.stringify(f.server.requests[2].messages)).toContain("PENDING_BUILD_RESULT");
+    await run({ ...f, host, settings }, "Another turn");
+    expect(f.server.requests).toHaveLength(4);
+    expect(
+      host.sessions.get(id)?.messages.filter((m) => m.role === "user" && m.inputId === deliveryId),
+    ).toHaveLength(1);
+    await host.close();
+  },
+);
+
+test("only unpublished wake attempts retained by this inbox can be readmitted", async () => {
+  const f = await fixture();
+  const id = f.session.id;
+  await run(f, "Published");
+  const session = f.host.sessions.get(id);
+  const published = session?.messages.find((message) => message.role === "user");
+  if (!session?.sessionFile || !published?.inputId) throw new Error("Missing original input");
+  const manager = SessionManager.open(session.sessionFile);
+  for (const [inputId, reason] of [
+    ["user", "turn_cancelled"],
+    ["guide", "turn_cancelled"],
+    ["foreign", "turn_cancelled"],
+    ["removed", "transcript_replaced"],
+    ["interrupted", "session_resumed"],
+    ["failed-preparation", "turn_ended"],
+  ]) {
+    manager.admitInput(
+      { role: "user", inputId, content: "input", timestamp: 1 },
+      inputId === "guide" ? "guide" : "startNow",
+    );
+    manager.settleInputs([inputId], reason === "turn_cancelled" ? "cancelled" : "discarded", reason);
+  }
+  const state = f.settings.state;
+  const pending = [published.inputId, "guide", "foreign", "removed", "interrupted", "failed-preparation"];
+  state.setRuntime(
+    id,
+    "subagent_inbox",
+    "inbox",
+    pending.map((deliveryId) => ({
+      deliveryId,
+      sessionId: deliveryId === "foreign" ? "other" : id,
+      subagentNotification: { agentId: "exec_job", agentType: "bash", description: "Build" },
+      backgroundNotification: true,
+    })),
+    "queued",
+  );
+  state.readmitPendingNotifications(id);
+  const rows = state.db.prepare("SELECT id,status FROM agent_db.session_input WHERE session_id=?").all(id);
+  expect(Object.fromEntries(rows.map((row) => [row.id, row.status]))).toEqual({
+    [published.inputId]: "promoted",
+    user: "cancelled",
+    guide: "cancelled",
+    foreign: "cancelled",
+    removed: "discarded",
+    interrupted: "admitted",
+    "failed-preparation": "admitted",
+  });
+});
 
 test("archive stops a live service before hiding its session", async () => {
   const f = await fixture((body, response) => {

@@ -641,6 +641,20 @@ export class StateStore {
       }
     });
   }
+  readmitPendingNotifications(taskId: string): void {
+    // Stop cancels a wake, not the completed task result. Only its durable inbox can
+    // retry the same ID before publication, including after an interrupted startup.
+    this.db
+      .prepare(`UPDATE agent_db.session_input SET status='admitted',status_reason=NULL,time_updated=?
+      WHERE session_id=? AND delivery='startNow' AND promoted_sequence IS NULL AND promoted_message_id IS NULL
+      AND ((status='cancelled' AND status_reason='turn_cancelled')
+        OR (status='discarded' AND status_reason IN ('turn_ended','session_resumed')))
+      AND id IN (SELECT item.value->>'$.deliveryId' FROM task_runtime r, json_each(r.data) item
+        WHERE r.task_id=? AND r.kind='subagent_inbox' AND r.instance_id='inbox' AND r.status='queued'
+        AND item.value->>'$.sessionId'=r.task_id AND item.value->>'$.backgroundNotification'=1
+        AND json_type(item.value,'$.subagentNotification')='object')`)
+      .run(Date.now(), taskId, taskId);
+  }
   deliveredInputIds(id: string, ids: string[]): string[] {
     // Only published user envelopes count as delivered. Admission alone can precede a crash.
     return this.db

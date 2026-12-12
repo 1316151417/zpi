@@ -3284,6 +3284,8 @@ export class SessionHost {
         } else await session.setModel(runModel);
         if (session.state.thinkingLevel !== toThinking(selection.reasoning, model))
           session.setThinkingLevel(toThinking(selection.reasoning, model));
+        if (this.plugins.inbox.followUp(id).some((item) => item.backgroundNotification))
+          this.settings.state.readmitPendingNotifications(id);
         run.session = session;
         const inputContext = {
           inputId: queueItemId ?? input.deliveryId ?? run.runId,
