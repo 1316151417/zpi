@@ -955,6 +955,59 @@ test("canonical reference editing, IME, selection, undo/redo, cross-session care
   }
 });
 
+async function holdSubmitReceipt(app: ElectronApplication) {
+  return app.evaluateHandle(({ ipcMain }) => {
+    const internal = ipcMain as unknown as {
+      _invokeHandlers: Map<string, (event: unknown, method: string, args: unknown[]) => Promise<unknown>>;
+    };
+    const original = internal._invokeHandlers.get("zpi:call");
+    if (!original) throw Error("handler");
+    const gate = Promise.withResolvers<void>();
+    ipcMain.removeHandler("zpi:call");
+    ipcMain.handle("zpi:call", async (event, method, args) => {
+      const result = await original(event, method, args);
+      if (method === "submitInput") await gate.promise;
+      return result;
+    });
+    return gate.resolve;
+  });
+}
+
+test("a late model error keeps the picker closed in the newly selected task", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-model-receipt-"));
+  const cwd = join(dir, "workspace");
+  await mkdir(cwd);
+  const a = seedHistory(dir, cwd, 1).id,
+    b = seedHistory(dir, cwd, 1).id;
+  const app = await launchDesktop({ dir, url: "" });
+  try {
+    const page = await app.firstWindow();
+    const editor = page.getByLabel("消息", { exact: true });
+    await select(page, a);
+    const release = await holdSubmitReceipt(app);
+    await editor.fill("no model selected");
+    await editor.press("Enter");
+    await select(page, b);
+    await editor.fill("unrelated draft");
+    await release.evaluate((resume) => resume());
+    // Wait for the renderer to process the earlier reply before checking the menu.
+    await expect
+      .poll(() => page.evaluate((id) => window.zpi.getDraft(id), b))
+      .toMatchObject({
+        ok: true,
+        value: { text: "unrelated draft" },
+      });
+    await expect(page.locator(".model-menu")).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    await select(page, a);
+    await expect(editor).toHaveText("no model selected");
+    await editor.press("Enter");
+    await expect(page.locator(".model-menu")).toBeVisible();
+  } finally {
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app.close()]);
+  }
+});
+
 test("accepted submit clears only submitted content, rejects duplicates and preserves other drafts", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-submit-"));
   const server = await fakeServer((_, res) => {
@@ -972,24 +1025,7 @@ test("accepted submit clears only submitted content, rejects duplicates and pres
     await select(page, b);
     await page.getByLabel("消息", { exact: true }).fill("B 草稿");
     await select(page, a);
-    await app.evaluate(({ ipcMain }) => {
-      const internal = ipcMain as unknown as {
-        _invokeHandlers: Map<string, (event: unknown, method: string, args: unknown[]) => Promise<unknown>>;
-      };
-      const original = internal._invokeHandlers.get("zpi:call");
-      if (!original) throw Error("handler");
-      let release!: () => void;
-      const gate = new Promise<void>((r) => {
-        release = r;
-      });
-      (globalThis as unknown as { releaseSubmit: () => void }).releaseSubmit = release;
-      ipcMain.removeHandler("zpi:call");
-      ipcMain.handle("zpi:call", async (event, method, args) => {
-        const result = await original(event, method, args);
-        if (method === "submitInput") await gate;
-        return result;
-      });
-    });
+    const release = await holdSubmitReceipt(app);
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("实际提交的完整内容");
     await editor.press("Enter");
@@ -1005,7 +1041,7 @@ test("accepted submit clears only submitted content, rejects duplicates and pres
     await editor.press("Meta+Shift+z");
     await expect(editor).toHaveText("B 草稿");
     await editor.pressSequentially(" 新内容");
-    await app.evaluate(() => (globalThis as unknown as { releaseSubmit: () => void }).releaseSubmit());
+    await release.evaluate((resume) => resume());
     await expect(editor).toHaveText("B 草稿 新内容");
     await select(page, a);
     await expect(editor).toHaveText("实际提交的完整内容");

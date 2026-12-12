@@ -1081,7 +1081,9 @@ export function App() {
                           result.error.code === "configuration" &&
                           !view.controls?.selectionValid
                         ) {
-                          setModelOpen(true);
+                          const { selected, views } = useStore.getState();
+                          if (selected === view.sessionId && !views.get(selected)?.controls?.selectionValid)
+                            setModelOpen(true);
                           throw new Error("selection_required");
                         }
                         if (unwrap(result).confirmationRequired) return "confirmationRequired";
