@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   reasoningDuration,
   reasoningSummary,
+  replyPresentation,
   runPresentation,
 } from "../src/components/process-presentation.ts";
 import type { RunView, ViewBlock } from "../src/types.ts";
@@ -221,4 +222,34 @@ it("does not merge reasoning across a final answer extracted from completed work
     answer,
     defaultOpen: false,
   });
+});
+
+it("keeps legacy widget hints in place across thinking and progressively replaces them with final prose", () => {
+  const cards = ["A", "B"].map((title, index) => ({
+    ...tool,
+    id: title,
+    messageId: title,
+    name: "show_widget",
+    toolCallId: title,
+    visualization: { id: `95a053b7-b1ab-4d6e-ad69-c6bead0143b${index}`, title },
+  }));
+  const [a, b] = cards.map(({ visualization }) => `::visualize{id="${visualization.id}"}`);
+  const blocks = cards.flatMap((card) => [
+    { ...text(`hint${card.id}`, "text"), messageId: card.id, commentary: true },
+    { ...text(`thought${card.id}`, "thinking"), messageId: card.id },
+    card,
+  ]);
+  const read = (value: string, running = true) => {
+    const items = value ? [...blocks, { ...text("answer", "text", value), streaming: running }] : blocks;
+    const view = run(items, { status: running ? "running" : "completed" });
+    const placement = replyPresentation(view, true).placement;
+    return placement?.parts.map((item) => (item.kind === "card" ? item.block.id : item.text));
+  };
+  expect(read("")).toEqual(["hintA", "A", "hintB", "B"]);
+  expect(read("开场")).toEqual(["开场", "A", "hintB", "B"]);
+  expect(read(`开场\n${a}\n${b.slice(0, 7)}`)).toEqual(["开场", "A", "hintB", "B"]);
+  expect(read(`开场\n${a}\n过渡`)).toEqual(["开场", "A", "过渡", "B"]);
+  for (const live of [true, false])
+    expect(read(`开场\n${a}\n过渡\n${b}\n收尾`, live)).toEqual(["开场", "A", "过渡", "B", "收尾"]);
+  expect(read("旧回复", false)).toEqual(["A", "B", "旧回复"]);
 });

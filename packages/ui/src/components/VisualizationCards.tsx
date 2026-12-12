@@ -1,5 +1,4 @@
 import { visualizationSizeError } from "@zpi-dev/builtin-plugins/visualization";
-import type { VisualizationPart } from "@zpi-dev/builtin-plugins/visualization-references";
 import { CircleAlert, TriangleAlert } from "lucide-react";
 import {
   memo,
@@ -15,6 +14,7 @@ import { createPortal } from "react-dom";
 import type { RunView, VisualizationDraft } from "../types.ts";
 import { isVisualizationBlock, visualizationToolPreview } from "./tool-input-preview.ts";
 import type { ToolView } from "./tool-presentation.ts";
+import type { VisualizationItem } from "./visualization-layout.ts";
 
 export interface VisualizationServices {
   url: string;
@@ -97,7 +97,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
   const frame = useRef<HTMLIFrameElement>(null);
   const [load, setLoad] = useState(0);
   const [ready, setReady] = useState(false);
-  const [height, setHeight] = useState(120);
+  const [size, setSize] = useState({ height: 120, preview: false });
   const [failure, setFailure] = useState<"load" | "script">();
   const [imageError, setImageError] = useState(false);
   const handleAction = useEffectEvent((action: unknown) => {
@@ -120,7 +120,10 @@ const VisualizationFrame = memo(function VisualizationFrame({
       }
       if (event.data?.type === "zpi:widget:error") setFailure("script");
       if (event.data?.type === "zpi:widget:height" && Number.isFinite(event.data.height))
-        setHeight(Math.min(1600, Math.max(48, Math.ceil(event.data.height))));
+        setSize({
+          height: Math.min(1600, Math.max(48, Math.ceil(event.data.height))),
+          preview: event.data.preview === true,
+        });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -167,7 +170,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
         src={services.url}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        style={{ height }}
+        style={{ height: size.height, maxHeight: size.preview ? "min(65vh, 640px)" : undefined }}
         onLoad={() => {
           setReady(false);
           setLoad((previous) => previous + 1);
@@ -343,8 +346,8 @@ export function VisualizationCards({
   sessionId: string;
   run: RunView;
   services: VisualizationServices;
-  parts?: VisualizationPart[];
-  renderText: (text: string, index: number) => ReactNode;
+  parts?: VisualizationItem[];
+  renderText: (text: string, index: number, streaming: boolean) => ReactNode;
 }) {
   const running = run.status === "running";
   const [saved, setSaved] = useState<{ runId: string; drafts: VisualizationDraft[] }>();
@@ -370,30 +373,20 @@ export function VisualizationCards({
   const pending = new Map(drafts.map((draft) => [draft.id, draft]));
   const calls = new Map(drafts.filter((draft) => draft.toolCallId).map((draft) => [draft.toolCallId, draft]));
 
-  // A marker can only place a successful call from this run. Never read an
-  // artifact by a model-supplied ID. Keep the tool block key across placement.
-  const referenced = new Set(parts?.flatMap((part) => (part.kind === "card" ? [part.id] : [])));
-  const cards = new Map<string, ReactNode>();
   const output: ReactNode[] = [];
-  for (const block of run.orderedBlocks) {
-    if (!isVisualizationBlock(block)) continue;
+  for (const part of parts ?? []) {
+    if (part.kind === "text") {
+      output.push(renderText(part.text, part.index, part.streaming));
+      continue;
+    }
+    const { block } = part;
     const draft = pending.get(block.id) ?? calls.get(block.toolCallId);
     if (draft) pending.delete(draft.id);
-    const card = (
-      <VisualizationCard key={block.id} {...{ sessionId, runId, services, block, draft, running }} />
+    output.push(
+      <VisualizationCard key={block.id} {...{ sessionId, runId, services, block, draft, running }} />,
     );
-    const id = block.visualization?.id;
-    if (id && block.status === "completed" && !block.isError && referenced.has(id)) cards.set(id, card);
-    else output.push(card);
   }
   for (const draft of pending.values())
     output.push(<VisualizationCard key={draft.id} {...{ sessionId, runId, services, draft, running }} />);
-  for (const part of parts ?? []) {
-    if (part.kind === "text") output.push(renderText(part.text, part.index));
-    else if (cards.has(part.id)) {
-      output.push(cards.get(part.id));
-      cards.delete(part.id);
-    }
-  }
   return output;
 }

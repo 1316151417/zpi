@@ -110,7 +110,6 @@ import {
   reasoningSummary,
   replyPartKey,
   replyPresentation,
-  runAnswerCandidate,
   runPresentation,
 } from "./process-presentation.ts";
 import { appendPromptHistory, readPromptHistory, savePromptHistory } from "./prompt-history.ts";
@@ -604,7 +603,9 @@ export const RunGroup = memo(function RunGroup({
   const mayHaveDrafts = run.status !== "running" && run.status !== "completed";
   const defaultOpen = !inlineVisualizations && presentation.defaultOpen;
   const process = inlineVisualizations
-    ? presentation.process.filter((block) => block !== reply && !isVisualizationBlock(block))
+    ? presentation.process.filter(
+        (block) => block !== reply && !placement?.transient.has(block.id) && !isVisualizationBlock(block),
+      )
     : presentation.process;
   const answerSources = useMemo(() => collectAnswerSources(run, answer?.id), [run, answer?.id]);
   const latestText = run.orderedBlocks.findLast((block) => block.type === "text");
@@ -677,23 +678,22 @@ export const RunGroup = memo(function RunGroup({
       )}
     </div>
   );
-  const renderAssistantText = (text: string, index = 0) => {
-    if (!reply) return null;
-    const key = replyPartKey(answer ? `${run.runId}:answer` : reply.id, index);
+  const renderAssistantText = (text: string, index = 0, streaming = Boolean(reply?.streaming)) => {
+    const key = replyPartKey(`${run.runId}:answer`, index);
     return (
       <div
         key={`text:${index}`}
         className="answer"
         data-find-key={key}
         data-conversation-selectable="assistant"
-        data-selection-key={answer ? `${sessionId}:${key}` : key}
+        data-selection-key={`${sessionId}:${key}`}
       >
         <Markdown
           workspace={workspace}
           onImage={onImage}
           onDownloadImage={context?.downloadImage}
           text={text}
-          streaming={Boolean(reply.streaming)}
+          streaming={streaming}
           onLink={onLink}
           onCopy={onCopy}
           onFile={onFile}
@@ -1133,12 +1133,8 @@ export function Conversation({
         if (runId) {
           following.current = false;
           const index = view.runs.findIndex((run) => run.runId === runId);
-          const run = view.runs[index];
-          const replyKey =
-            visualizationServices && run?.status === "running" && run.orderedBlocks.some(isVisualizationBlock)
-              ? runAnswerCandidate(run)?.id
-              : `${runId}:answer`;
-          const inReply = replyKey && (match.key === replyKey || match.key.startsWith(`${replyKey}:part:`));
+          const replyKey = `${runId}:answer`;
+          const inReply = match.key === replyKey || match.key.startsWith(`${replyKey}:part:`);
           if (!inReply && match.key !== `${runId}:user`) {
             setExpanded((current) => (current[runId] ? current : { ...current, [runId]: true }));
             setBlocks((current) => (current[match.key] ? current : { ...current, [match.key]: true }));

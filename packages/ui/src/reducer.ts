@@ -169,6 +169,7 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
       replace(id, {
         ...block,
         streaming: false,
+        ...(event.commentary && { commentary: true }),
         ...(block.startedAt !== undefined ? { endedAt: event.timestamp } : {}),
       });
   } else if (event.type === "settled") {
@@ -365,6 +366,7 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
                 ? { startedAt: m.timestamp }
                 : {}),
             text: c.type === "text" ? c.text : c.thinking,
+            ...(c.type === "text" && c.phase === "commentary" && { commentary: true }),
             streaming: false,
           });
           if (c.type === "text" && c.text.trim()) finalIds.push(id);

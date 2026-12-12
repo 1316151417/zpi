@@ -6,6 +6,7 @@ export const visualizationToolName = "show_widget";
 export const visualizationMaxBytes = 256 * 1024;
 export const visualizationSizeError = "Reduce widget_code to at most 256 KiB of UTF-8.";
 export const visualizationMaxTitleLength = 120;
+export const visualizationMaxIntroLength = 8192;
 export interface VisualizationContent {
   title: string;
   html: string;
@@ -74,16 +75,27 @@ export function createVisualizationTool(
     name: visualizationToolName,
     label: "Show Widget",
     description:
-      "Stream an inline HTML or SVG card. Follow the zpi-visualize skill and author the fragment directly in this call once the facts are checked. Call once per independent card. Place each returned ::visualize reference on its own line in the final answer where the card belongs. Do not write a separate HTML file unless requested.",
+      "Stream an inline card following zpi-visualize. Write the answer paragraph introducing this card in text_before FIRST, then the title and widget_code. Call once per card in reading order. Each returned ::visualize line places both the paragraph and card in the final answer. Do not write a separate HTML file unless requested.",
     parameters: Type.Object({
+      text_before: Type.Optional(
+        Type.String({
+          maxLength: visualizationMaxIntroLength,
+          description:
+            "Markdown shown immediately before this card. Write the actual opening or transition (including any story or instructions) here before generating the markup. Omit for a standalone card. No progress updates, references or repeats.",
+        }),
+      ),
       title: Type.String({ minLength: 1, maxLength: visualizationMaxTitleLength }),
       widget_code: Type.String({
         minLength: 1,
         description:
-          "HTML or SVG fragment, up to 256 KiB (UTF-8). Use one .viz-panel for a self-contained chart or tool. Stream the default view as static markup first, including visible diagram connections. Put interaction scripts last.",
+          "HTML or SVG fragment, up to 256 KiB (UTF-8). Use one .viz-panel for a self-contained chart or tool. Stream essential layout styles and explicit icon dimensions before the elements that need them. Render the default view in markup. Put interaction scripts last.",
       }),
     }),
-    async execute(_id: string, input: { title: string; widget_code: string }, signal?: AbortSignal) {
+    async execute(
+      _id: string,
+      input: { text_before?: string; title: string; widget_code: string },
+      signal?: AbortSignal,
+    ) {
       const content = { title: input.title.trim(), html: input.widget_code };
       validateVisualizationContent(content);
       const visualization = await publish(content, signal);
@@ -91,7 +103,7 @@ export function createVisualizationTool(
         content: [
           {
             type: "text" as const,
-            text: `Place ${JSON.stringify(content.title)} in the final answer by copying this line exactly once:\n::visualize{id="${visualization.id}"}`,
+            text: `Place ${JSON.stringify(content.title)}${input.text_before?.trim() ? " with its already displayed text_before (do not repeat the paragraph)" : ""} in the final answer by copying this line exactly once:\n::visualize{id="${visualization.id}"}`,
           },
         ],
         details: { visualization },

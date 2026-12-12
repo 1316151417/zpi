@@ -3,6 +3,7 @@
 import {
   fitsVisualizationSize,
   visualizationMaxBytes,
+  visualizationMaxIntroLength,
   visualizationMaxTitleLength,
   visualizationToolName,
 } from "@zpi-dev/builtin-plugins/visualization";
@@ -194,8 +195,24 @@ export function isVisualizationBlock(
   return block.type === "tool" && block.name === visualizationToolName;
 }
 
+// The model sends text_before before widget_code. Read it independently so the
+// first paragraph streams even while the card has no renderable markup.
+export function visualizationIntro(block: ToolView): string | undefined {
+  if (block.name !== visualizationToolName || !block.argsText.includes('"text_before"')) return;
+  const value =
+    block.status === "preparing"
+      ? readPartialString(block.argsText.slice(0, visualizationMaxIntroLength * 6 + 1024), "text_before")
+      : completeToolInput(block)?.text_before;
+  return typeof value === "string" && value.length <= visualizationMaxIntroLength
+    ? value.trimEnd()
+    : undefined;
+}
+
 export function visualizationToolPreview(block: ToolView) {
-  if (block.name !== visualizationToolName || block.argsText.length > visualizationMaxBytes * 6 + 1024)
+  if (
+    block.name !== visualizationToolName ||
+    block.argsText.length > (visualizationMaxBytes + visualizationMaxIntroLength) * 6 + 1024
+  )
     return;
   const complete = completeToolInput(block);
   const html = complete ? complete.widget_code : readPartialString(block.argsText, "widget_code");

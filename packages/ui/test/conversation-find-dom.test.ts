@@ -174,7 +174,7 @@ it("indexes only user labels and assistant prose while preserving run navigation
   expect(index.read({ ...run, kind: "compact" })).toEqual([]);
 });
 
-it("places only this turn's widgets between searchable Markdown sections and copies just the prose", async () => {
+function widgetFixture() {
   // Use an inert document in the DOM suite, which disables iframe navigation.
   const create = document.createElement.bind(document);
   vi.spyOn(document, "createElement").mockImplementation(((tag: string, options?: ElementCreationOptions) => {
@@ -205,19 +205,7 @@ it("places only this turn's widgets between searchable Markdown sections and cop
     drafts: vi.fn(),
     regenerate: vi.fn(),
   };
-  const render = async (text: string, streaming = false) => {
-    const run: RunView = {
-      runId: "run",
-      status: streaming ? "running" : "completed",
-      startedAt: 1,
-      userMessage: "问题",
-      orderedBlocks: [
-        { id: "work", type: "text", messageId: "tools", text: "过程提示" },
-        ...cards,
-        { id: "reply", type: "text", messageId: "end", text, streaming },
-      ],
-      finalAnswerBlockIds: ["reply"],
-    };
+  const renderRun = async (run: RunView) => {
     await act(async () =>
       root.render(
         createElement(RunGroup, {
@@ -240,6 +228,127 @@ it("places only this turn's widgets between searchable Markdown sections and cop
       container.querySelectorAll(".assistant-message-row > :is(.answer,.visualization-card)"),
       (node) => node.getAttribute("aria-label") ?? node.textContent,
     );
+  return { cards, a, b, foreign, order, services, onCopy, renderRun };
+}
+
+it("caps large preview measurements until the frame reports its final height", async () => {
+  const { cards, renderRun } = widgetFixture();
+  await renderRun({
+    runId: "run",
+    status: "running",
+    startedAt: 1,
+    userMessage: "问题",
+    orderedBlocks: [cards[0]],
+    finalAnswerBlockIds: [],
+  });
+  const frame = container.querySelector("iframe");
+  if (!frame?.contentWindow) throw new Error("Missing widget frame");
+  const measure = async (height: number, preview: boolean) => {
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { type: "zpi:widget:height", height, preview },
+        }),
+      );
+    });
+  };
+  await measure(2557, true);
+  expect(frame.style.maxHeight).toBe("min(65vh, 640px)");
+  await measure(584, true);
+  expect(frame.style.maxHeight).toBe("min(65vh, 640px)");
+  await measure(584, false);
+  expect(frame.style.maxHeight).toBe("");
+  expect(frame.style.height).toBe("584px");
+});
+
+it("streams introductory Markdown before either iframe and keeps the order as partial references arrive", async () => {
+  const { cards, a, b, order, services, onCopy, renderRun } = widgetFixture();
+  const [first, second] = cards.map((card, i) => ({
+    ...card,
+    argsText: JSON.stringify({
+      text_before: i ? "**过渡**" : "开场",
+      title: card.id,
+      widget_code: "<p>demo</p>",
+    }),
+  }));
+  const partial = (card: typeof first, argsText: string) => ({
+    ...card,
+    status: "preparing" as const,
+    visualization: undefined,
+    argsText,
+  });
+  const render = async (blocks: RunView["orderedBlocks"], text = "", done = false) =>
+    renderRun({
+      runId: "run",
+      userMessage: "问题",
+      startedAt: 1,
+      status: done ? "completed" : "running",
+      orderedBlocks: text
+        ? [...blocks, { type: "text", messageId: "end", id: "reply", text, streaming: !done }]
+        : blocks,
+      finalAnswerBlockIds: text ? ["reply"] : [],
+    });
+  await render([partial(first, '{"text_before":"开')]);
+  expect(order()).toEqual(["开"]);
+  const opening = container.querySelector(".answer");
+  await render([first]);
+  const frame = container.querySelector('iframe[title="A"]');
+  expect(frame).not.toBeNull();
+  expect(order()).toEqual(["开场", "A"]);
+  await render([first, partial(second, '{"text_before":"**过渡**","title":"B"')]);
+  expect(order()).toEqual(["开场", "A", "过渡"]);
+  for (const prefix of [
+    "",
+    a.slice(0, 8),
+    a,
+    `${a}\n\n${b.slice(0, -2)}`,
+    `${a}\n${b}`,
+    "开场",
+    `开场\n${a}\n**过`,
+  ]) {
+    await render([first, second], prefix);
+    expect(order()).toEqual(["开场", "A", "过渡", "B"]);
+  }
+  const end = `${a}\n\n${b}\n\n结尾`;
+  await render([first, second], end);
+  expect(order()).toEqual(["开场", "A", "过渡", "B", "结尾"]);
+  const run = await render([first, second], end, true);
+  expect(order()).toEqual(["开场", "A", "过渡", "B", "结尾"]);
+  expect(container.querySelector('iframe[title="A"]')).toBe(frame);
+  expect(container.querySelector(".answer")).toBe(opening);
+  expect(services.read).toHaveBeenCalledTimes(2);
+  const targets = createConversationFindIndex(workspace, [], [], true).read(run);
+  expect(targets.slice(1).map((target) => target.text)).toEqual(["开场", "过渡", "结尾"]);
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('.assistant-message-actions [aria-label="复制"]')?.click(),
+  );
+  expect(onCopy).toHaveBeenCalledWith("开场\n\n**过渡**\n\n结尾");
+  await render([first, second], `开场\n${a}\n结尾`, true);
+  expect(order()).toEqual(["开场", "A", "过渡", "B", "结尾"]);
+  await render([first, second], `补充\n${a}\n${b}`, true);
+  expect(order().slice(1)).toEqual(["A", "过渡", "B"]);
+  expect(order()[0]).toContain("开场");
+  expect(order()[0]).toContain("补充");
+});
+
+it("places only this turn's widgets between searchable Markdown sections and copies just the prose", async () => {
+  const { cards, a, b, foreign, order, services, onCopy, renderRun } = widgetFixture();
+  const render = async (text: string, streaming = false) => {
+    const run: RunView = {
+      runId: "run",
+      status: streaming ? "running" : "completed",
+      startedAt: 1,
+      userMessage: "问题",
+      orderedBlocks: [
+        { id: "work", type: "text", messageId: "tools", text: "过程提示" },
+        ...cards,
+        { id: "reply", type: "text", messageId: "end", text, streaming },
+      ],
+      finalAnswerBlockIds: ["reply"],
+    };
+    return renderRun(run);
+  };
   await render("引言", true);
   const first = container.querySelector(".assistant-message-row > .answer");
   await render(`引言\n\n${b.slice(0, -3)}`, true);

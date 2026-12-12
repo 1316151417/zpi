@@ -54,26 +54,27 @@ export function createConversationFindIndex(
         });
       }
       const { reply, placement } = replyPresentation(run, visualizations);
+      const add = (key: string, source: string) => {
+        let text: string | undefined;
+        if (run.status !== "running") {
+          markdown ??= createMarkdownFindText(workspace);
+          text = markdown(source);
+        }
+        targets.push({
+          key,
+          text: text ?? "",
+          runId: run.runId,
+          rendered: text === undefined,
+        });
+      };
+      const answerKey = `${run.runId}:answer`;
       for (const block of run.orderedBlocks) {
-        if (block.type !== "text") continue;
-        const key = block === reply && run.status !== "running" ? `${run.runId}:answer` : block.id;
-        const add = (source: string, index = 0) => {
-          let text: string | undefined;
-          if (run.status !== "running") {
-            markdown ??= createMarkdownFindText(workspace);
-            text = markdown(source);
-          }
-          targets.push({
-            key: replyPartKey(key, index),
-            text: text ?? "",
-            runId: run.runId,
-            rendered: text === undefined,
-          });
-        };
-        if (block === reply && placement) {
-          for (const part of placement.parts) if (part.kind === "text") add(part.text, part.index);
-        } else add(block.text);
+        if (block.type !== "text" || placement?.transient.has(block.id)) continue;
+        if (block === reply && placement) continue;
+        add(block === reply ? answerKey : block.id, block.text);
       }
+      for (const part of placement?.parts ?? [])
+        if (part.kind === "text") add(replyPartKey(answerKey, part.index), part.text);
     }
     cache.set(run, targets);
     return targets;

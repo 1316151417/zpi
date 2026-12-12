@@ -1,9 +1,10 @@
 // Adapted from ZCode lib/workDuration.ts, ai-elements/reasoning.tsx and
 // v4/conversationTurnWorkSegments.ts (Apache-2.0).
 // See licenses/third-party-notices.txt for provenance.
-import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
+
 import type { RunView, ViewBlock } from "../types.ts";
 import { isVisualizationBlock } from "./tool-input-preview.ts";
+import { visualizationLayout } from "./visualization-layout.ts";
 
 export function runAnswerCandidate(run: RunView) {
   // 与轮尾展示共用判定：后续思考不遮挡答复，工具收尾或未标记的过程正文不能冒充最终答复。
@@ -22,12 +23,7 @@ export function runFinalAnswer(run: RunView) {
 export function replyPresentation(run: RunView, enabled: boolean, answer = runFinalAnswer(run)) {
   const inlineVisualizations = enabled && run.orderedBlocks.some(isVisualizationBlock);
   const reply = inlineVisualizations && run.status === "running" ? runAnswerCandidate(run) : answer;
-  if (!inlineVisualizations || !reply) return { inlineVisualizations, reply };
-  // Keep the first paragraph mounted when the first reference starts streaming.
-  const placement = visualizationReply(reply.text, Boolean(reply.streaming || reply.interrupted)) ?? {
-    text: reply.text,
-    parts: [{ kind: "text" as const, text: reply.text, index: 0 }],
-  };
+  const placement = inlineVisualizations ? visualizationLayout(run, reply) : undefined;
   return { inlineVisualizations, reply, placement };
 }
 

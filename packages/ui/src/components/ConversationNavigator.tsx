@@ -4,40 +4,31 @@ import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-refer
 import { memo, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ConversationQuery } from "../conversation-run-partition.ts";
 import { parseSelectionPrompt } from "../conversation-selections.ts";
-import type { RunView } from "../types.ts";
-import { runFinalAnswer } from "./process-presentation.ts";
+import { replyPresentation } from "./process-presentation.ts";
 
 // Keep previews bounded even when a run contains a very long assistant response.
-function previewText(blocks: RunView["orderedBlocks"]): string {
+function previewText(source: string): string {
   let preview = "";
   let paragraphs = 1;
   let whitespace = false;
   let newlines = 0;
-  for (const block of blocks) {
-    if (block.type !== "text") continue;
-    if (preview) {
+  for (const character of source) {
+    if (/\s/u.test(character)) {
       whitespace = true;
-      newlines = 2;
+      if (character === "\n") newlines++;
+      continue;
     }
-    const source = visualizationReply(block.text, block.streaming)?.text ?? block.text;
-    for (const character of source) {
-      if (/\s/u.test(character)) {
-        whitespace = true;
-        if (character === "\n") newlines++;
-        continue;
-      }
-      if (whitespace && preview) {
-        if (newlines >= 2) {
-          if (paragraphs >= 2) return preview;
-          paragraphs++;
-          preview += "\n";
-        } else preview += " ";
-      }
-      preview += character;
-      whitespace = false;
-      newlines = 0;
-      if (preview.length > 220) return `${preview.slice(0, 217).trimEnd()}...`;
+    if (whitespace && preview) {
+      if (newlines >= 2) {
+        if (paragraphs >= 2) return preview;
+        paragraphs++;
+        preview += "\n";
+      } else preview += " ";
     }
+    preview += character;
+    whitespace = false;
+    newlines = 0;
+    if (preview.length > 220) return `${preview.slice(0, 217).trimEnd()}...`;
   }
   return preview;
 }
@@ -224,14 +215,19 @@ const NavigatorItem = memo(function NavigatorItem({
   const { run } = item;
   const { user, assistant } = useMemo(() => {
     // 运行中只预览首段正文，后续进度不替换它；终态再切到消息区的最终答复。
+    const { reply, placement } = replyPresentation(run, true);
     const answer =
       run.status === "running"
         ? run.orderedBlocks.find((block) => block.type === "text" && block.text.trim())
-        : runFinalAnswer(run);
+        : reply;
+    const source =
+      placement?.text ||
+      (answer && answer.type === "text"
+        ? (visualizationReply(answer.text, answer.streaming)?.text ?? answer.text)
+        : "");
     return {
       user: parseSelectionPrompt(item.text).text.trim() || "用户输入",
-      assistant:
-        (answer && previewText([answer])) || (run.status === "running" ? "助手仍在工作" : "暂无助手正文"),
+      assistant: previewText(source) || (run.status === "running" ? "助手仍在工作" : "暂无助手正文"),
     };
   }, [run, item.text]);
   return (

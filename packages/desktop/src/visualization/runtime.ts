@@ -23,7 +23,7 @@ const measure = () => {
   }
   if (height === reportedHeight) return;
   reportedHeight = height;
-  parent.postMessage({ type: "zpi:widget:height", height }, "*");
+  parent.postMessage({ type: "zpi:widget:height", height, preview: !finalized }, "*");
 };
 new ResizeObserver(measure).observe(root);
 
@@ -106,9 +106,23 @@ window.addEventListener("message", (event) => {
   // Chunks inside an unfinished script can all sanitize to the same visible frame.
   if (!finalized && markup === previousPreview) return;
   applyHTML(root, markup);
+  if (!finalized) {
+    // Until the author's CSS arrives an unsized SVG takes the full row width.
+    // Give icon-sized viewBoxes intrinsic dimensions only in the inert preview.
+    // Author CSS takes precedence and the final morph restores the original SVG.
+    for (const svg of root.querySelectorAll<SVGSVGElement>("svg[viewBox]:not([width]):not([height])")) {
+      const box = svg.viewBox.baseVal;
+      if (box.width > 0 && box.height > 0 && Math.max(box.width, box.height) <= 64)
+        svg.setAttribute("width", String(box.width));
+    }
+  }
   previousPreview = finalized ? undefined : markup;
   sizeCalculatorResults(root, finalized);
   if (finalized) {
+    // Release the host's preview limit with the first *final* measurement,
+    // even if the style rules already produced the same height while streaming.
+    previousSize = undefined;
+    reportedHeight = 0;
     void runScripts(root).then(() => {
       if (!reportedError) root.inert = false;
     }, reportScriptError);

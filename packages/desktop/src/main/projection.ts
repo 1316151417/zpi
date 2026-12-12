@@ -87,8 +87,16 @@ export function projectEvent(event: AgentSessionEvent, messageId: string): Deskt
       return { type: "block_delta", messageId, contentIndex: e.contentIndex, delta: e.delta };
     if (e.type === "toolcall_end")
       return { type: "tool_ready", messageId, contentIndex: e.contentIndex, toolCall: e.toolCall };
-    if (e.type === "thinking_end" || e.type === "text_end")
-      return { type: "block_end", messageId, contentIndex: e.contentIndex, timestamp: Date.now() };
+    if (e.type === "thinking_end" || e.type === "text_end") {
+      const part = e.partial.content[e.contentIndex];
+      return {
+        type: "block_end",
+        messageId,
+        contentIndex: e.contentIndex,
+        timestamp: Date.now(),
+        ...(part?.type === "text" && part.phase === "commentary" && { commentary: true }),
+      };
+    }
   }
   if (event.type === "tool_execution_start")
     return {

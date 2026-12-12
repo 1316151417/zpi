@@ -366,7 +366,11 @@ it("reads widgets byte-for-byte from their owning run without separate HTML file
               type: "function",
               function: {
                 name: "show_widget",
-                arguments: JSON.stringify({ title: "转换", widget_code: html }),
+                arguments: JSON.stringify({
+                  text_before: "现在来试试转换器",
+                  title: "转换",
+                  widget_code: html,
+                }),
               },
             },
           ],
@@ -400,6 +404,8 @@ it("reads widgets byte-for-byte from their owning run without separate HTML file
   const index = isolatedHistory(f.host.sessionPath(f.session.id));
   await index.load();
   const search = index.searchIndexText();
+  expect(search).toContain("现在来试试转换器");
+  expect(search).not.toContain("摄氏度");
   expect(search).toContain("温度演示\n\n演示结束");
   expect(search).not.toContain(artifact.id);
   const store = new VisualizationStore(join(f.dir, "visualizations"), vi.fn());
@@ -421,6 +427,10 @@ it("reads widgets byte-for-byte from their owning run without separate HTML file
   await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
   const fork = await f.host.forkSession(f.session.id, original.runId);
   expect(f.host.getSessionSnapshot(fork.id).view.runs[0].orderedBlocks.at(-1)).toMatchObject({ text: reply });
+  expect(
+    f.host.getSessionSnapshot(fork.id).view.runs[0].orderedBlocks.find((block) => block.type === "tool")
+      ?.argsText,
+  ).toContain("现在来试试转换器");
   expect(await f.host.readVisualization(fork.id, original.runId, artifact.id)).toBe(html);
   await expect(
     readFile(join(store.directory(f.workspace, fork.id), `${artifact.id}.html`)),

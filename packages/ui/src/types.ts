@@ -85,6 +85,7 @@ export type ViewBlock =
       messageId: string;
       type: "text" | "thinking";
       text: string;
+      commentary?: boolean;
       streaming?: boolean;
       interrupted?: boolean;
       startedAt?: number;
@@ -182,7 +183,7 @@ export type DesktopEvent =
   | { type: "session_read"; unreadAt: number }
   | { type: "controls_changed"; controls: SessionControls }
   | { type: "notice"; text: string }
-  | { type: "block_end"; messageId: string; contentIndex: number; timestamp?: number }
+  | { type: "block_end"; messageId: string; contentIndex: number; timestamp?: number; commentary?: boolean }
   | {
       type: "started";
       historyContinuation?: boolean;
