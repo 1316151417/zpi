@@ -1,5 +1,5 @@
 import { mkdir, readFile, realpath, symlink, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { fixture } from "./helpers/host-fixture.ts";
@@ -55,6 +55,46 @@ it("disabled project command does not fall back to user command, and no request 
   expect(server.requests).toHaveLength(0);
   expect(host.getSessionSnapshot(session.id).view.runs).toHaveLength(0);
 });
+
+it.each(["review", "tools/review"])(
+  "an unreadable project /%s cannot activate the user template of the same name",
+  async (name) => {
+    const shell = vi.fn(async () => "MOCK SHELL");
+    const { host, a, b, server } = await fixture((_, response) => done(response), shell);
+    const project = host.commandServices(a.id).commands;
+    const id = `${name.toUpperCase()}.MD`;
+    const userPath = join(host.customCommands.rootDirectory, `${name}.md`);
+    const path = join(project.rootDirectory, id);
+    await mkdir(dirname(userPath), { recursive: true });
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(userPath, "USER !`fixture`");
+    await writeFile(path, "PROJECT");
+    await project.setEnabled({ id, enabled: false });
+    const session = await host.createSession(a.id);
+    const invoke = () => host.startRun({ sessionId: session.id, text: `/${name}` });
+    await writeFile(path, "---\ndescription: incomplete");
+    await expect(invoke()).rejects.toThrow("禁用");
+    const catalog = await host.listSessionCustomCommands(session.id);
+    expect(catalog.commands).toMatchObject([{ id, enabled: false }]);
+    expect(catalog.diagnostics).toMatchObject([{ code: "invalid_frontmatter", path }]);
+    expect((await project.list()).commands).toEqual([]);
+    await writeFile(path, "PROJECT");
+    await expect(invoke()).rejects.toThrow("禁用");
+    expect(host.getSessionSnapshot(session.id).view.runs).toHaveLength(0);
+    expect(server.requests).toHaveLength(0);
+    expect(shell).not.toHaveBeenCalled();
+
+    const other = await host.createSession(b.id);
+    await host.startRun({ sessionId: other.id, text: `/${name}` });
+    await host.activeRuns.get(other.id)?.done;
+    expect(shell).toHaveBeenCalledOnce();
+    await unlink(path);
+    await invoke();
+    await host.activeRuns.get(session.id)?.done;
+    expect(shell).toHaveBeenCalledTimes(2);
+    expect(server.requests).toHaveLength(2);
+  },
+);
 
 it("fresh disk content is used at invocation without scanning other framework directories", async () => {
   const { host, a, dir, server } = await fixture((_, response) => done(response));

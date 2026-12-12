@@ -2043,7 +2043,7 @@ export class SessionHost {
   private async currentCustomCommands(id: string) {
     const record = this.record(id);
     const [project, user] = await Promise.all([
-      this.commandServicesForDirectory(this.cwd(record)).commands.list(),
+      this.commandServicesForDirectory(this.cwd(record)).commands.list({ forInvocation: true }),
       this.customCommands.list(),
     ]);
     const names = new Set<string>();

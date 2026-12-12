@@ -531,7 +531,7 @@ export class CustomCommandsStore {
     if (Buffer.byteLength(content) > this.limits.maxFileBytes)
       fail("file_limit", "Command exceeds the byte limit");
   }
-  list(): Promise<CustomCommandsList> {
+  list(options: { forInvocation?: boolean } = {}): Promise<CustomCommandsList> {
     return this.serialize(async () => {
       const commands: CustomCommand[] = [];
       const diagnostics: CustomCommandDiagnostic[] = [];
@@ -577,10 +577,10 @@ export class CustomCommandsStore {
             break;
           }
           const path = join(directory, entry);
+          const id = prefix ? `${prefix}/${entry}` : entry;
           try {
             await safeDirectory(directory);
             const stat = await fs.lstat(path);
-            const id = prefix ? `${prefix}/${entry}` : entry;
             if (stat.isDirectory()) {
               if (depth >= this.limits.maxDepth) {
                 diagnostics.push({
@@ -616,6 +616,16 @@ export class CustomCommandsStore {
             }
           } catch (error) {
             diagnostics.push(diagnostic(error, path));
+            // A broken project template must not silently invoke a user template of the same name.
+            if (options.forInvocation && isCustomCommandId(id))
+              commands.push({
+                id,
+                name: commandName(id),
+                filePath: path,
+                enabled: false,
+                prompt: "",
+                revision: "",
+              });
           }
         }
       };
