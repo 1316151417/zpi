@@ -398,22 +398,30 @@ export class SubagentPlugin {
           });
       }
       const latest = this.tasks.get(task.agentId);
-      if (latest && this.jobs.get(task.agentId) === done && latest.status !== "running")
+      if (!latest || latest.status === "running" || this.jobs.get(task.agentId) !== done) return;
+      const ownsResult = () =>
+        this.jobs.get(task.agentId) === done && this.tasks.get(task.agentId) === latest;
+      let stage = "写入子智能体输出";
+      try {
         await this.artifacts.finish(latest);
-      // Only the last queued turn notifies the parent, with the complete follow-up result.
-      if (
-        this.jobs.get(task.agentId) === done &&
-        latest?.background &&
-        latest.status !== "running" &&
-        latest.status !== "aborted" &&
-        !this.notified.has(latest) &&
-        !this.closing
-      ) {
-        await this.port.notify(latest);
-        this.notified.add(latest);
+        // Only the last queued turn notifies the parent, with the complete follow-up result.
+        if (!ownsResult()) return;
+        if (latest.background && latest.status !== "aborted" && !this.notified.has(latest) && !this.closing) {
+          stage = "通知父会话";
+          await this.port.notify(latest);
+          this.notified.add(latest);
+        }
+      } catch (error) {
+        // Delivery failure does not undo a completed run or authorize replaying its side effects.
+        if (ownsResult()) {
+          const warning = `${stage}失败：${error instanceof Error ? error.message : String(error)}`;
+          const terminal = { ...latest, error: [latest.error, warning].filter(Boolean).join("\n") };
+          this.tasks.set(task.agentId, terminal);
+          this.port.publish(terminal);
+        }
+        throw error;
       }
-      if (latest && latest.status !== "running" && this.tasks.get(task.agentId) === latest)
-        this.port.publish(latest);
+      if (ownsResult()) this.port.publish(latest);
     })().finally(() => {
       const pending = (this.pendingRuns.get(task.agentId) ?? 1) - 1;
       if (pending) this.pendingRuns.set(task.agentId, pending);

@@ -671,6 +671,63 @@ test("long coordinator failures retain the continuation and ZCode byte-budget su
   await f.plugin.close();
 });
 
+test.each(["finish", "notify"])(
+  "a failed %s publishes the terminal task with a diagnostic",
+  async (stage) => {
+    const f = fixture();
+    const attempted = deferred();
+    const fail = async () => {
+      attempted.resolve();
+      throw new Error("delivery failed");
+    };
+    if (stage === "finish") vi.spyOn(SubagentArtifacts.prototype, "finish").mockImplementationOnce(fail);
+    else vi.mocked(f.port.notify).mockImplementationOnce(fail);
+    const task = await f.launch();
+    vi.mocked(f.port.publish).mockClear();
+    f.turns.get(task.childSessionId)?.resolve();
+    await attempted.promise;
+    await f.plugin.stopAll("parent");
+    expect(f.port.publish).toHaveBeenCalledTimes(1);
+    const terminal = {
+      status: "completed",
+      result: "findings",
+      error: expect.stringContaining("delivery failed"),
+    };
+    expect(f.port.publish).toHaveBeenCalledWith(expect.objectContaining(terminal));
+    expect(f.plugin.list("parent")[0]).toMatchObject(terminal);
+    expect((await f.invoke("TaskOutput", { task_id: task.agentId })).details).toMatchObject({
+      retrieval_status: "success",
+      task: { ...terminal, output: "findings" },
+    });
+    expect(f.port.notify).toHaveBeenCalledTimes(stage === "finish" ? 0 : 1);
+    await f.plugin.close();
+  },
+);
+
+test("a failed notification cannot publish over a resumed task", async () => {
+  const f = fixture();
+  const entered = deferred();
+  const gate = deferred();
+  vi.mocked(f.port.notify).mockImplementationOnce(async () => {
+    entered.resolve();
+    await gate.promise;
+    throw new Error("old notification failed");
+  });
+  const task = await f.launch();
+  f.turns.get(task.childSessionId)?.resolve();
+  await entered.promise;
+  await f.invoke("SendMessage", { to: task.agentId, summary: "Again", message: "Continue" });
+  vi.mocked(f.port.publish).mockClear();
+  gate.resolve();
+  await vi.waitFor(() => expect(f.port.run).toHaveBeenCalledTimes(2));
+  expect(f.port.publish).not.toHaveBeenCalled();
+  expect(f.plugin.list("parent")[0]).toMatchObject({ status: "running", error: undefined });
+  f.turns.get(task.childSessionId)?.resolve();
+  await vi.waitFor(() => expect(f.port.publish).toHaveBeenCalledTimes(1));
+  expect(f.plugin.list("parent")[0]).toMatchObject({ status: "completed", error: undefined });
+  await f.plugin.close();
+});
+
 test("the completed task card is published after output files and inbox acceptance", async () => {
   const f = fixture();
   const accepted = deferred();
