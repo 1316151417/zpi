@@ -1096,12 +1096,12 @@ test("sidebar expansion, distinct composer entries and equal-width pane tabs", a
       if (!result.ok) throw new Error(result.error.message);
       return result.value.cwd;
     }, draftId);
-    await writeFile(join(workspace, "main.txt"), "file content");
+    await writeFile(join(workspace, "main-入口.txt"), "file content");
     await writeFile(join(workspace, "other.txt"), "other file");
     await expect(page.locator(".recent-sessions .session-row")).toHaveCount(0);
     await page.getByLabel("新建任务", { exact: true }).first().click();
     expect(await page.evaluate(() => localStorage.getItem("zpi.selectedSession"))).toBe(draftId);
-    const text = `待发送 [main.txt](${join(workspace, "main.txt")})`;
+    const text = `待发送 [main-入口.txt](${join(workspace, "main-入口.txt")})`;
     await page.getByLabel("消息", { exact: true }).fill(text);
     await expect
       .poll(async () => {
@@ -1112,7 +1112,7 @@ test("sidebar expansion, distinct composer entries and equal-width pane tabs", a
     await app.close();
     app = await launchDesktop({ dir, url: server.url });
     page = await app.firstWindow();
-    await expect(page.getByLabel("消息", { exact: true })).toHaveText("待发送 main.txt");
+    await expect(page.getByLabel("消息", { exact: true })).toHaveText("待发送 main-入口.txt");
     await expect(page.locator(".recent-sessions .session-row")).toHaveCount(0);
     expect(await page.evaluate(() => localStorage.getItem("zpi.selectedSession"))).toBe(draftId);
     const editor = page.getByLabel("消息", { exact: true });
@@ -1144,10 +1144,10 @@ test("sidebar expansion, distinct composer entries and equal-width pane tabs", a
       "data-markdown",
       /\[\$review\]\(.*SKILL\.md\)/,
     );
-    await editor.fill("@main");
+    await editor.fill("@main-入");
     await expect(page.locator(".file-option")).toHaveCount(1);
-    await page.getByRole("option", { name: /main.txt/ }).click();
-    await expect(editor.locator(".inline-mention.file")).toHaveText("main.txt");
+    await page.getByRole("option", { name: "main-入口.txt", exact: true }).click();
+    await expect(editor.locator(".inline-mention.file")).toHaveText("main-入口.txt");
     await editor.fill("");
     await page.getByLabel("添加上下文", { exact: true }).click();
     await expect(page.locator(".command-panel input")).toHaveCount(0);
@@ -1159,10 +1159,10 @@ test("sidebar expansion, distinct composer entries and equal-width pane tabs", a
     await expect(page.getByRole("listbox")).toHaveAttribute("aria-label", "添加上下文");
     await page.locator(".command-panel").press("ArrowDown");
     await page.locator(".command-panel").press("Enter");
-    await expect(editor.locator(".inline-mention.file")).toHaveText("main.txt");
+    await expect(editor.locator(".inline-mention.file")).toHaveText("main-入口.txt");
     await expect(editor.locator(".inline-mention.file")).toHaveAttribute(
       "data-markdown",
-      /\[main\.txt\]\(.*main\.txt\)/,
+      /\[main-入口\.txt\]\(.*main-入口\.txt\)/,
     );
     await editor.fill("/");
     await page.screenshot({ path: "test-results/desktop-composer-commands.png" });
