@@ -31,6 +31,7 @@ interface BrowserEntry {
   url: string;
   visible: boolean;
   error?: string;
+  navigation?: { url: string; fromLoadURL?: boolean };
   detach?: () => void;
 }
 
@@ -244,23 +245,44 @@ export class PaneServices {
       if (entry.epoch === this.epoch && this.browsers.has(id) && !content.isDestroyed())
         this.emit({ type: "browser", state: this.browserState(id) });
     };
-    const loading = () => {
+    const started = ({
+      isMainFrame,
+      isSameDocument,
+      url,
+    }: Electron.WebContentsDidStartNavigationEventParams) => {
+      if (!isMainFrame || isSameDocument) return;
+      if (entry.navigation?.url !== url) entry.navigation = { url };
+      entry.error = undefined;
+    };
+    const redirected = ({ isMainFrame, url }: Electron.WebContentsDidRedirectNavigationEventParams) => {
+      if (isMainFrame && entry.navigation) entry.navigation.url = url;
+    };
+    const committed = (_: unknown, url: string) => {
+      const navigation = entry.navigation;
+      if (navigation && navigation.url === url && !navigation.fromLoadURL) entry.navigation = undefined;
       entry.error = undefined;
       update();
     };
-    const failed = (_: unknown, code: number, description: string, __: string, mainFrame: boolean) => {
-      if (mainFrame && code !== -3) {
-        entry.error = description;
-        update();
-      }
+    const failed = (_: unknown, code: number, description: string, url: string, mainFrame: boolean) => {
+      // Programmatic navigation has a request-specific promise. The event only
+      // identifies a URL, so it cannot distinguish two loads of the same page.
+      const navigation = entry.navigation;
+      if (!mainFrame || code === -3 || !navigation || navigation.fromLoadURL || navigation.url !== url)
+        return;
+      entry.navigation = undefined;
+      entry.error = description;
+      update();
     };
     const gone = () => {
+      entry.navigation = undefined;
       entry.error = "页面进程已退出，请刷新";
       update();
     };
-    content.on("did-start-loading", loading);
+    content.on("did-start-navigation", started);
+    content.on("did-redirect-navigation", redirected);
+    content.on("did-start-loading", update);
     content.on("did-stop-loading", update);
-    content.on("did-navigate", update);
+    content.on("did-navigate", committed);
     content.on("did-navigate-in-page", update);
     content.on("page-title-updated", update);
     content.on("did-fail-load", failed);
@@ -268,9 +290,11 @@ export class PaneServices {
     entry.detach = () => {
       // If native close fails, keep the navigation guards but stop forwarding into a new renderer.
       content.removeListener("before-input-event", beforeInput);
-      content.removeListener("did-start-loading", loading);
+      content.removeListener("did-start-navigation", started);
+      content.removeListener("did-redirect-navigation", redirected);
+      content.removeListener("did-start-loading", update);
       content.removeListener("did-stop-loading", update);
-      content.removeListener("did-navigate", update);
+      content.removeListener("did-navigate", committed);
       content.removeListener("did-navigate-in-page", update);
       content.removeListener("page-title-updated", update);
       content.removeListener("did-fail-load", failed);
@@ -309,9 +333,16 @@ export class PaneServices {
       this.emit({ type: "browser", state: this.browserState(id) });
       return;
     }
+    // A same-URL retry is still a distinct load. Electron may also deliver a
+    // did-fail-load for the previous navigation after a new document commits.
+    const navigation = { url: target, fromLoadURL: true };
+    entry.navigation = navigation;
     try {
       await entry.content.loadURL(target);
+      if (entry.navigation === navigation) entry.navigation = undefined;
     } catch (error) {
+      if (entry.navigation !== navigation) return;
+      entry.navigation = undefined;
       if (String(error).includes("ERR_ABORTED")) return;
       if (entry.epoch === this.epoch && this.browsers.has(id) && !entry.content.isDestroyed()) {
         entry.error = String(error);
@@ -334,16 +365,17 @@ export class PaneServices {
     const content = entry.content;
     if (!content) return;
     if (content.isDestroyed()) throw new Error("not_found: 浏览器标签已关闭");
-    if (action === "back" && content.navigationHistory.getActiveIndex() > 0)
-      content.navigationHistory.goToIndex(content.navigationHistory.getActiveIndex() - 1);
-    else if (
-      action === "forward" &&
-      content.navigationHistory.getActiveIndex() + 1 < content.navigationHistory.getAllEntries().length
-    )
-      content.navigationHistory.goToIndex(content.navigationHistory.getActiveIndex() + 1);
-    else if (action === "reload") content.reload();
-    else if (action === "stop") content.stop();
-    else if (!["back", "forward"].includes(action)) throw new Error("invalid_input: 浏览器操作无效");
+    if (action === "back" || action === "forward") {
+      const index = content.navigationHistory.getActiveIndex() + (action === "back" ? -1 : 1);
+      if (index < 0 || (action === "forward" && index >= content.navigationHistory.getAllEntries().length))
+        return;
+      entry.navigation = undefined;
+      content.navigationHistory.goToIndex(index);
+    } else {
+      entry.navigation = undefined;
+      if (action === "reload") content.reload();
+      else content.stop();
+    }
   }
   hasFocusedBrowser(): boolean {
     return [...this.browsers.values()].some(

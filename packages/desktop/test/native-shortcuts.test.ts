@@ -23,10 +23,16 @@ function guest(hostWebContents: unknown) {
     isFocused: vi.fn(() => false),
     close: vi.fn(),
     loadURL: vi.fn().mockResolvedValue(undefined),
-    getURL: () => "about:blank",
+    stop: vi.fn(),
+    reload: vi.fn(),
+    getURL: (): string => "about:blank",
     getTitle: () => "",
     isLoading: () => false,
-    navigationHistory: { getActiveIndex: () => 0, getAllEntries: () => [] },
+    navigationHistory: {
+      getActiveIndex: (): number => 0,
+      getAllEntries: (): string[] => [],
+      goToIndex: vi.fn(),
+    },
   });
   fake.contents.push(content);
   return content;
@@ -289,5 +295,132 @@ describe("browser guest ownership and lifetime", () => {
     expect(() => services.attachBrowserGuest(id, content.id, true)).toThrow("not_found");
     services.close();
     expect(() => services.createBrowser("")).toThrow("窗口已关闭");
+  });
+});
+
+describe("browser navigation lifetime", () => {
+  function navigation() {
+    const window = { webContents: {} };
+    const emit = vi.fn();
+    const services = new PaneServices(window as never, emit);
+    const { id } = services.createBrowser("");
+    const content = guest(window.webContents);
+    services.attachBrowserGuest(id, content.id, true);
+    const navigate = (url: string) => services.action(id, "navigate", url);
+    return { services, id, emit, content, navigate };
+  }
+  const first = "https://example.test/first";
+  const second = "https://example.test/second";
+
+  it.each([first, second])(
+    "discards stale promise and main-frame failures after a newer %s commits",
+    async (next) => {
+      const { content, emit, navigate } = navigation();
+      const earlier = Promise.withResolvers<void>();
+      content.loadURL.mockReturnValueOnce(earlier.promise);
+      navigate(first);
+      navigate(next);
+      content.getURL = () => next;
+      content.emit("did-navigate", {}, next);
+      await Promise.resolve();
+      emit.mockClear();
+      earlier.reject(new Error("old DNS failure"));
+      await Promise.resolve();
+      content.emit("did-fail-load", {}, -105, "old DNS failure", first, true);
+      expect(emit).not.toHaveBeenCalled();
+      content.emit("page-title-updated");
+      expect(emit).toHaveBeenCalledExactlyOnceWith({
+        type: "browser",
+        state: expect.objectContaining({ url: next, error: undefined }),
+      });
+    },
+  );
+
+  it("reports only the current main-frame error across a page navigation and redirect", async () => {
+    const { content, emit, navigate } = navigation();
+    const earlier = Promise.withResolvers<void>();
+    content.loadURL.mockReturnValueOnce(earlier.promise);
+    navigate(first);
+    content.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: second });
+    const redirected = "https://example.test/redirect";
+    content.emit("did-redirect-navigation", { isMainFrame: true, url: redirected });
+    content.emit("did-start-navigation", { isMainFrame: false, url: first });
+    earlier.reject(new Error("old request"));
+    await Promise.resolve();
+    content.emit("did-fail-load", {}, -105, "old", first, true);
+    content.emit("did-fail-load", {}, -3, "aborted", second, true);
+    content.emit("did-fail-load", {}, -105, "subframe", first, false);
+    expect(emit).not.toHaveBeenCalled();
+    content.emit("did-fail-load", {}, -105, "current failure", redirected, true);
+    expect(emit).toHaveBeenCalledExactlyOnceWith({
+      type: "browser",
+      state: expect.objectContaining({ error: "current failure" }),
+    });
+  });
+
+  it("uses the pending load promise to disambiguate same-address failures before commit", async () => {
+    const { content, emit, navigate } = navigation();
+    const old = Promise.withResolvers<void>();
+    const current = Promise.withResolvers<void>();
+    content.loadURL.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    navigate(first);
+    navigate(first);
+    content.emit("did-fail-load", {}, -105, "stale DNS failure", first, true);
+    old.reject(new Error("stale DNS failure"));
+    await Promise.resolve();
+    expect(emit).not.toHaveBeenCalled();
+    current.reject(new Error("current DNS failure"));
+    await Promise.resolve();
+    expect(emit).toHaveBeenCalledExactlyOnceWith({
+      type: "browser",
+      state: expect.objectContaining({ error: expect.stringContaining("current DNS failure") }),
+    });
+  });
+
+  it("keeps a valid current load across a no-op back and cancels it on real history traversal", async () => {
+    const { content, services, id, emit, navigate } = navigation();
+    const current = Promise.withResolvers<void>();
+    content.loadURL.mockReturnValueOnce(current.promise);
+    navigate(first);
+    services.action(id, "back");
+    current.reject(new Error("current request failed"));
+    await Promise.resolve();
+    expect(emit).toHaveBeenCalledOnce();
+    const old = Promise.withResolvers<void>();
+    content.loadURL.mockReturnValueOnce(old.promise);
+    navigate(second);
+    content.navigationHistory.getActiveIndex = () => 1;
+    content.navigationHistory.getAllEntries = () => [first, second];
+    services.action(id, "back");
+    expect(content.navigationHistory.goToIndex).toHaveBeenCalledExactlyOnceWith(0);
+    old.reject(new Error("stale request"));
+    await Promise.resolve();
+    expect(emit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["stop", "reload", "crash", "reset"])("discards old requests after %s", async (action) => {
+    const { content, services, id, emit, navigate } = navigation();
+    const earlier = Promise.withResolvers<void>();
+    content.loadURL.mockReturnValueOnce(earlier.promise);
+    navigate(first);
+    if (action === "crash") content.emit("render-process-gone");
+    else if (action === "reset") services.reset();
+    else services.action(id, action);
+    emit.mockClear();
+    earlier.reject(new Error("old request"));
+    await Promise.resolve();
+    content.emit("did-fail-load", {}, -105, "old", first, true);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("still reports immediate failures of the latest request without a navigation event", async () => {
+    const { content, emit, navigate } = navigation();
+    content.loadURL.mockRejectedValueOnce(new Error("current request failed"));
+    navigate(first);
+    await Promise.resolve();
+    expect(emit).toHaveBeenCalledExactlyOnceWith({
+      type: "browser",
+      state: expect.objectContaining({ error: expect.stringContaining("current request failed") }),
+    });
   });
 });
