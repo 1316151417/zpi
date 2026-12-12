@@ -1617,20 +1617,17 @@ export function Conversation({
     const column = root.firstElementChild as HTMLElement | null;
     const owner = root.parentElement?.parentElement;
     const composer = owner?.querySelector(":scope > .composer-container");
-    const shared = new Map<string, string>();
+    const property = "--conversation-column-width";
+    let sharedWidth: string | undefined;
     const shareColumn = () => {
       if (!column || !owner || !composer) return;
       const width = column.getBoundingClientRect().width;
       if (!width) return;
-      // Share size constraints only. Auto margins can change without a resize;
-      // the sibling composer must calculate its position in CSS instead of caching it.
-      for (const [property, value] of [
-        ["--conversation-column-width", `${width}px`],
-        ["--conversation-scrollbar-width", `${root.offsetWidth - root.clientWidth}px`],
-      ]) {
-        if (owner.style.getPropertyValue(property) !== value) owner.style.setProperty(property, value);
-        shared.set(property, value);
-      }
+      // Both columns center in CSS. A gutter change can move the margins
+      // without resizing the content box, so only share the measured width.
+      sharedWidth = `${width}px`;
+      if (owner.style.getPropertyValue(property) !== sharedWidth)
+        owner.style.setProperty(property, sharedWidth);
     };
     shareColumn();
     const observer = new ResizeObserver(() => {
@@ -1645,8 +1642,8 @@ export function Conversation({
     if (column) observer.observe(column);
     return () => {
       observer.disconnect();
-      for (const [property, value] of shared)
-        if (owner?.style.getPropertyValue(property) === value) owner.style.removeProperty(property);
+      if (sharedWidth && owner?.style.getPropertyValue(property) === sharedWidth)
+        owner.style.removeProperty(property);
     };
   }, [view.sessionId]);
   const latestRun = view.runs.at(-1);

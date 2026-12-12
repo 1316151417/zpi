@@ -37,6 +37,109 @@ async function startConversation(page: Page) {
   await page.getByLabel("发送", { exact: true }).click();
 }
 
+async function checkResize(app: ElectronApplication, page: Page, multiple: boolean) {
+  const area = page.locator("main .conversation");
+  const sample = () =>
+    area.evaluate(async (el) => {
+      // Include the ResizeObserver update that aligns the sibling composer before paint.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const text = el.querySelector(".assistant-message-row > .answer")?.getBoundingClientRect();
+      const frame = el.querySelector(".visualization-card iframe")?.getBoundingClientRect();
+      const column = el.querySelector(".conversation-inner")?.getBoundingClientRect();
+      const dock = document.querySelector(".composer-container")?.getBoundingClientRect();
+      if (!text || !frame || !column || !dock) throw new Error("Missing conversation layout");
+      return {
+        width: el.clientWidth,
+        left: text.left,
+        text: text.width,
+        frame: frame.width,
+        cardLeft: frame.left,
+        inset: text.left - el.getBoundingClientRect().left,
+        dockOffset: dock.left - column.left,
+        dockWidthDelta: dock.width - column.width,
+        scroll: el.scrollLeft,
+      };
+    });
+  for (const classic of [false, true]) {
+    const style = classic
+      ? await page.addStyleTag({ content: "main .conversation { scrollbar-color: auto; }" })
+      : undefined;
+    const outside = await area.evaluate((el) => innerWidth - el.clientWidth);
+    // Cross the rail, widget cap and narrow turn padding in both directions.
+    const widths = [897, 896, 865, 864, 863, 846, 817, 816, 815, 784, 783, 448, 447, 432, 431];
+    let previous: Awaited<ReturnType<typeof sample>> | undefined;
+    for (const width of [...widths, ...widths.toReversed().slice(1)]) {
+      await app.evaluate(
+        ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(size, 800),
+        outside + width,
+      );
+      await page.waitForFunction((size) => innerWidth === size, outside + width);
+      const current = await sample();
+      expect(current.width).toBe(width);
+      expect(current.cardLeft).toBe(current.left);
+      expect(current.frame).toBe(Math.min(current.text, 736));
+      expect(current.dockOffset).toBe(0);
+      expect(current.dockWidthDelta).toBe(0);
+      expect(current.scroll).toBe(0);
+      if (multiple && width >= 864) expect(current.inset).toBeGreaterThanOrEqual(48);
+      if (previous) {
+        // Neither the left edge nor the widths may jump or reverse direction.
+        const delta = width - previous.width;
+        for (const key of ["left", "text", "frame"] as const) {
+          const change = current[key] - previous[key];
+          const label = `${key} at ${previous.width} → ${width}, multiple=${multiple}, classic=${classic}`;
+          expect(change, label).toBeGreaterThanOrEqual(Math.min(0, delta));
+          expect(change, label).toBeLessThanOrEqual(Math.max(0, delta));
+        }
+      }
+      previous = current;
+    }
+    await style?.evaluate((element) => element.parentNode?.removeChild(element));
+  }
+}
+
+test("resizing keeps prose, widgets and the composer aligned across the navigator threshold", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-widget-resize-"));
+  const project = join(dir, "project");
+  await mkdir(project);
+  const server = await fakeServer((_, response, index) => {
+    if (index === 0) {
+      send(response, chunk({ content: "下面的交互卡片会跟随正文调整宽度。" }));
+      startWidget(response, '<button>切换示例</button><div style="height:600px"></div>');
+      addWidget(response, '"}');
+      done(response, "tool_calls");
+    } else {
+      send(response, chunk({ content: "检查正文换行和卡片位置。".repeat(10) }));
+      done(response);
+    }
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, project, url: server.url });
+    const page = await app.firstWindow();
+    await page.evaluate(() => window.zpi.updatePreferences({ sidebarWidth: 344 }));
+    await page.reload();
+    await startConversation(page);
+    const runs = page.getByTestId("run");
+    await expect(runs.first()).toHaveAttribute("data-status", "completed");
+    const card = page.getByTestId("visualization-card");
+    await expect(card.frameLocator("iframe").getByRole("button")).toBeEnabled();
+    await checkResize(app, page, false);
+    const input = page.getByLabel("消息", { exact: true });
+    await input.fill("再来一段正文，启用多轮导航。");
+    await input.press("Enter");
+    await expect(runs).toHaveCount(2);
+    await expect(runs.last()).toHaveAttribute("data-status", "completed");
+    await checkResize(app, page, true);
+  } finally {
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
 test("streams an inert widget, activates saved HTML and restores the same artifact", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-visualization-"));
   const project = join(dir, "project");

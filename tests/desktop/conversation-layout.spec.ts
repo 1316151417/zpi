@@ -142,9 +142,7 @@ test("ZCode turn actions stay near the composer and share the turn hover area at
       const expectedWidth =
         geometry.availableWidth >= 1280
           ? Math.min(geometry.availableWidth - 384, 1152)
-          : geometry.availableWidth >= 864
-            ? Math.min(geometry.availableWidth - 96, 896)
-            : geometry.availableWidth;
+          : Math.min(geometry.availableWidth, 896);
       expect(geometry.columnWidth).toBe(expectedWidth);
       expect(geometry.dockWidth).toBe(expectedWidth);
       expect(geometry.columnLeft).toBe(geometry.dockLeft);
@@ -289,7 +287,7 @@ test("task status keeps the composer aligned across scrollbar and panel breakpoi
     const dock = page.locator("main .composer-container");
     const outsideWidth = await body.evaluate((element) => innerWidth - element.getBoundingClientRect().width);
     // Exercise classic scrollbars even on macOS with overlay scrollbars enabled.
-    // Auto color uses the app's WebKit fallback, which reserves a 14px gutter.
+    // Auto color uses the app's WebKit fallback, reserving 14px on each edge.
     const scrollbars = await page.addStyleTag({ content: "main .conversation { scrollbar-color: auto; }" });
     for (const gutter of [true, false]) {
       if (!gutter) {
@@ -297,7 +295,7 @@ test("task status keeps the composer aligned across scrollbar and panel breakpoi
         await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
         await scrollbars.evaluate((element) => element.parentNode?.removeChild(element));
       }
-      for (const width of [1279, 1280, 1293, 1294, 1320, 1500, 1279]) {
+      for (const width of [1279, 1280, 1307, 1308, 1320, 1500, 1279]) {
         await app.evaluate(
           ({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 900),
           Math.round(outsideWidth + width),
@@ -310,7 +308,7 @@ test("task status keeps the composer aligned across scrollbar and panel breakpoi
                 .locator("main .conversation")
                 .evaluate((element) => (element as HTMLElement).offsetWidth - element.clientWidth),
             )
-            .toBe(14);
+            .toBe(28);
         }
         for (const mode of ["auto", "mini", "panel"] as const) {
           if (mode === "mini") {
