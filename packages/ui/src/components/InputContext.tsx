@@ -8,7 +8,7 @@ import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ConversationSelection } from "../conversation-selections.ts";
 import type { FileLocation } from "../link-target.ts";
-import { userErrorMessage } from "../user-error.ts";
+import { draftReferenceWarningPrefix, userErrorMessage } from "../user-error.ts";
 import { EditorHistory } from "./editor-history.ts";
 import { FileIcon } from "./Reference.tsx";
 export interface ComposerDraft {
@@ -81,16 +81,31 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
         draft = { ...draft, selection: [start, end] };
     }
     const previous = this.get(id);
+    let mentions: ReturnType<typeof parseMentions> | undefined;
     // Restored queues and messages include paths derived from Markdown. Keep only
     // independent references here so deleting or undoing a chip follows the text.
     if (draft.fileReferences.length && draft.fileReferences !== previous?.fileReferences) {
-      const inline = new Set(
-        parseMentions(draft.text)
-          .filter((m) => m.kind === "file")
-          .map((m) => m.path),
-      );
+      mentions = parseMentions(draft.text);
+      const inline = new Set(mentions.filter((m) => m.kind === "file").map((m) => m.path));
       if (inline.size)
         draft = { ...draft, fileReferences: draft.fileReferences.filter((path) => !inline.has(path)) };
+    }
+    // Keep host diagnostics on load. Edits can remove a reference from
+    // either source, including a different file with the same name.
+    if (
+      draft.warnings?.length &&
+      previous?.warnings === draft.warnings &&
+      (previous.text !== draft.text || previous.fileReferences !== draft.fileReferences)
+    ) {
+      let inline: Set<string> | undefined;
+      const warnings = draft.warnings.filter((warning) => {
+        if (!warning.startsWith(draftReferenceWarningPrefix)) return true;
+        const path = warning.slice(draftReferenceWarningPrefix.length);
+        if (draft.fileReferences.includes(path)) return true;
+        inline ??= new Set((mentions ?? parseMentions(draft.text)).map((mention) => mention.path));
+        return inline.has(path);
+      });
+      if (warnings.length !== draft.warnings.length) draft = { ...draft, warnings };
     }
     // Clearing and reporting an identical error can be batched into one React render.
     if (draft.error && draft.error !== previous?.error) this.errorVersions.set(id, this.errorVersion(id) + 1);

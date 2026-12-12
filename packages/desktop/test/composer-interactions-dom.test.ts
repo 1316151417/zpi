@@ -366,7 +366,7 @@ it.each([
   { paths: undefined, kept: undefined, scans: 0 },
   { paths: ["/legacy.ts"], kept: ["/legacy.ts"], scans: 0 },
   {
-    paths: ["/keep.ts", "/gone.ts", "/legacy.ts", "/example.ts"],
+    paths: ["/keep.ts", "/other/keep.ts", "/gone.ts", "/legacy.ts", "/other/legacy.ts", "/example.ts"],
     kept: ["/keep.ts", "/legacy.ts"],
     scans: 1,
   },
@@ -374,7 +374,7 @@ it.each([
   const drafts = new ComposerDraftStore();
   const warning = (path: string) => `引用已失效，原文已保留：${path}`;
   drafts.set("references", {
-    text: "[keep](/keep.ts) [gone](/gone.ts) [example](/example.ts)",
+    text: "[keep](/keep.ts) [other](/other/keep.ts) [gone](/gone.ts) [legacy](/other/legacy.ts) [example](/example.ts)",
     fileReferences: ["/legacy.ts"],
     attachments: [],
     pending: 0,
@@ -398,6 +398,22 @@ it.each([
     expect(parse).toHaveBeenCalledTimes(scans);
   });
   expect(drafts.get("references")?.warnings).toEqual(kept?.map(warning));
+});
+
+it("removing an independent reference clears only its warning", () => {
+  const drafts = new ComposerDraftStore();
+  const keep = "引用已失效，原文已保留：/keep.ts";
+  const notice = "其他草稿提示";
+  const draft = {
+    text: "[keep](/keep.ts)",
+    fileReferences: ["/other/keep.ts"],
+    warnings: [keep, "引用已失效，原文已保留：/other/keep.ts", notice],
+    attachments: [],
+    pending: 0,
+  };
+  drafts.set("references", draft);
+  drafts.set("references", { ...draft, fileReferences: [] });
+  expect(drafts.get("references")?.warnings).toEqual([keep, notice]);
 });
 
 it("deleting restored mentions cannot send a hidden path and undo restores each reference once", async () => {

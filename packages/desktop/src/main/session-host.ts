@@ -58,6 +58,7 @@ import type {
   SessionMentionSuggestion,
   SessionView,
 } from "@zpi-dev/ui";
+import { draftReferenceWarningPrefix } from "@zpi-dev/ui/errors";
 import { splitFileLocation } from "@zpi-dev/ui/links";
 import {
   isVisualizationBlock,
@@ -3520,7 +3521,7 @@ export class SessionHost {
           if (!(await stat(path)).isFile()) throw new Error("not a file");
         } else await this.referencedFile(id, path);
       } catch {
-        warnings.push(`引用已失效，原文已保留：${path}`);
+        warnings.push(draftReferenceWarningPrefix + path);
       }
     }
     return { ...draft, warnings };

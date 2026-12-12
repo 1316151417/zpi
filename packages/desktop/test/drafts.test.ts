@@ -29,7 +29,10 @@ it("text drafts persist with selection, reject stale writes, and retain invalid 
   expect(await reopened.getDraft(a.id)).toMatchObject({
     text,
     selection: [2, 2],
-    warnings: [expect.stringContaining("missing.txt"), expect.stringContaining("SKILL.md")],
+    warnings: [
+      `引用已失效，原文已保留：${cwd}/missing.txt`,
+      `引用已失效，原文已保留：${cwd}/missing/SKILL.md`,
+    ],
   });
   expect((await reopened.getDraft(b.id)).text).toBe("会话 B");
   await reopened.deleteSession(a.id);

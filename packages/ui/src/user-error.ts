@@ -2,6 +2,7 @@ import { imageLimits } from "@zpi-dev/coding-agent/input";
 
 /** Shared so the renderer pre-check and the main process reject with the same copy. */
 export const attachmentLimitMessage = `每个草稿最多 ${imageLimits.count} 个附件，请先发送或移除已有附件。`;
+export const draftReferenceWarningPrefix = "引用已失效，原文已保留：";
 
 const fallback = "操作失败，请重试。如果问题持续，请重启应用。";
 const categories = /^(configuration|busy|not_found|provider|storage|invalid_input)\s*[:：]\s*/i;
