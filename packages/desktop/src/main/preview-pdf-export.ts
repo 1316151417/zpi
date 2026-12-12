@@ -47,6 +47,27 @@ function sameFile(a: BigIntStats | undefined, b: BigIntStats | undefined) {
   return a?.dev === b?.dev && a?.ino === b?.ino;
 }
 
+function sameVersion(a: BigIntStats | undefined, b: BigIntStats | undefined) {
+  return sameFile(a, b) && a?.size === b?.size && a?.mtimeNs === b?.mtimeNs && a?.ctimeNs === b?.ctimeNs;
+}
+
+async function verifyPdf(file: FileHandle, bytes: Uint8Array) {
+  // Compare the approved bytes through the original handle without buffering a second PDF.
+  const chunk = Buffer.allocUnsafe(Math.min(bytes.byteLength, 256 * 1024));
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const { bytesRead } = await file.read(
+      chunk,
+      0,
+      Math.min(chunk.length, bytes.byteLength - offset),
+      offset,
+    );
+    if (!bytesRead || !chunk.subarray(0, bytesRead).equals(bytes.subarray(offset, offset + bytesRead)))
+      throw new Error("storage: PDF 临时文件被修改或写入不完整");
+    offset += bytesRead;
+  }
+}
+
 async function savePdf(path: string, bytes: Uint8Array, write: PdfExportServices["write"]) {
   const { target, current } = await pdfTarget(path);
   if (saving.has(target)) throw new Error("busy: 正在保存此 PDF");
@@ -54,7 +75,7 @@ async function savePdf(path: string, bytes: Uint8Array, write: PdfExportServices
   saving.add(target);
   let staged: BigIntStats | undefined;
   try {
-    const file = await open(temporary, "wx", 0o600);
+    const file = await open(temporary, "wx+", 0o600);
     try {
       staged = await file.stat({ bigint: true });
       await write(file, bytes);
@@ -62,21 +83,16 @@ async function savePdf(path: string, bytes: Uint8Array, write: PdfExportServices
         await file.chown(Number(current.uid), Number(current.gid));
       await file.chmod(current ? Number(current.mode & 0o777n) : 0o666 & ~process.umask());
       await file.sync();
+      staged = await file.stat({ bigint: true });
+      await verifyPdf(file, bytes);
     } finally {
       await file.close();
     }
 
-    const written = await lstat(temporary, { bigint: true });
-    if (!sameFile(staged, written) || written.nlink !== 1n || written.size !== BigInt(bytes.byteLength))
+    const [latest, written] = await Promise.all([pdfTarget(path), lstat(temporary, { bigint: true })]);
+    if (!sameVersion(staged, written) || written.nlink !== 1n || written.size !== BigInt(bytes.byteLength))
       throw new Error("storage: PDF 临时文件被修改或写入不完整");
-    const latest = await pdfTarget(path);
-    if (
-      latest.target !== target ||
-      !sameFile(current, latest.current) ||
-      current?.size !== latest.current?.size ||
-      current?.mtimeNs !== latest.current?.mtimeNs ||
-      current?.ctimeNs !== latest.current?.ctimeNs
-    )
+    if (latest.target !== target || !sameVersion(current, latest.current))
       throw new Error("storage: 保存期间目标文件已改变，请重新导出");
     // Rename atomically replaces an approved existing file. A new destination
     // must still be absent at the instant it is published.

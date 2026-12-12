@@ -156,6 +156,46 @@ test("a short successful write is not published", async () => {
   expect(await readdir(dir)).toEqual(["chosen.pdf"]);
 });
 
+test.each(["existing", "new"])(
+  "rejects a same-size staged change beyond the first chunk for the %s PDF",
+  async (kind) => {
+    const { dir, chosen, native, save } = await destination();
+    if (kind === "existing") await writeFile(chosen, "original");
+    const data = new Uint8Array(256 * 1024 + 17);
+    data.set(pdf());
+    native.print.mockResolvedValue(data);
+    native.write.mockImplementationOnce(async (file, bytes) => {
+      await file.writeFile(bytes);
+      await file.write(Uint8Array.of(88), 0, 1, bytes.byteLength - 1);
+    });
+    await expect(save()).rejects.toThrow("临时文件");
+    expect(await readdir(dir)).toEqual(kind === "existing" ? ["chosen.pdf"] : []);
+    if (kind === "existing") expect(await readFile(chosen, "utf8")).toBe("original");
+    await expect(save()).resolves.toEqual({ canceled: false, path: chosen });
+    expect((await readFile(chosen)).equals(data)).toBe(true);
+  },
+);
+
+test("an in-place change when closing the verified PDF still blocks publication", async () => {
+  const { dir, chosen, native, save } = await destination();
+  await writeFile(chosen, "original");
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await file.writeFile(bytes);
+    const close = file.close.bind(file);
+    vi.spyOn(file, "close").mockImplementationOnce(async () => {
+      try {
+        await file.write(Uint8Array.of(88), 0, 1, 0);
+        await file.utimes(1, 1);
+      } finally {
+        await close();
+      }
+    });
+  });
+  await expect(save()).rejects.toThrow("临时文件");
+  expect(await readFile(chosen, "utf8")).toBe("original");
+  expect(await readdir(dir)).toEqual(["chosen.pdf"]);
+});
+
 test("failure to sync a complete PDF releases the staging file and preserves the original", async () => {
   const { dir, chosen, native, save } = await destination();
   await writeFile(chosen, "original");
