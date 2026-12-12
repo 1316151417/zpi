@@ -1381,6 +1381,27 @@ async function projectDraftNavigation() {
   return { ...f, first, second, sessions };
 }
 
+it("keeps a manual round trip made while the folder picker was opening another project", async () => {
+  const f = await projectDraftNavigation();
+  const picker = deferred();
+  Object.assign(f.bridge, {
+    addProject: async () => {
+      await picker.promise;
+      return { ok: true, value: { id: "b" } };
+    },
+  });
+  f.bridge.listRecentSessions.mockResolvedValue({ ok: true, value: [...f.sessions.values()] });
+  await f.store.selectSession(f.first.id);
+  const opening = f.store.openProjectFolder("draft");
+  await f.store.selectSession(f.second.id);
+  await f.store.selectSession(f.first.id);
+  picker.resolve();
+  await opening;
+  expect(f.store.useStore.getState().selected).toBe(f.first.id);
+  expect(f.bridge.createSession).not.toHaveBeenCalled();
+  f.unsubscribe();
+});
+
 it("A-B-A new-task navigation honors the last click while the first draft's resources are still loading", async () => {
   const f = await projectDraftNavigation();
   const started = deferred(),

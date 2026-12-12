@@ -70,6 +70,7 @@ import { compareTasks, retainProjectLimits, taskPage } from "./sidebar-task-mode
 import {
   addConversationSelection,
   archiveSession,
+  beginNavigation,
   drafts,
   focusComposer,
   historyRevision,
@@ -78,6 +79,7 @@ import {
   loadEarlier,
   markSessionRead,
   newSession,
+  openProjectFolder,
   queueActions,
   refresh,
   refreshSuggestions,
@@ -298,18 +300,21 @@ export function App() {
     const unsubscribe = subscribeEvents();
     const offPanes = listenPanes();
     const offNotificationClick = window.zpi.onTaskNotificationClick((id) => {
+      const navigation = beginNavigation();
+      const { preferences } = usePane.getState();
       void refresh()
         .then(async () => {
+          if (!navigation.current()) return;
           const { sessions, selected } = useStore.getState();
           const record = sessions.get(id);
           if (!record) return;
           // Prepare the exact tab before navigation so the previously active tab is not marked read.
-          const sessionId = record.parentSessionId ? revealSideChat(id) : id;
+          const sessionId = record.parentSessionId ? revealSideChat(id, preferences) : id;
           if (!sessionId) return;
           setSettingsOpen(false);
           setModelOpen(false);
           setAction(undefined);
-          if (!record.parentSessionId || selected !== sessionId) await selectSession(sessionId);
+          if (!record.parentSessionId || selected !== sessionId) await selectSession(sessionId, navigation);
         })
         .catch(report);
     });
@@ -430,24 +435,13 @@ export function App() {
   const forkMessage = useCallback(
     async (runId: string) => {
       if (!selected) throw new Error("任务未选中");
+      const navigation = beginNavigation();
       const child = unwrap(await window.zpi.forkSession(selected, runId));
       await refresh();
-      await selectSession(child.id);
+      await selectSession(child.id, navigation);
     },
     [selected],
   );
-  const addProject = async () => {
-    try {
-      const p = unwrap(await window.zpi.addProject(useStore.getState().selected ?? null));
-      if (p) {
-        await refresh();
-        if (![...useStore.getState().sessions.values()].some((r) => r.projectId === p.id))
-          await newSession(p.id);
-      }
-    } catch (e) {
-      report(e);
-    }
-  };
   const task = (fn: () => Promise<unknown>) => {
     void fn().catch(report);
   };
@@ -538,7 +532,12 @@ export function App() {
       }
       onSelect={() => {
         setModelOpen(false);
-        task(() => selectSession(r.id));
+        const navigation = beginNavigation();
+        task(async () => {
+          await selectSession(r.id, navigation);
+          if (selected !== r.id && navigation.current())
+            focusComposer(r.id, { onlyIfFocusLost: true, trigger: navigation.trigger });
+        });
       }}
       onPin={() =>
         task(async () => {
@@ -577,8 +576,9 @@ export function App() {
           onSelectTask={async (task, query, snippet) => {
             setSettingsOpen(false);
             setModelOpen(false);
-            await selectSession(task.id);
-            if (query) setPendingSearch({ id: task.id, query, snippet });
+            const navigation = beginNavigation();
+            await selectSession(task.id, navigation);
+            if (query && navigation.current()) setPendingSearch({ id: task.id, query, snippet });
           }}
         />
       )}
@@ -651,7 +651,7 @@ export function App() {
                             <button
                               aria-label="添加项目"
                               className="muted-icon"
-                              onClick={() => void addProject()}
+                              onClick={() => task(() => openProjectFolder("sidebar"))}
                             >
                               <Plus size={14} aria-hidden="true" />
                             </button>
@@ -967,7 +967,10 @@ export function App() {
                   void (async () => {
                     if (!useStore.getState().sessions.has(origin.sessionId))
                       throw new Error("原任务已不存在");
-                    await selectSession(origin.sessionId);
+                    const navigation = beginNavigation();
+                    const current = () =>
+                      navigation.current() && useStore.getState().selected === origin.sessionId;
+                    await selectSession(origin.sessionId, navigation);
                     while (
                       !useStore
                         .getState()
@@ -975,14 +978,15 @@ export function App() {
                         ?.runs.some((run) => run.runId === origin.runId) &&
                       useStore.getState().historyCursors.get(origin.sessionId) != null
                     ) {
-                      if (useStore.getState().selected !== origin.sessionId) return;
+                      if (!current()) return;
                       const cursor = useStore.getState().historyCursors.get(origin.sessionId);
                       await loadEarlier(origin.sessionId);
                       if (useStore.getState().historyCursors.get(origin.sessionId) === cursor) break;
                     }
-                    requestAnimationFrame(() =>
-                      window.dispatchEvent(new CustomEvent("zpi:scroll-to-run", { detail: origin })),
-                    );
+                    requestAnimationFrame(() => {
+                      if (current())
+                        window.dispatchEvent(new CustomEvent("zpi:scroll-to-run", { detail: origin }));
+                    });
                   })().catch(report);
                 }}
                 onAddSelection={view.question ? undefined : addSelection}

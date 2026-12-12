@@ -1,8 +1,7 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, Folder, FolderPlus, MessageCircle, Search, X } from "lucide-react";
 import { useRef, useState } from "react";
-import { focusComposer, newSession, refresh, report, useStore } from "./store.ts";
-import { unwrap } from "./unwrap.ts";
+import { focusComposer, newSession, openProjectFolder, report, useStore } from "./store.ts";
 
 export function DraftProjectPicker({ projectId }: { projectId: string | null }) {
   const projects = useStore((state) => state.projects);
@@ -27,11 +26,7 @@ export function DraftProjectPicker({ projectId }: { projectId: string | null }) 
   const openFolder = async () => {
     setPending(true);
     try {
-      const project = unwrap(await window.zpi.addProject(useStore.getState().selected ?? null));
-      if (project) {
-        await refresh();
-        await newSession(project.id);
-      }
+      await openProjectFolder("draft");
     } catch (error) {
       report(error);
     } finally {

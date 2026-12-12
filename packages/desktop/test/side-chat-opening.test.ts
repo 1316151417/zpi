@@ -97,6 +97,18 @@ it("shows a shell immediately, deduplicates clicks, and waits for the draft but 
   f.off();
 });
 
+it("keeps a pane collapsed when a delayed notification arrives, but opens it for a new click", async () => {
+  const { pane, parent, child, off } = await setup();
+  await pane.openSideChat(parent.id);
+  const before = pane.usePane.getState().preferences;
+  pane.setPaneOpen(false);
+  expect(pane.revealSideChat(child.id, before)).toBeUndefined();
+  expect(pane.usePane.getState().open).toBe(false);
+  expect(pane.revealSideChat(child.id, pane.usePane.getState().preferences)).toBe(parent.id);
+  expect(pane.usePane.getState().open).toBe(true);
+  off();
+});
+
 it("refreshes live suggestions when a retained side chat is reopened or reactivated without reloading its history", async () => {
   const f = await setup();
   await f.pane.openSideChat(f.parent.id);

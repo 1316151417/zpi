@@ -203,11 +203,13 @@ export function activatePaneTab(id: string) {
   preferences.set(sessionId, { open: state.open, active: id, fullView });
   usePane.setState({ active: id, preferences, fullView });
 }
-export function revealSideChat(childId: string): string | undefined {
+export function revealSideChat(childId: string, before: PaneState["preferences"]): string | undefined {
   const state = usePane.getState();
   const tab = state.tabs.find((tab) => tab.type === "side-chat" && tab.childSessionId === childId);
   if (tab?.type !== "side-chat") return;
   const parentId = tab.sessionId;
+  // Switching tabs (even away and back) or collapsing replaces this parent's preference.
+  if (state.preferences.get(parentId) !== before.get(parentId)) return;
   const preferences = new Map(state.preferences);
   const fullView = preferences.get(parentId)?.fullView;
   preferences.set(parentId, {

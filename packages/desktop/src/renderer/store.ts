@@ -579,15 +579,17 @@ export async function markSessionRead(id: string): Promise<void> {
   }
 }
 let selectionGeneration = 0;
-export async function selectSession(id: string): Promise<void> {
-  return selectSessionForNavigation(id, ++selectionGeneration);
+// Reserve the user's choice before awaiting a picker, a fork or a list refresh.
+export function beginNavigation() {
+  const generation = ++selectionGeneration;
+  return { current: () => generation === selectionGeneration, trigger: document.activeElement };
 }
-async function selectSessionForNavigation(id: string, generation: number): Promise<void> {
-  if (generation !== selectionGeneration || deletedSessionIds.has(id)) return;
+export async function selectSession(id: string, navigation = beginNavigation()): Promise<void> {
+  if (!navigation.current() || deletedSessionIds.has(id)) return;
   const previous = useStore.getState().selected;
   if (previous && previous !== id) await saveDraft(previous);
   // 保存草稿期间用户可能已重新选择任务，迟到的导航不能覆盖最新意图。
-  if (generation !== selectionGeneration || deletedSessionIds.has(id)) return;
+  if (!navigation.current() || deletedSessionIds.has(id)) return;
   localStorage.setItem("zpi.selectedSession", id);
   useStore.setState({ selected: id });
   const unreadAt = useStore.getState().sessions.get(id)?.unreadAt;
@@ -805,13 +807,25 @@ export function focusComposer(
     if (editor?.isConnected && isVisibleShortcutTarget(editor)) editor.focus();
   });
 }
+export async function openProjectFolder(source: "draft" | "sidebar"): Promise<void> {
+  const navigation = beginNavigation();
+  const project = unwrap(await window.zpi.addProject(useStore.getState().selected ?? null));
+  if (!project) return;
+  await refresh();
+  if (
+    source === "sidebar" &&
+    [...useStore.getState().sessions.values()].some((r) => r.projectId === project.id)
+  )
+    return;
+  await newSession(project.id, navigation);
+}
 export async function newSession(
   projectId: string | null = useStore.getState().sessions.get(useStore.getState().selected ?? "")
     ?.projectId ?? null,
+  navigation = beginNavigation(),
 ): Promise<string | undefined> {
   // 创建去重与导航意图分开；A → B → A 的最后一次点击不能被 A 的在途资源读取吞掉。
-  const trigger = document.activeElement;
-  const generation = ++selectionGeneration;
+  if (!navigation.current()) return;
   let opening = openingDrafts.get(projectId);
   if (!opening) {
     opening = (async () => {
@@ -837,10 +851,9 @@ export async function newSession(
     void opening.then(cleanup, cleanup);
   }
   const record = await opening;
-  if (generation !== selectionGeneration) return;
-  await selectSessionForNavigation(record.id, generation);
-  if (generation !== selectionGeneration || useStore.getState().selected !== record.id) return;
-  focusComposer(record.id, { onlyIfFocusLost: true, trigger });
+  await selectSession(record.id, navigation);
+  if (!navigation.current() || useStore.getState().selected !== record.id) return;
+  focusComposer(record.id, { onlyIfFocusLost: true, trigger: navigation.trigger });
   return record.id;
 }
 export async function archiveSession(id: string, confirmation?: string): Promise<void> {
