@@ -91,7 +91,7 @@ export interface EditOperations {
 }
 
 const defaultEditOperations: EditOperations = {
-  readFile: readRegularFile,
+  readFile: (path) => readRegularFile(path),
   writeFile: (path, content) => fsWriteFile(path, content, "utf-8"),
   access: (path) => fsAccess(path, constants.R_OK | constants.W_OK),
 };
@@ -136,6 +136,14 @@ function validateEditInput(input: EditToolInput): { path: string; edits: Edit[] 
 }
 
 export function createEditToolDefinition(cwd: string, options?: EditToolOptions) {
+  return buildEditToolDefinition(cwd, options);
+}
+
+export function buildEditToolDefinition(
+  cwd: string,
+  options?: EditToolOptions,
+  observeWrite?: (path: string, content: string, before: Buffer) => Promise<void>,
+) {
   const ops = options?.operations ?? defaultEditOperations;
   return {
     name: "edit",
@@ -156,7 +164,8 @@ export function createEditToolDefinition(cwd: string, options?: EditToolOptions)
       const { path, edits } = validateEditInput(input);
       const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
 
-      return withFileMutationQueue(absolutePath, async () => {
+      return withFileMutationQueue(absolutePath, async (target) => {
+        const operationPath = options?.operations ? absolutePath : target.path;
         // Do not reject from an abort event listener here: that would release the
         // mutation queue while an in-flight filesystem operation may still finish.
         // Check cancellation before writing, and keep the queue locked until the
@@ -169,7 +178,7 @@ export function createEditToolDefinition(cwd: string, options?: EditToolOptions)
 
         // Check if file exists.
         try {
-          await ops.access(absolutePath);
+          await ops.access(operationPath);
         } catch (error: unknown) {
           throwIfAborted();
           const errorMessage =
@@ -179,7 +188,7 @@ export function createEditToolDefinition(cwd: string, options?: EditToolOptions)
         throwIfAborted();
 
         // Read the file.
-        const buffer = await ops.readFile(absolutePath);
+        const buffer = await ops.readFile(operationPath);
         throwIfAborted();
         // Lossy decoding would rewrite invalid bytes outside the requested replacements.
         if (!isUtf8(buffer)) throw new Error(`Cannot edit ${path}: file is not valid UTF-8.`);
@@ -199,11 +208,17 @@ export function createEditToolDefinition(cwd: string, options?: EditToolOptions)
         const finalContent = bom + newContent;
         // The queue covers ZPI writers only. Reject changes observed during edit preparation
         // rather than overwrite them; this is not an atomic lock against external writers.
-        const current = await ops.readFile(absolutePath);
+        const current = await ops.readFile(operationPath);
         throwIfAborted();
         if (!current.equals(buffer))
           throw new Error(`File changed while preparing edits: ${path}. Read it again before retrying.`);
-        await ops.writeFile(absolutePath, finalContent);
+        if (!options?.operations) {
+          await target.check();
+          throwIfAborted();
+        }
+        // Hand off the validated bytes directly, without a third preimage read.
+        if (observeWrite) await observeWrite(operationPath, finalContent, current);
+        else await ops.writeFile(operationPath, finalContent);
         options?.fileReadState?.recordEdit(absolutePath, rawContent, finalContent);
 
         const diffResult = generateDiffString(baseContent, newContent);

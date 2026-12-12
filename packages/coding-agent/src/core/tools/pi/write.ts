@@ -5,7 +5,7 @@ import { mkdir as fsMkdir, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Type } from "typebox";
 import type { ToolContext, ToolDefinition } from "../../types.ts";
-import { withFileMutationQueue } from "./file-mutation-queue.ts";
+import { type MutationTarget, withFileMutationQueue } from "./file-mutation-queue.ts";
 import type { FileReadState } from "./file-read-state.ts";
 import { resolveToCwd } from "./path-utils.ts";
 
@@ -43,6 +43,14 @@ export interface WriteToolOptions {
 }
 
 export function createWriteToolDefinition(cwd: string, options?: WriteToolOptions) {
+  return buildWriteToolDefinition(cwd, options);
+}
+
+export function buildWriteToolDefinition(
+  cwd: string,
+  options?: WriteToolOptions,
+  observeWrite?: (target: MutationTarget, content: string) => Promise<void>,
+) {
   const ops = options?.operations ?? defaultWriteOperations;
   return {
     name: "write",
@@ -61,7 +69,7 @@ export function createWriteToolDefinition(cwd: string, options?: WriteToolOption
     ) {
       const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
       const dir = dirname(absolutePath);
-      return withFileMutationQueue(absolutePath, async () => {
+      return withFileMutationQueue(absolutePath, async (target) => {
         // Do not reject from an abort event listener here: that would release the
         // mutation queue while an in-flight filesystem operation may still finish.
         // Check cancellation before writing, and keep the queue locked until the
@@ -72,11 +80,21 @@ export function createWriteToolDefinition(cwd: string, options?: WriteToolOption
 
         throwIfAborted();
         // Create parent directories if needed.
+        if (!options?.operations) {
+          await target.check();
+          throwIfAborted();
+        }
         await ops.mkdir(dir);
         throwIfAborted();
 
         // Write the file contents.
-        await ops.writeFile(absolutePath, content);
+        if (observeWrite) await observeWrite(target, content);
+        else if (options?.operations) await ops.writeFile(absolutePath, content);
+        else {
+          await target.check();
+          throwIfAborted();
+          await ops.writeFile(target.path, content);
+        }
         options?.fileReadState?.recordWrite(absolutePath, content);
 
         return {

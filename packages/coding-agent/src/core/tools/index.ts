@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
-import { realpath, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import type { AgentTool, AgentToolResult } from "@zpi-dev/agent";
 import type { JsonValue, Model } from "@zpi-dev/ai";
 import type { ToolContext, ToolDefinition } from "../types.ts";
 import { beforeFile, type FileChange, recordFileChange } from "./file-change.ts";
 import { type BashToolOptions, createBashToolDefinition } from "./pi/bash.ts";
-import { createEditToolDefinition, type EditToolOptions } from "./pi/edit.ts";
+import { buildEditToolDefinition, createEditToolDefinition, type EditToolOptions } from "./pi/edit.ts";
 import { FileReadState } from "./pi/file-read-state.ts";
 import { createReadToolDefinition, type ReadToolOptions } from "./pi/read.ts";
 import { wrapToolDefinition } from "./pi/tool-definition-wrapper.ts";
-import { readRegularFile } from "./pi/utils/read-file.ts";
-import { createWriteToolDefinition, type WriteToolOptions } from "./pi/write.ts";
+import { buildWriteToolDefinition, createWriteToolDefinition, type WriteToolOptions } from "./pi/write.ts";
 
 export { createBashToolDefinition, createLocalBashOperations } from "./pi/bash.ts";
 export { createEditToolDefinition } from "./pi/edit.ts";
@@ -59,12 +58,8 @@ function observeMutation(
     execute: async (id, params, signal, update) => {
       if (options?.operations) return wrapped.execute(id, params as never, signal, update);
       let change: FileChange | undefined;
-      let editSnapshot: Buffer | undefined;
       let diagnostic = "";
-      const observeWrite = async (path: string, content: string) => {
-        // The edit tool just validated its last read. Another read here could observe a
-        // newer version and overwrite it without including it in the conflict check.
-        const before = editSnapshot ?? (await beforeFile(path));
+      const observeWrite = async (path: string, content: string, before: Buffer | null) => {
         if (signal?.aborted) throw new Error("Operation aborted");
         const bytes = Buffer.from(content, "utf8");
         let failure: unknown;
@@ -74,14 +69,7 @@ function observeMutation(
           failure = error;
         }
         try {
-          change = await recordFileChange(
-            await realpath(path).catch(() => path),
-            id,
-            before,
-            outputDir,
-            Boolean(failure),
-            bytes,
-          );
+          change = await recordFileChange(path, id, before, outputDir, Boolean(failure), bytes);
         } catch (error) {
           if (failure) diagnostic = `文件最终状态不可读，可能已修改；记录不可用: ${String(error)}`;
           else
@@ -98,30 +86,12 @@ function observeMutation(
       };
       const definition =
         tool === "write"
-          ? createWriteToolDefinition(cwd, {
-              ...options,
-              operations: {
-                writeFile: observeWrite,
-                mkdir: async (path) => {
-                  const { mkdir } = await import("node:fs/promises");
-                  await mkdir(path, { recursive: true });
-                },
-              },
+          ? buildWriteToolDefinition(cwd, options as WriteToolOptions, async (target, content) => {
+              const before = await beforeFile(target.path);
+              await target.check();
+              await observeWrite(target.path, content, before);
             })
-          : createEditToolDefinition(cwd, {
-              ...options,
-              operations: {
-                writeFile: observeWrite,
-                readFile: async (path) => {
-                  editSnapshot = await readRegularFile(path);
-                  return editSnapshot;
-                },
-                access: async (path) => {
-                  const { access, constants } = await import("node:fs/promises");
-                  await access(path, constants.R_OK | constants.W_OK);
-                },
-              },
-            });
+          : buildEditToolDefinition(cwd, options as EditToolOptions, observeWrite);
       let result: AgentToolResult;
       try {
         result = await wrapToolDefinition(
