@@ -37,6 +37,8 @@ export type { CombinedSelection, ModelSelection, ReasoningPreset } from "@zpi-de
 export type { SessionControls } from "@zpi-dev/ui";
 export type { AutoArchiveResult, AutoArchiveSettings } from "./auto-archive.ts";
 
+export const maxAttachmentBytes = 20 * 1024 * 1024;
+
 export type ErrorCode = "configuration" | "busy" | "not_found" | "provider" | "storage" | "invalid_input";
 export type Result<T> = { ok: true; value: T } | { ok: false; error: { code: ErrorCode; message: string } };
 export interface ArchiveWorktreeChanges {

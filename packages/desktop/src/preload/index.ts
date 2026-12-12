@@ -1,6 +1,6 @@
 import type { DesktopEventEnvelope } from "@zpi-dev/ui";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
-import type { DesktopBridge, PaneEvent } from "../shared/bridge.ts";
+import { type DesktopBridge, maxAttachmentBytes, type PaneEvent } from "../shared/bridge.ts";
 import type { ShortcutCommand } from "../shared/shortcuts.ts";
 
 // Cancel Chromium's native clipboard default even for input injected through CDP.
@@ -175,7 +175,7 @@ const bridge: DesktopBridge = {
   importAttachment: async (id, file) => {
     const path = webUtils.getPathForFile(file);
     if (path) return call("importAttachment", id, path);
-    if (file.size > 20 * 1024 * 1024) throw new Error("附件导入参数无效（最多 20 MiB）");
+    if (file.size > maxAttachmentBytes) throw new Error("附件导入参数无效（最多 20 MiB）");
     return call("importAttachment", id, { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
   },
   readAttachment: (id, image) => call("readAttachment", id, image),

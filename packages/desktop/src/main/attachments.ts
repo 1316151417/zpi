@@ -26,8 +26,10 @@ import {
   validateImageSource,
 } from "@zpi-dev/coding-agent";
 import { attachmentLimitMessage } from "@zpi-dev/ui/errors";
+import { maxAttachmentBytes } from "../shared/bridge.ts";
 import { atomicJson } from "./storage.ts";
 
+type RecoverUsed = (sessionId: string, candidates: string[]) => ReadonlyMap<string, unknown> | undefined;
 type Saved = Attachment & {
   used: boolean;
   queued?: boolean;
@@ -93,7 +95,7 @@ export class AttachmentStore {
     return this.saveFile(sessionId, name, path, info.size);
   }
   async importBytes(sessionId: string, name: string, bytes: Uint8Array): Promise<Attachment> {
-    if (!name || name.length > 250 || !(bytes instanceof Uint8Array) || bytes.length > 20 * 1024 * 1024)
+    if (!name || name.length > 250 || !(bytes instanceof Uint8Array) || bytes.length > maxAttachmentBytes)
       throw new Error("invalid_input: 附件导入参数无效（最多 20 MiB）");
     if (imageFormat(bytes)) return this.import(sessionId, name, bytes);
     return this.saveFile(sessionId, basename(name), undefined, bytes.length, bytes);
@@ -140,7 +142,7 @@ export class AttachmentStore {
     }
   }
   private operations = new Map<string, Promise<unknown>>();
-  private restoredQueues = new Map<string, () => ReadonlyMap<string, unknown> | undefined>();
+  private restoredQueues = new Map<string, { ids: string[]; recoverUsed: RecoverUsed }>();
   private serial<T>(id: string, action: () => Promise<T>): Promise<T> {
     const result = (this.operations.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
     this.operations.set(id, result);
@@ -153,7 +155,7 @@ export class AttachmentStore {
   }
   async cleanUnsent(
     onError: (error: unknown, sessionId: string) => void = () => {},
-    recoverUsed?: (sessionId: string, candidates: string[]) => ReadonlyMap<string, unknown> | undefined,
+    recoverUsed?: RecoverUsed,
     queuedAttachments?: (sessionId: string) => ReadonlyMap<string, Attachment>,
   ): Promise<void> {
     await mkdir(this.root, { recursive: true });
@@ -175,15 +177,15 @@ export class AttachmentStore {
           });
           const missing = new Set(payloads.map(({ id }) => id).filter((id) => !indexed.has(id)));
           const queued = queuedAttachments?.(sessionId);
-          const pending = [...entries.filter((item) => !item.used).map((item) => item.id), ...missing];
-          const candidates = pending.filter((id) => !queued?.has(id));
+          const candidates: string[] = [];
+          const unverified: string[] = [];
+          const classify = (id: string) => (queued?.has(id) ? unverified : candidates).push(id);
+          for (const item of entries) if (!item.used) classify(item.id);
+          for (const id of missing) classify(id);
           // An interrupted edit can leave the same attachment in history and in
           // the recovery queue. Defer the history check until the queue lets go.
-          if (queued?.size && recoverUsed) {
-            const unverified = pending.filter((id) => queued.has(id));
-            if (unverified.length)
-              this.restoredQueues.set(sessionId, () => recoverUsed(sessionId, unverified));
-          }
+          if (unverified.length && recoverUsed)
+            this.restoredQueues.set(sessionId, { ids: unverified, recoverUsed });
           const accepted =
             candidates.length && recoverUsed
               ? recoverUsed(sessionId, candidates)
@@ -242,7 +244,7 @@ export class AttachmentStore {
     if (!info.isFile() || info.nlink !== 1 || info.size !== item.size) throw invalid;
     const saved = { id, name, size: info.size, used: !queued, queued };
     if ("path" in item) {
-      if (item.path !== path || mimeType !== fileMimeType(name) || info.size > 20 * 1024 * 1024)
+      if (item.path !== path || mimeType !== fileMimeType(name) || info.size > maxAttachmentBytes)
         throw invalid;
       return { ...saved, path, mimeType, cached: true };
     }
@@ -407,7 +409,7 @@ export class AttachmentStore {
       const entries = await this.list(sessionId);
       const verify = flags.queued === false && !flags.used && this.restoredQueues.get(sessionId);
       if (verify) {
-        const accepted = verify();
+        const accepted = verify.recoverUsed(sessionId, verify.ids);
         if (!accepted) throw new Error("storage: 无法确认附件缓存归属，已保留文件");
         for (const item of entries) if (accepted.has(item.id)) item.used = true;
       }
