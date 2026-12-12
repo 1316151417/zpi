@@ -121,7 +121,7 @@ class AgentQuery implements Query {
   private error?: unknown;
   private interrupted = false;
   private owns = true;
-  private runningHostInput = false;
+  private hostRun?: Promise<void>;
   private assistant?: AssistantMessage;
   private tasks = new Tasks((event) => this.taskEvent(event));
   private opened?: OpenedSession;
@@ -174,7 +174,7 @@ class AgentQuery implements Query {
     this.prompt = params.prompt;
     this.controller = this.options.abortController ?? new AbortController();
     this.abortListener = () => {
-      if (this.owns || this.runningHostInput) void this.cleanupStep(() => this.session?.abort());
+      void this.cleanupStep(() => this.abortCurrentInput());
       this.wake?.();
     };
     this.controller.signal.addEventListener("abort", this.abortListener);
@@ -888,6 +888,9 @@ class AgentQuery implements Query {
       }
     }
   }
+  private abortCurrentInput() {
+    if (this.owns || (this.hostRun && this.session?.isRunning(this.hostRun))) return this.session?.abort();
+  }
   private async runInput(run: (session: AgentSession) => Promise<void>): Promise<void> {
     const session = this.session;
     if (!session) throw new Error("Session unavailable");
@@ -896,12 +899,14 @@ class AgentQuery implements Query {
     if (this.owns) return run(session);
     // A host can reuse the same session while this query waits for another input or flushes.
     if (!session.isIdle) throw new Error("Session busy");
-    const unsubscribe = session.subscribe((event) => this.observe(event));
-    this.runningHostInput = true;
+    const unsubscribe = session.subscribe((event) => {
+      if (this.hostRun && session.isRunning(this.hostRun)) this.observe(event);
+    });
     try {
-      await run(session);
+      this.hostRun = run(session);
+      await this.hostRun;
     } finally {
-      this.runningHostInput = false;
+      this.hostRun = undefined;
       await this.cleanupStep(unsubscribe);
     }
   }
@@ -1079,7 +1084,7 @@ class AgentQuery implements Query {
   }
   async interrupt(): Promise<undefined> {
     this.interrupted = true;
-    if (this.owns || this.runningHostInput) await this.session?.abort();
+    await this.abortCurrentInput();
     return undefined;
   }
   async getContextUsage() {

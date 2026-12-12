@@ -425,6 +425,9 @@ export class AgentSession {
   get isIdle(): boolean {
     return !this.active;
   }
+  isRunning(input: Promise<void>): boolean {
+    return this.running === input;
+  }
   get systemPrompt(): string {
     return this.state.systemPrompt;
   }
@@ -478,14 +481,20 @@ export class AgentSession {
   async submit(text: string): Promise<void> {
     return this.executeInput(await this.prepareInput(text));
   }
-  async executeInput(input: ParsedInput, context: InputContext = {}): Promise<void> {
-    validateInputContext(input, context);
-    if (input.kind === "compact") return this.compact(input.args);
-    if (input.kind !== "prompt") throw new Error("Input must be prepared before execution");
-    return this.prompt(withReferences(input.text, context.fileReferences), {
-      images: context.images,
-      ...(context.inputId ? { inputId: context.inputId } : {}),
-    });
+  // Return the original run promise so a borrowed session can distinguish
+  // its input from a new one started inside a notification listener.
+  executeInput(input: ParsedInput, context: InputContext = {}): Promise<void> {
+    try {
+      validateInputContext(input, context);
+      if (input.kind === "compact") return this.compact(input.args);
+      if (input.kind !== "prompt") throw new Error("Input must be prepared before execution");
+      return this.prompt(withReferences(input.text, context.fileReferences), {
+        images: context.images,
+        ...(context.inputId ? { inputId: context.inputId } : {}),
+      });
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
   private async syncContext(): Promise<boolean> {
     const current = this.resources?.buildContext?.();

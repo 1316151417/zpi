@@ -145,6 +145,40 @@ test("host results stay with their own completed turn while the transcript flush
   expect(JSON.stringify(messages)).not.toContain("second answer");
 });
 
+test.each(["interrupt", "close", "abort", "interrupt after empty compact"])(
+  "a finished host input cannot cancel its synchronous successor via %s",
+  async (mode) => {
+    let calls = 0;
+    const zpi = await host(async () => reply(`answer ${++calls}`));
+    const abortController = new AbortController();
+    const compact = mode.endsWith("compact");
+    const input = compact ? { parsed: { kind: "compact" as const, args: "" }, context: {} } : undefined;
+    const previous = query({ prompt: "first", options: { zpi: { ...zpi, input }, abortController } });
+    let next: Promise<void> | undefined;
+    let interrupted: ReturnType<typeof previous.interrupt> | undefined;
+    const unsubscribe = zpi.session.subscribe((event) => {
+      if (event.type !== (compact ? "command_result" : "agent_settled") || next) return;
+      next = zpi.session.prompt("second");
+      if (compact)
+        queueMicrotask(() => {
+          interrupted = previous.interrupt();
+        });
+      if (mode === "interrupt") interrupted = previous.interrupt();
+      if (mode === "close") previous.close();
+      if (mode === "abort") abortController.abort();
+    });
+    const messages = await collect(previous);
+    await Promise.all([next, interrupted]);
+    unsubscribe();
+    expect(calls).toBe(compact ? 1 : 2);
+    expect(zpi.session.messages.slice(-2)).toMatchObject([
+      { role: "user", content: "second" },
+      { role: "assistant", content: [{ type: "text", text: `answer ${calls}` }] },
+    ]);
+    expect(JSON.stringify(messages)).not.toContain(`answer ${calls}`);
+  },
+);
+
 test("an active borrowed query can interrupt its own model request", async () => {
   const started = deferred(),
     release = deferred();
