@@ -232,6 +232,10 @@ export function listenPanes() {
   restorePane();
   const offSelection = useStore.subscribe((state, previous) => {
     if (state.sessions !== previous.sessions) {
+      for (const [child, request] of subagentRequests) {
+        const parent = state.sessions.get(request.owner);
+        if (!parent || parent.archivedAt != null) subagentRequests.delete(child);
+      }
       for (const tab of usePane.getState().tabs) {
         const parent = state.sessions.get(tabOwner(tab) ?? "");
         if (
@@ -271,6 +275,7 @@ export function listenPanes() {
     }
   });
   return () => {
+    subagentRequests.clear();
     offSelection();
     offActive();
     offEvents();
@@ -426,22 +431,37 @@ export async function openSideChat(parentId: string, reference?: ConversationSel
         Boolean(focusOrigin?.matches('input, textarea, [contenteditable="true"]')),
     });
 }
-export async function openSubagent(task: SubagentTask) {
-  const retained = retainedSessionViews.has(task.childSessionId);
-  retainedSessionViews.add(task.childSessionId);
+const subagentRequests = new Map<string, { owner: string }>();
+async function showSubagent(tab: Extract<PaneTab, { type: "subagent" }>) {
+  const child = tab.childSessionId;
+  const owner = tabOwner(tab) ?? tab.sessionId;
+  const parent = useStore.getState().sessions.get(owner);
+  if (!parent || parent.archivedAt != null || ownerDeleted(owner)) return false;
+  const request = { owner };
+  subagentRequests.set(child, request);
   try {
-    accept(unwrap(await window.zpi.getSessionSnapshot(task.childSessionId)));
-    showTab({
-      id: `subagent:${task.childSessionId}`,
-      type: "subagent",
-      title: task.description,
-      sessionId: task.parentSessionId,
-      childSessionId: task.childSessionId,
-    });
+    const result = await window.zpi.getSessionSnapshot(child);
+    // Check before accept: it also inserts the child into the session and history caches.
+    if (subagentRequests.get(child) !== request) return false;
+    accept(unwrap(result));
+    showTab({ ...tab, ownerSessionId: owner });
+    retainedSessionViews.add(child);
+    return true;
   } catch (error) {
-    if (!retained) retainedSessionViews.delete(task.childSessionId);
+    if (subagentRequests.get(child) !== request) return false;
     throw error;
+  } finally {
+    if (subagentRequests.get(child) === request) subagentRequests.delete(child);
   }
+}
+export async function openSubagent(task: SubagentTask) {
+  await showSubagent({
+    id: `subagent:${task.childSessionId}`,
+    type: "subagent",
+    title: task.description,
+    sessionId: task.parentSessionId,
+    childSessionId: task.childSessionId,
+  });
 }
 export function openNewPaneTab() {
   showTab({
@@ -557,8 +577,7 @@ export function selectReviewSource(id: string, reviewSource: ReviewSource) {
     tabs: state.tabs.map((tab) => (tab.id === id && tab.type === "changes" ? { ...tab, reviewSource } : tab)),
   }));
 }
-export async function openTerminal(sessionId: string) {
-  const ownerSessionId = paneOwner(sessionId);
+export async function openTerminal(sessionId: string, ownerSessionId = paneOwner(sessionId)) {
   const cwd = unwrap(await window.zpi.getWorkspaceInfo(sessionId)).cwd;
   if (ownerDeleted(ownerSessionId)) return;
   const created = unwrap(await window.zpi.createTerminal(sessionId));
@@ -722,6 +741,9 @@ export async function deleteSessionWithPanes(sessionId: string) {
   unwrap(await window.zpi.deleteSession(sessionId));
   const state = usePane.getState();
   usePane.setState({ deletedSessionIds: new Set(state.deletedSessionIds).add(sessionId) });
+  for (const [child, request] of subagentRequests) {
+    if (request.owner === sessionId) subagentRequests.delete(child);
+  }
   await Promise.all(
     state.tabs
       .filter((tab) => tabOwner(tab) === sessionId)
@@ -760,7 +782,10 @@ export async function closeTab(id: string) {
     terminalExited.delete(id);
   }
   if (tab.type === "browser") unwrap(await window.zpi.closeBrowser(id));
-  if (tab.type === "subagent") retainedSessionViews.delete(tab.childSessionId);
+  if (tab.type === "subagent") {
+    subagentRequests.delete(tab.childSessionId);
+    retainedSessionViews.delete(tab.childSessionId);
+  }
   if (tab.type === "side-chat") await releaseSideChatTab(tab.sessionId, tab.childSessionId);
   const current = usePane.getState();
   const tabs = current.tabs.filter((item) => item.id !== id);
@@ -825,14 +850,10 @@ export async function reopenPaneTab(id: string) {
   const owner = useStore.getState().selected;
   if (!item || tabOwner(item.tab) !== owner || ownerDeleted(owner)) return;
   const tab = item.tab;
-  if (tab.type === "browser") await openBrowser(tab.state.url, tab.sessionId);
-  else if (tab.type === "terminal") await openTerminal(tab.sessionId);
-  else {
-    if (tab.type === "subagent") {
-      accept(unwrap(await window.zpi.getSessionSnapshot(tab.childSessionId)));
-      retainedSessionViews.add(tab.childSessionId);
-    }
-    showTab({ ...tab, openedAt: Date.now() });
-  }
+  if (tab.type === "browser") await openBrowser(tab.state.url, tab.sessionId, owner);
+  else if (tab.type === "terminal") await openTerminal(tab.sessionId, owner);
+  else if (tab.type === "subagent") {
+    if (!(await showSubagent({ ...tab, openedAt: Date.now() }))) return;
+  } else showTab({ ...tab, openedAt: Date.now() });
   usePane.setState((state) => ({ recentClosed: state.recentClosed.filter((closed) => closed !== item) }));
 }

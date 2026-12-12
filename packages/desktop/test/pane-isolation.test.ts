@@ -1,3 +1,4 @@
+import type { SubagentTask } from "@zpi-dev/ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   activatePaneTab,
@@ -12,6 +13,7 @@ import {
   openFileManager,
   openNewPaneTab,
   openReview,
+  openSubagent,
   openTerminal,
   openWebLink,
   reopenPaneTab,
@@ -25,7 +27,7 @@ import {
   usePane,
   visiblePaneTabs,
 } from "../src/renderer/pane-store.ts";
-import { report, useStore } from "../src/renderer/store.ts";
+import { accept, report, retainedSessionViews, useStore } from "../src/renderer/store.ts";
 import type { BrowserState, FilePreview, PaneEvent, Result } from "../src/shared/bridge.ts";
 
 vi.mock("../src/renderer/store.ts", async () => {
@@ -33,6 +35,7 @@ vi.mock("../src/renderer/store.ts", async () => {
   const actual = await vi.importActual<typeof import("../src/renderer/store.ts")>("../src/renderer/store.ts");
   return {
     useStore: create(() => ({ selected: undefined, sessions: new Map(), views: new Map(), projects: [] })),
+    accept: vi.fn(),
     report: vi.fn(),
     closeSideChat: actual.closeSideChat,
     retainedSessionViews: actual.retainedSessionViews,
@@ -59,6 +62,7 @@ const bridge = {
   createBrowser: vi.fn(async () => ok(browser(`browser-${++serial}`))),
   readFilePreview: vi.fn(async (): Promise<Result<FilePreview>> => ok(file)),
   getWorkspaceInfo: vi.fn(async () => ok({ cwd: "/shared" })),
+  getSessionSnapshot: vi.fn(async (id: string) => ok({ session: { id } })),
   createTerminal: vi.fn(async () => ok({ id: `terminal-${++serial}`, shell: "zsh" })),
   closeBrowser: vi.fn(async (): Promise<Result<void>> => ok(undefined)),
   closeTerminal: vi.fn(async (): Promise<Result<void>> => ok(undefined)),
@@ -103,6 +107,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   off();
+  retainedSessionViews.clear();
   terminalOutput.clear();
   terminalExited.clear();
   vi.unstubAllGlobals();
@@ -370,6 +375,97 @@ it("retains a child pane's owner across restoration, refresh, navigation and per
   await deleteSessionWithPanes("A");
   expect(usePane.getState().tabs).toEqual([]);
   expect(bridge.closeBrowser).toHaveBeenCalledExactlyOnceWith(browserId);
+});
+
+it.each(["terminal", "browser"])(
+  "restores a closed %s under its owner after the child leaves the task list",
+  async (kind) => {
+    const sessions = useStore.getState().sessions;
+    const parent = sessions.get("A");
+    if (!parent) throw new Error("missing session");
+    const child = { ...parent, id: "child-a", parentSessionId: parent.id };
+    useStore.setState({ sessions: new Map(sessions).set(child.id, child) });
+    if (kind === "terminal") await openTerminal(child.id);
+    else await openBrowser("https://example.test/", child.id);
+    const [tab] = visiblePaneTabs(parent.id);
+    useStore.setState({ sessions });
+    await closeTab(tab.id);
+    await reopenPaneTab(tab.id);
+    expect(visiblePaneTabs(parent.id)).toMatchObject([
+      { type: kind, ownerSessionId: parent.id, sessionId: child.id },
+    ]);
+    const [restored] = visiblePaneTabs(parent.id);
+    expect(restored.id).not.toBe(tab.id);
+    select("B");
+    expect(visiblePaneTabs("B")).toEqual([]);
+    await deleteSessionWithPanes(parent.id);
+    expect(usePane.getState().tabs).toEqual([]);
+    expect(kind === "terminal" ? bridge.closeTerminal : bridge.closeBrowser).toHaveBeenLastCalledWith(
+      restored.id,
+    );
+  },
+);
+
+const agent: SubagentTask = {
+  agentId: "agent",
+  childSessionId: "worker",
+  parentSessionId: "A",
+  parentToolCallId: "spawn",
+  agentType: "general-purpose",
+  description: "Inspect source",
+  color: "blue",
+  background: true,
+  status: "running",
+  startedAt: 1,
+  modelLabel: "test",
+  totalTokens: 0,
+  totalToolUseCount: 0,
+};
+
+it.each(["close", "delete", "archive", "archive and restore", "delete on reopen", "unmount"])(
+  "rejects stale subagent snapshots after %s",
+  async (action) => {
+    const tabId = `subagent:${agent.childSessionId}`;
+    if (action === "close" || action === "delete on reopen") await openSubagent(agent);
+    if (action === "delete on reopen") await closeTab(tabId);
+    vi.mocked(accept).mockClear();
+    const pending = Promise.withResolvers<Result<{ session: { id: string } }>>();
+    bridge.getSessionSnapshot.mockReturnValueOnce(pending.promise);
+    const opening = action === "delete on reopen" ? reopenPaneTab(tabId) : openSubagent(agent);
+    if (action === "close") await closeTab(tabId);
+    else if (action === "unmount") off();
+    else if (action.startsWith("archive")) {
+      const previous = useStore.getState().sessions;
+      const sessions = new Map(previous);
+      sessions.delete("A");
+      useStore.setState({ sessions });
+      if (action === "archive and restore") useStore.setState({ sessions: previous });
+    } else await deleteSessionWithPanes("A");
+    pending.resolve(ok({ session: { id: agent.childSessionId } }));
+    await opening;
+    expect(accept).not.toHaveBeenCalled();
+    expect(retainedSessionViews.has(agent.childSessionId)).toBe(false);
+    expect(usePane.getState().tabs).toEqual([]);
+  },
+);
+
+it("reports a current subagent snapshot failure without retaining a missing view", async () => {
+  bridge.getSessionSnapshot.mockRejectedValueOnce(new Error("current failure"));
+  await expect(openSubagent(agent)).rejects.toThrow("current failure");
+  expect(retainedSessionViews.has(agent.childSessionId)).toBe(false);
+  expect(accept).not.toHaveBeenCalled();
+});
+
+it("keeps the latest subagent open when a superseded snapshot fails", async () => {
+  const earlier = Promise.withResolvers<Result<{ session: { id: string } }>>();
+  bridge.getSessionSnapshot.mockReturnValueOnce(earlier.promise);
+  const opening = openSubagent(agent);
+  await openSubagent({ ...agent, description: "Current task" });
+  earlier.reject(new Error("obsolete request"));
+  await expect(opening).resolves.toBeUndefined();
+  expect(accept).toHaveBeenCalledTimes(1);
+  expect(retainedSessionViews.has(agent.childSessionId)).toBe(true);
+  expect(visiblePaneTabs("A")).toMatchObject([{ type: "subagent", title: "Current task" }]);
 });
 
 it.each(["B", undefined])(
