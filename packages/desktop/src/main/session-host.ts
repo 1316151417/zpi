@@ -1088,7 +1088,14 @@ export class SessionHost {
       }
     const results: Pick<TaskSearchResult, "id" | "snippets">[] = [];
     const stale = () => this.closing || cancelled();
-    for (const { id, full, title } of this.settings.state.taskIndex.search(needle, workspaceKey)) {
+    const taskIndex = this.settings.state.taskIndex;
+    const candidates = taskIndex.search(needle, workspaceKey);
+    // A later worker page can outlive earlier matches. Appends preserve their generation.
+    const generations =
+      candidates.length > 1 && candidates.some(({ full }) => full)
+        ? taskIndex.searchGenerations(candidates)
+        : undefined;
+    for (const { id, full, title } of candidates) {
       if (stale()) return [];
       const record = this.findRecord(id);
       if (!record || record.archivedAt != null) continue;
@@ -1104,10 +1111,14 @@ export class SessionHost {
       results.push({ id, snippets });
       if (results.length === 80) break;
     }
-    // A later worker page can finish after an earlier match has been archived or deleted.
+    const latest = generations && taskIndex.searchGenerations(results);
     return results.flatMap(({ id, snippets }) => {
       const current = this.records.get(id);
-      return current && current.archivedAt == null ? [{ ...structuredClone(current), snippets }] : [];
+      if (!current || current.archivedAt != null) return [];
+      const replaced = generations?.get(id) !== latest?.get(id);
+      if (needle && (replaced || !snippets.length) && !current.title.toLocaleLowerCase().includes(needle))
+        return [];
+      return [{ ...structuredClone(current), snippets: replaced ? [] : snippets }];
     });
   }
   searchWorkspaceFiles(id: string | null, input: WorkspaceFileSearchInput, owner = 0) {

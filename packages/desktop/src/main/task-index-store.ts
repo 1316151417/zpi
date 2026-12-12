@@ -147,6 +147,14 @@ export class TaskIndexStore {
     }
     return results;
   }
+  searchGenerations(tasks: readonly { id: string }[]) {
+    const rows = this.db
+      .prepare(`SELECT s.id,h.generation FROM main.tasks s
+        JOIN history_cache.transcript_state h ON h.path=s.data->>'$.sessionFile'
+        WHERE s.id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(tasks.map(({ id }) => id)));
+    return new Map(rows.map((row) => [String(row.id), String(row.generation)]));
+  }
   /** Repair only unpublished search projections, including after a crash between the two commits. */
   pendingSearchProjections(): { id: string; path: string; missing: boolean }[] {
     return this.db

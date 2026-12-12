@@ -137,6 +137,63 @@ it("finds late matches across long unopened tasks without widening the task inde
   }
 });
 
+it("drops replaced earlier matches during a later worker search but retains titles and appended prefixes", async () => {
+  const f = await setup();
+  const seed = (updatedAt: number, long = false) =>
+    seedHistory(f.settings.state, f.dir, f.cwd, 1, {
+      updatedAt,
+      answer: () => `${long ? "x".repeat(200_010) : ""}search marker ${updatedAt}`,
+    });
+  const renamed = seedHistory(f.settings.state, f.dir, f.cwd, 1, { updatedAt: 6, answer: () => "plain" });
+  const title = seed(5);
+  const short = seed(4);
+  const long = seed(3, true);
+  const appended = seed(2);
+  const last = seed(1, true);
+  const later = seed(0);
+  await f.host.close();
+  const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
+  cleanup.push(() => host.close());
+  await host.init();
+  host.renameSession(renamed.id, "Search marker before renaming");
+  host.renameSession(title.id, "Search marker in title");
+  const query = () => host.searchTasks("search marker");
+  expect((await query()).map((item) => item.id)).toEqual([
+    renamed.id,
+    title.id,
+    short.id,
+    long.id,
+    appended.id,
+    last.id,
+    later.id,
+  ]);
+  const storage = host["historyStorage"];
+  const read = storage.searchLongHistory.bind(storage);
+  vi.spyOn(storage, "searchLongHistory").mockImplementation(async (...args) => {
+    if (args[0] === last.file) {
+      host.renameSession(renamed.id, "No longer relevant");
+      for (const item of [short, long, title, later]) {
+        const index = host["requiredIndex"](item.id);
+        await index.replaceAsync(index.getHeader(), []);
+      }
+      const index = host["requiredIndex"](appended.id);
+      await index.appendAsync({
+        type: "message",
+        id: "appended",
+        parentId: index.data.parentId,
+        timestamp: new Date().toISOString(),
+        message: { ...emptyAssistant(fakeModel("")), content: [{ type: "text", text: "another turn" }] },
+      });
+    }
+    return read(...args);
+  });
+  expect(await query()).toMatchObject([
+    { id: title.id, snippets: [] },
+    { id: appended.id, snippets: [{ text: "search marker 2", runId: "run-0" }] },
+    { id: last.id, snippets: [{ runId: "run-0" }] },
+  ]);
+});
+
 describe("task list search", () => {
   it("finds unopened history, rebuilds old indexes, excludes drafts/children/archives and ignores tools/thinking", async () => {
     const f = await setup();
