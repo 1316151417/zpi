@@ -35,33 +35,23 @@ await build({
 });
 
 // Resolve the emitted public entry point with the same loader as an SDK consumer.
-await import(new URL("../packages/agent-sdk/dist/index.js", import.meta.url));
+for (const entry of ["index", "host"])
+  await import(new URL(`../packages/agent-sdk/dist/${entry}.js`, import.meta.url));
 
 // TypeScript 7 emits declarations without requiring the legacy compiler API used by DTS bundlers.
 const temporary = await mkdtemp(join(tmpdir(), "zpi-sdk-types-"));
 try {
-  const config = join(temporary, "tsconfig.json");
-  await writeFile(
-    config,
-    JSON.stringify({
-      extends: join(root, "tsconfig.json"),
-      compilerOptions: {
-        noEmit: false,
-        declaration: true,
-        emitDeclarationOnly: true,
-        lib: ["ES2024", "DOM", "DOM.Iterable"],
-        typeRoots: [join(root, "node_modules/@types")],
-        rootDir: join(root, "packages"),
-        outDir: join(temporary, "types"),
-      },
-      include: ["agent-sdk", "agent", "ai", "coding-agent", "plugin-compat"].map((name) =>
-        join(root, `packages/${name}/src/**/*.ts`),
-      ),
-    }),
+  await promisify(execFile)(
+    process.execPath,
+    [
+      join(root, "node_modules/typescript/bin/tsc"),
+      "-p",
+      join(root, "scripts/tsconfig.sdk.json"),
+      "--outDir",
+      join(temporary, "types"),
+    ],
+    { maxBuffer: 4 * 1024 * 1024 },
   );
-  await promisify(execFile)(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "-p", config], {
-    maxBuffer: 4 * 1024 * 1024,
-  });
   const types = join(root, "packages/agent-sdk/dist/types");
   await cp(join(temporary, "types"), types, { recursive: true });
   const manifests = new Map();

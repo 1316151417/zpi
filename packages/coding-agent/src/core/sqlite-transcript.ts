@@ -180,7 +180,12 @@ export class SqliteTranscriptStore implements TranscriptStore {
       if (pin.endSeq) return pinnedState(this.db, pin, endSeq);
     return undefined;
   }
-  assistantUsageSince(start: number, view: TranscriptSnapshot) {
+  assistantUsageSince(
+    start: number,
+    view: TranscriptSnapshot,
+  ):
+    | { entry: Extract<SessionEntry, { type: "message" }>; cacheRead: number; cacheInput: number }
+    | undefined {
     this.check(view);
     // SQLite selects the envelope and message from the unique maximum sequence. No part bodies are needed.
     for (const pin of pinnedHistory(this.db, this.sessionId)) {
