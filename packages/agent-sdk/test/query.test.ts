@@ -16,6 +16,7 @@ import { chunk, deferred, done, fakeServer, send } from "../../../tests/fake-ser
 import { storedRows } from "../../coding-agent/test/helpers/session-database.ts";
 import { HistoryIndex } from "../../desktop/src/main/history-index.ts";
 import {
+  defineTool,
   deleteSession,
   forkSession,
   getSessionInfo,
@@ -338,6 +339,206 @@ function structuredOptions(options: Options, url: string): Options {
     zpi: { ...options.zpi, providers: { local: { ...options.zpi?.providers?.local, baseUrl: url } } },
   };
 }
+
+async function requestTool(options: Options, name: string, input: Record<string, unknown>) {
+  const server = await fakeServer((_, response, index) => {
+    if (index === 0) {
+      send(
+        response,
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "request",
+              type: "function",
+              function: { name, arguments: JSON.stringify(input) },
+            },
+          ],
+        }),
+      );
+      done(response, "tool_calls");
+    } else {
+      send(response, chunk({ content: "Done" }));
+      done(response);
+    }
+  });
+  cleanup.push(() => server.close());
+  return collect({ ...structuredOptions(options, server.url), tools: [name] });
+}
+
+test.each([
+  { name: "Read", input: { file_path: "private.txt", command: "irrelevant" } },
+  {
+    name: "Edit",
+    input: { file_path: "private.txt", command: "irrelevant", old_string: "secret", new_string: "changed" },
+  },
+  { name: "Write", input: { file_path: "private.txt", command: "irrelevant", content: "changed" } },
+  { name: "Write", input: { file_path: "@private.txt", content: "changed" } },
+])("$name checks its native file target for $input", async ({ name, input }) => {
+  const f = await fixture();
+  const file = join(f.dir, "private.txt");
+  await writeFile(file, "secret");
+  const messages = await requestTool(
+    {
+      ...f.options,
+      allowedTools: [name],
+      disallowedTools: [`${name}(private.txt)`],
+    },
+    name,
+    input,
+  );
+  expect(await readFile(file, "utf8")).toBe("secret");
+  expect(result(messages).permission_denials).toEqual([
+    { tool_name: name, tool_use_id: "request", tool_input: input },
+  ]);
+  if (name === "Read") expect(JSON.stringify(messages)).not.toContain("secret");
+});
+
+test("Read checks the native fallback filename when the literal spelling does not exist", async () => {
+  const f = await fixture();
+  await writeFile(join(f.dir, "private file.txt"), "secret");
+  const messages = await requestTool({ ...f.options, disallowedTools: ["Read(private file.txt)"] }, "Read", {
+    file_path: "private\u00a0file.txt",
+  });
+  expect(result(messages).permission_denials).toHaveLength(1);
+  expect(JSON.stringify(messages)).not.toContain("secret");
+});
+
+test.each(["private file.txt", "private\u00a0file.txt"])(
+  "Read needs approval when only one spelling of a fallback path matches the allow rule %s",
+  async (path) => {
+    const f = await fixture();
+    await writeFile(join(f.dir, "private file.txt"), "secret");
+    const canUseTool = vi.fn(async () => ({ behavior: "deny" as const, message: "Denied" }));
+    const messages = await requestTool(
+      { ...f.options, allowedTools: [`Read(${path})`], canUseTool },
+      "Read",
+      {
+        file_path: "private\u00a0file.txt",
+      },
+    );
+    expect(canUseTool).toHaveBeenCalledOnce();
+    expect(JSON.stringify(messages)).not.toContain("secret");
+  },
+);
+
+test("Read rechecks its fallback when the requested file disappears during approval", async () => {
+  const f = await fixture();
+  const input = { file_path: "private\u00a0file.txt" };
+  const literal = join(f.dir, input.file_path);
+  await writeFile(literal, "public");
+  await writeFile(join(f.dir, "private file.txt"), "secret");
+  const canUseTool = vi.fn(async () => {
+    await rm(literal);
+    return { behavior: "allow" as const };
+  });
+  const messages = await requestTool(
+    { ...f.options, canUseTool, disallowedTools: ["Read(private file.txt)"] },
+    "Read",
+    input,
+  );
+  expect(canUseTool).toHaveBeenCalledOnce();
+  expect(result(messages).permission_denials).toEqual([
+    { tool_name: "Read", tool_use_id: "request", tool_input: input },
+  ]);
+  expect(JSON.stringify(messages)).not.toContain("secret");
+});
+
+test("Edit replace_all reads and writes the same approved native file", async () => {
+  const f = await fixture();
+  const file = join(f.dir, "sample.txt");
+  await writeFile(file, "before before");
+  const messages = await requestTool({ ...f.options, allowedTools: ["Edit(sample.txt)"] }, "Edit", {
+    file_path: "@sample.txt",
+    old_string: "before",
+    new_string: "after",
+    replace_all: true,
+  });
+  expect(result(messages).permission_denials).toEqual([]);
+  expect(await readFile(file, "utf8")).toBe("after after");
+});
+
+test("an unrelated command cannot auto-approve a file write", async () => {
+  const f = await fixture();
+  const canUseTool = vi.fn(async () => ({ behavior: "deny" as const, message: "Denied" }));
+  const messages = await requestTool(
+    { ...f.options, allowedTools: ["Write(approved)"], canUseTool },
+    "Write",
+    {
+      file_path: "other.txt",
+      command: "approved",
+      content: "changed",
+    },
+  );
+  expect(canUseTool).toHaveBeenCalledOnce();
+  expect(result(messages).permission_denials).toHaveLength(1);
+  await expect(readFile(join(f.dir, "other.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("a permission callback cannot redirect a file write to a denied path", async () => {
+  const f = await fixture();
+  const file = join(f.dir, "private.txt");
+  await writeFile(file, "secret");
+  const updatedInput = { file_path: "private.txt", content: "changed" };
+  const canUseTool = vi.fn(async () => ({ behavior: "allow" as const, updatedInput }));
+  const messages = await requestTool(
+    { ...f.options, disallowedTools: ["Write(private.txt)"], canUseTool },
+    "Write",
+    {
+      file_path: "original.txt",
+      content: "before",
+    },
+  );
+  expect(canUseTool).toHaveBeenCalledOnce();
+  expect(await readFile(file, "utf8")).toBe("secret");
+  expect(result(messages).permission_denials).toEqual([
+    { tool_name: "Write", tool_use_id: "request", tool_input: updatedInput },
+  ]);
+});
+
+test.each(["private.txt", "alias", "other.txt"])(
+  "custom tool permission checks the prepared replacement for %s",
+  async (target) => {
+    const f = await fixture();
+    const executed: string[] = [];
+    const prepareArguments = vi.fn((args: unknown) => {
+      const { file_path } = args as { file_path: string };
+      return { file_path: file_path === "alias" ? "private.txt" : file_path };
+    });
+    const tool = defineTool({
+      name: "Count",
+      description: "Count",
+      parameters: Type.Object({ file_path: Type.String() }),
+      prepareArguments,
+      execute(input) {
+        executed.push(input.file_path);
+        return "ok";
+      },
+    });
+    const canUseTool = vi.fn(async () => ({
+      behavior: "allow" as const,
+      updatedInput: { file_path: target },
+    }));
+    const messages = await requestTool(
+      {
+        ...f.options,
+        zpi: { ...f.options.zpi, customTools: [tool] },
+        disallowedTools: ["Count(private.txt)"],
+        canUseTool,
+      },
+      "Count",
+      { file_path: "initial.txt" },
+    );
+    expect(canUseTool).toHaveBeenCalledOnce();
+    expect(prepareArguments).toHaveBeenCalledTimes(2);
+    expect(executed).toEqual(target === "other.txt" ? [target] : []);
+    expect(result(messages).permission_denials).toEqual(
+      target === "other.txt"
+        ? []
+        : [{ tool_name: "Count", tool_use_id: "request", tool_input: { file_path: "private.txt" } }],
+    );
+  },
+);
 
 test("allowedTools does not hide other tools, qualified denies win and callbacks receive canonical inputs", async () => {
   const f = await fixture();

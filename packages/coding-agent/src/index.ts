@@ -100,6 +100,7 @@ export {
   createWriteToolDefinition,
   FileReadState,
 } from "./core/tools/index.ts";
+export { resolveReadPathAsync, resolveToCwd } from "./core/tools/pi/path-utils.ts";
 export { getShellConfig, getShellEnv, killProcessTree } from "./core/tools/pi/utils/shell.ts";
 export * from "./core/transcript-store.ts";
 export type {

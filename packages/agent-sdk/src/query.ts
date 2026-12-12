@@ -29,7 +29,7 @@ import { Accounting } from "./accounting.ts";
 import { defineTool } from "./define-tool.ts";
 import { coreHooks, lifecycleHook } from "./hooks.ts";
 import { assistantMessage, messageText, stableUuid, userMessage } from "./messages.ts";
-import { matchesRule, permissionHook, permissionRules } from "./permissions.ts";
+import { matchesRule, permissionHooks, permissionRules } from "./permissions.ts";
 import { pluginAgents, SdkResources } from "./resources.ts";
 import { runtimeFor, selectModel, thinkingLevel } from "./runtime.ts";
 import { TranscriptMirror, validateId } from "./session-store.ts";
@@ -342,7 +342,7 @@ class AgentQuery implements Query {
       };
       const hooks = [
         ...coreHooks(options, this.manager.getSessionFile() ?? ""),
-        permissionHook(
+        ...permissionHooks(
           options,
           this.denials,
           () => {

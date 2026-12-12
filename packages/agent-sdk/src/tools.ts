@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { contentText } from "@zpi-dev/ai";
 import {
   createBashTool,
   createCodingTools,
+  resolveToCwd,
   type ToolContext,
   type ToolDefinition,
 } from "@zpi-dev/coding-agent";
@@ -87,7 +87,7 @@ export function canonicalTools(
         let oldText = input.old_string as string,
           newText = input.new_string as string;
         if (input.replace_all) {
-          const source = await readFile(resolve(cwd, input.file_path as string), "utf8");
+          const source = await readFile(resolveToCwd(input.file_path as string, cwd), "utf8");
           if (!source.includes(oldText)) throw new Error("old_string was not found");
           newText = source.split(oldText).join(newText);
           oldText = source;
