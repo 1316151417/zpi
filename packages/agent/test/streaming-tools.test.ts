@@ -3,7 +3,7 @@ import { Agent } from "@zpi-dev/agent";
 import type { AssistantMessage, ToolCall } from "@zpi-dev/ai";
 import { createAssistantMessageEventStream, emptyAssistant } from "@zpi-dev/ai";
 import { Type } from "typebox";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { deferred, fakeModel } from "../../../tests/fake-server.ts";
 
 const model = fakeModel("http://localhost");
@@ -275,24 +275,113 @@ it("does not execute a blocked streamed call or run its after hook", async () =>
   });
 });
 
-it("treats a streamed tool listener failure as fatal and cancels model generation", async () => {
-  const fault = deferred();
-  const f = fixture();
-  f.agent.subscribe((event) => {
-    if (event.type === "tool_execution_start") {
-      fault.resolve();
-      throw new Error("sink failed");
+it.each(["tool_execution_start", "tool_execution_end"])(
+  "treats a streamed %s listener failure as fatal and cancels model generation",
+  async (type) => {
+    const fault = deferred();
+    const f = fixture();
+    f.agent.subscribe((event) => {
+      if (event.type === type) {
+        fault.resolve();
+        throw new Error("sink failed");
+      }
+    });
+    const run = f.agent.prompt("read");
+    f.close(call());
+    await fault.promise;
+    expect(f.agent.signal?.aborted).toBe(true);
+    f.finish();
+    await expect(run).rejects.toThrow("sink failed");
+    expect(f.events.filter((event) => event.type === type)).toHaveLength(1);
+    expect(f.agent.state.isStreaming).toBe(false);
+    expect(f.agent.state.pendingToolCalls.size).toBe(0);
+  },
+);
+
+async function interruptDuringListener(f: ReturnType<typeof fixture>, run: Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    f.agent.abort();
+    f.message.stopReason = "aborted";
+    f.stream.end(f.message);
+    await vi.runAllTimersAsync();
+    await run;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+it.each(["resolve", "reject"])(
+  "a detached listener cannot affect a newer run on late %s",
+  async (outcome) => {
+    const f = fixture();
+    const entered = deferred();
+    const release = deferred();
+    f.agent.subscribe(async (event) => {
+      if (event.type !== "tool_execution_start") return;
+      entered.resolve();
+      await release.promise;
+      if (outcome === "reject") throw new Error("stale listener");
+    });
+    const first = f.agent.prompt("read");
+    f.close(call());
+    await entered.promise;
+    await interruptDuringListener(f, first);
+
+    const next = deferred();
+    const finish = deferred();
+    const late: AgentEvent[] = [];
+    f.agent.subscribe(async (event) => {
+      if (event.type === "tool_execution_start") late.push(event);
+      if (event.type === "agent_start") {
+        next.resolve();
+        await finish.promise;
+      }
+    });
+    const second = f.agent.prompt("next");
+    await next.promise;
+    try {
+      release.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(f.agent.signal?.aborted).toBe(false);
+      expect(late).toEqual([]);
+    } finally {
+      finish.resolve();
+      await second;
     }
-  });
-  const run = f.agent.prompt("read");
-  f.close(call());
-  await fault.promise;
-  expect(f.agent.signal?.aborted).toBe(true);
-  f.finish();
-  await expect(run).rejects.toThrow("sink failed");
-  expect(f.agent.state.isStreaming).toBe(false);
-  expect(f.agent.state.pendingToolCalls.size).toBe(0);
-});
+    expect(f.agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "finished" }] });
+  },
+);
+
+it.each([false, true])(
+  "preserves a known result while its end listener is delayed (isError=%s)",
+  async (isError) => {
+    const known = { ...result("already finished"), isError };
+    const f = fixture([{ ...tool, execute: async () => known }]);
+    const entered = deferred();
+    const release = deferred();
+    f.agent.subscribe(async (event) => {
+      if (event.type === "tool_execution_end" && event.result === known) {
+        entered.resolve();
+        await release.promise;
+      }
+    });
+    const run = f.agent.prompt("read");
+    f.close(call());
+    await entered.promise;
+    try {
+      await interruptDuringListener(f, run);
+      const ends = f.events.filter((e) => e.type === "tool_execution_end");
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toMatchObject({ toolCallId: "read", result: known });
+      expect(f.agent.state.messages.filter((m) => m.role === "toolResult")).toMatchObject([
+        { toolCallId: "read", content: known.content, isError },
+      ]);
+    } finally {
+      release.resolve();
+    }
+  },
+);
 
 it("pairs every streamed call on cancellation without executing deferred writes", async () => {
   const started = deferred(),

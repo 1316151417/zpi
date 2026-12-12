@@ -124,7 +124,8 @@ export class Agent {
     if (this.active) return Promise.reject(new Error("Agent busy: a run is already active"));
     this.active = true;
     this.error = undefined;
-    this.controller = new AbortController();
+    const controller = new AbortController();
+    this.controller = controller;
     const { initialState: _, streamFn: __, ...loopOptions } = this.options;
     const config = {
       ...loopOptions,
@@ -146,6 +147,7 @@ export class Agent {
         : undefined,
     };
     const emit = async (event: AgentEvent): Promise<void> => {
+      if (this.controller !== controller) return;
       if (event.type === "message_start" && event.message.role === "assistant") this.partial = event.message;
       if (event.type === "message_update") this.partial = event.message;
       if (event.type === "message_end") {
@@ -156,10 +158,14 @@ export class Agent {
       if (event.type === "tool_execution_start") this.pending.add(event.toolCallId);
       if (event.type === "tool_execution_end") this.pending.delete(event.toolCallId);
       try {
-        for (const listener of this.listeners) await listener(event);
+        for (const listener of this.listeners) {
+          // A streamed listener can outlive the bounded cancellation drain.
+          if (this.controller !== controller) return;
+          await listener(event);
+        }
       } catch (error) {
         // A streamed tool can fail its sink while the provider is still generating.
-        this.controller?.abort();
+        controller.abort();
         throw error;
       }
     };
@@ -168,9 +174,8 @@ export class Agent {
     this.running = Promise.resolve()
       .then(async () => {
         if (prompts)
-          await runAgentLoop(prompts, context, config, emit, this.controller?.signal, this.options.streamFn);
-        else
-          await runAgentLoopContinue(context, config, emit, this.controller?.signal, this.options.streamFn);
+          await runAgentLoop(prompts, context, config, emit, controller.signal, this.options.streamFn);
+        else await runAgentLoopContinue(context, config, emit, controller.signal, this.options.streamFn);
       })
       .finally(() => {
         this.active = false;

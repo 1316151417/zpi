@@ -1,6 +1,6 @@
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import { createToolExecutor, finishToolCall, toolFailure, toolResultMessage } from "./tool-execution.ts";
-import type { AgentContext, AgentEventSink, AgentLoopConfig } from "./types.ts";
+import type { AgentContext, AgentEventSink, AgentLoopConfig, AgentToolResult } from "./types.ts";
 
 const CANCEL_DRAIN_TIMEOUT_MS = 250;
 
@@ -57,15 +57,17 @@ export function createStreamingToolCoordinator(
   signal?.addEventListener("abort", abort, { once: true });
   const handles = new Map<string, Promise<ToolResultMessage | undefined>>();
   const accepted = new Set<string>();
-  const ended = new Set<string>();
+  const ended = new Map<string, AgentToolResult>();
   let active = true;
   let preparation = Promise.resolve();
   const streamingEmit: AgentEventSink = async (event) => {
     if (!active) return;
+    // The executor has already finished. A slow listener must not turn this
+    // result into a second, conflicting end event when cancellation drains.
+    if (event.type === "tool_execution_end") ended.set(event.toolCallId, event.result);
     await emit(
       event.type === "tool_execution_start" ? { ...event, executionTiming: "during_stream" } : event,
     );
-    if (event.type === "tool_execution_end") ended.add(event.toolCallId);
   };
   function detach() {
     active = false;
@@ -134,6 +136,11 @@ export function createStreamingToolCoordinator(
           results.set(call.id, result);
           continue;
         }
+        const known = ended.get(call.id);
+        if (known) {
+          results.set(call.id, toolResultMessage(call, known));
+          continue;
+        }
         const reason = handles.has(call.id) ? "unknown_execution_state" : "not_executed";
         const text =
           reason === "not_executed"
@@ -151,11 +158,7 @@ export function createStreamingToolCoordinator(
           ...toolFailure(text),
           details: { type: "stream_recovery_interrupted_tool", reason },
         };
-        // A failed infrastructure path may already have emitted end. History still needs a paired result.
-        const message = ended.has(call.id)
-          ? toolResultMessage(call, failure)
-          : await finishToolCall(call, failure, emit);
-        results.set(call.id, message);
+        results.set(call.id, await finishToolCall(call, failure, emit));
       }
       return results;
     },
