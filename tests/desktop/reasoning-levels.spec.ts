@@ -65,7 +65,7 @@ test("GPT models offer five or six efforts with medium default; Chinese models s
     await expect(page.getByTestId("run")).toHaveCount(1);
     await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
     expect(server.requests.at(-1)?.reasoning_effort).toBe("medium");
-    await openModel("GPT-6.2 Astra");
+    await openModel("GPT-6.3 Astra");
     await expect(efforts()).toHaveText(["低", "中", "高", "极高", "最高"]);
     await expect(modelButton).toHaveText("GPT-6.2 Sol中");
     await page.getByRole("menuitem", { name: "极高", exact: true }).click();
@@ -76,14 +76,14 @@ test("GPT models offer five or six efforts with medium default; Chinese models s
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("run")).toHaveCount(2);
     await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
-    expect(server.requests.at(-1)?.reasoning_effort).toBe("xhigh");
+    expect(server.requests.at(-1)).toMatchObject({ model: "gpt-6.3-astra", reasoning_effort: "xhigh" });
     await modelButton.click();
-    await page.getByRole("menuitem", { name: "GPT-6.2 Astra", exact: true }).click();
+    await page.getByRole("menuitem", { name: "GPT-6.3 Astra", exact: true }).click();
     await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(modelButton).toHaveText("GPT-6.2 Astra中");
+    await expect(modelButton).toHaveText("GPT-6.3 Astra中");
     await expect(editor).toBeFocused();
     await page.reload();
-    await expect(modelButton).toHaveText("GPT-6.2 Astra中");
+    await expect(modelButton).toHaveText("GPT-6.3 Astra中");
     await openModel("GPT-6 Luna");
     await expect(efforts()).toHaveText(["关闭", "低", "中", "高", "极高", "最高"]);
     await page.getByRole("menuitem", { name: "最高", exact: true }).click();

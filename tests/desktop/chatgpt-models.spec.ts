@@ -135,7 +135,7 @@ test("ChatGPT OAuth settings hide API keys, accept callbacks, auto-discover and 
       await page
         .locator(".provider-model-row")
         .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-model-id"))),
-    ).toEqual(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra", "account-model"]);
+    ).toEqual(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra", "account-model"]);
     await expect(page.locator('[data-model-id="gpt-6.1-terra"] .model-row-name')).toHaveText("gpt-6.1-terra");
     await expect(page.locator('[data-model-id="gpt-6.2-sol"] .model-row-name')).toHaveText("gpt-6.2-sol");
     await expect(page.locator(".provider-model-row").filter({ hasText: "待验证" })).toHaveCount(0);

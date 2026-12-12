@@ -73,9 +73,9 @@
       "metadataSource": "catalog"
     },
     {
-      "id": "gpt-6.2-astra",
+      "id": "gpt-6.3-astra",
       "serviceTiers": ["priority"],
-      "name": "GPT-6.2 Astra",
+      "name": "GPT-6.3 Astra",
       "input": ["text", "image"],
       "reasoning": true,
       "contextWindow": 500000,
