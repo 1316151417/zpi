@@ -6,6 +6,7 @@ import { SessionManager } from "@zpi-dev/coding-agent";
 import type { SubagentTask } from "@zpi-dev/ui";
 import { afterEach, expect, test, vi } from "vitest";
 import { deferred, fakeModel } from "../../../tests/fake-server.ts";
+import { SubagentArtifacts } from "../src/collaboration/artifacts.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -168,6 +169,63 @@ test("a queued resume is immediately running and parent cancellation prevents it
   expect(f.port.run).toHaveBeenCalledTimes(1);
   expect(f.plugin.list("parent")[0].status).toBe("aborted");
 });
+
+test.each(["parent stop", "TaskStop", "close", "forget"])(
+  "%s during resume metadata prevents a new child run",
+  async (action) => {
+    const f = fixture();
+    const task = await f.launch();
+    f.turns.get(task.childSessionId)?.resolve();
+    await vi.waitFor(() =>
+      expect(f.port.publish).toHaveBeenCalledWith(expect.objectContaining({ status: "completed" })),
+    );
+    const pending = deferred();
+    const release = deferred();
+    const metadata = SubagentArtifacts.prototype.metadata;
+    vi.spyOn(SubagentArtifacts.prototype, "metadata").mockImplementationOnce(async function (
+      this: SubagentArtifacts,
+      ...args
+    ) {
+      await metadata.call(this, ...args);
+      pending.resolve();
+      await release.promise;
+    });
+    vi.mocked(f.port.run).mockResolvedValueOnce(undefined);
+    try {
+      await f.invoke("SendMessage", { to: task.agentId, summary: "Again", message: "Continue" });
+      await pending.promise;
+      expect(f.plugin.list("parent")[0].status).toBe("running");
+      if (action === "forget") {
+        f.plugin.forgetSession("parent");
+        release.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(f.plugin.list("parent")).toEqual([]);
+      } else {
+        const stopped =
+          action === "close"
+            ? f.plugin.close()
+            : action === "TaskStop"
+              ? f.invoke("TaskStop", { task_id: task.agentId })
+              : f.plugin.stopAll("parent");
+        await vi.waitFor(() => expect(f.port.stop).toHaveBeenCalledWith(task.childSessionId));
+        release.resolve();
+        await stopped;
+        expect(f.plugin.list("parent")[0].status).toBe("aborted");
+        expect(JSON.parse(await readFile(task.metadataFile as string, "utf8"))).toMatchObject({
+          status: "stopped",
+        });
+      }
+      expect(f.port.run).toHaveBeenCalledTimes(1);
+      // TaskStop alone explicitly reports the stopped background task.
+      expect(vi.mocked(f.port.notify).mock.calls.map(([item]) => item.status)).toEqual(
+        action === "TaskStop" ? ["completed", "aborted"] : ["completed"],
+      );
+    } finally {
+      release.resolve();
+      await f.plugin.close();
+    }
+  },
+);
 
 test("closing during creation never starts an orphan child", async () => {
   const f = fixture();

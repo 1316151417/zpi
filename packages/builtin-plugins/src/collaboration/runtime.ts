@@ -367,14 +367,27 @@ export class SubagentPlugin {
     let done!: Promise<void>;
     done = (async () => {
       if (previous) await previous.catch(() => {});
-      if (
-        this.closing ||
-        generation !== (this.cancellations.get(task.agentId) ?? 0) ||
-        (!resume && this.tasks.get(task.agentId)?.status === "aborted")
-      )
-        return;
+      const current = () => {
+        const owner = this.tasks.get(task.agentId);
+        if (
+          this.closing ||
+          generation !== (this.cancellations.get(task.agentId) ?? 0) ||
+          !owner ||
+          owner.childSessionId !== task.childSessionId ||
+          (!resume && owner.status === "aborted")
+        )
+          return;
+        return owner;
+      };
+      const owner = current();
+      if (!owner) return;
       try {
-        if (resume) await this.artifacts.metadata(this.tasks.get(task.agentId) ?? task);
+        if (resume) {
+          await this.artifacts.metadata(owner);
+          // Stop may already have drained the child while no run existed.
+          // Follow-ups in this same generation are still allowed to run in order.
+          if (!current()) return;
+        }
         await this.port.run(task.childSessionId, prompt);
       } catch (error) {
         if (this.tasks.get(task.agentId)?.status !== "aborted")
