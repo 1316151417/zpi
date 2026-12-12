@@ -1,5 +1,25 @@
 import { expect, test } from "vitest";
 import { matchMarkdownFrontmatter, parseMarkdownFrontmatter } from "../src/core/markdown.ts";
+import { codeRanges } from "../src/core/markdown-code.ts";
+
+test("keeps overlapping block ranges in order when an inline closer falls inside a later fence", () => {
+  const text = "``a\n<pre>\n    `x`\n</pre>\n~~~\n``\n~~~\n`z`";
+  const blocks = [
+    [10, 18], // indented line inside <pre>
+    [25, 36], // fence containing the first double-backtick closer
+    [4, 24], // HTML blocks follow Markdown blocks
+  ];
+  expect(codeRanges(text, false)).toEqual(blocks);
+  expect(codeRanges(text)).toEqual([...blocks, [0, 29], [36, 39]]);
+});
+
+test("an unclosed HTML code tag leaves other tags and later inline code discoverable", () => {
+  const text = "<code <PRE class=unclosed> `a` </pRe > `b` <code";
+  expect(codeRanges(text).map(([start, end]) => text.slice(start, end))).toEqual([
+    "<PRE class=unclosed> `a` </pRe >",
+    "`b`",
+  ]);
+});
 
 test.each(["\n", "\r\n"])(
   "parses BOM and spaced fences with %j newlines without rewriting the body",

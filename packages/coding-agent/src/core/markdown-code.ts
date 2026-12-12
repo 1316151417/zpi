@@ -42,28 +42,48 @@ export function codeRanges(content: string, includeInline = true): Array<[number
   }
   if (fence) blocks.push([fence.start, content.length]);
 
-  for (const match of content.matchAll(/<(code|pre)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi)) {
-    const start = match.index ?? 0;
-    blocks.push([start, start + (match[0]?.length ?? 0)]);
+  if (content.includes("<")) {
+    const opening = /<(code|pre)(?=[\s>])/gi;
+    const closing = new Map([
+      ["code", /<\/code\s*>/gi],
+      ["pre", /<\/pre\s*>/gi],
+    ]);
+    for (let match = opening.exec(content); match; match = opening.exec(content)) {
+      const name = match[1].toLowerCase();
+      const close = closing.get(name);
+      if (!close) continue;
+      const end = content.indexOf(">", opening.lastIndex);
+      if (end < 0) break;
+      close.lastIndex = end + 1;
+      if (!close.test(content)) {
+        // Later openers of this type cannot close either. Keep looking for the other type.
+        closing.delete(name);
+        continue;
+      }
+      blocks.push([match.index, close.lastIndex]);
+      opening.lastIndex = close.lastIndex;
+    }
   }
 
-  if (!includeInline) return blocks;
-  const ranges = [...blocks];
-  const isBlock = (index: number) => blocks.some(([start, end]) => index >= start && index < end);
+  if (!includeInline || !content.includes("`")) return blocks;
+  // A closing marker can be inside a later block, then scanning resumes at the opener.
+  // Index only the original blocks, preserving overlaps and the public range order.
+  const inBlock = blocks.length ? new Uint8Array(content.length) : undefined;
+  if (inBlock) for (const [start, end] of blocks) inBlock.fill(1, start, end);
   for (let index = 0; index < content.length; index += 1) {
-    if (content[index] !== "`" || isBlock(index)) continue;
+    if (content[index] !== "`" || inBlock?.[index]) continue;
     let markerLength = 1;
     while (content[index + markerLength] === "`") markerLength += 1;
     const marker = "`".repeat(markerLength);
     const closingIndex = content.indexOf(marker, index + markerLength);
-    if (closingIndex < 0 || isBlock(closingIndex)) {
-      ranges.push([index, closingIndex < 0 ? content.length : closingIndex]);
+    if (closingIndex < 0 || inBlock?.[closingIndex]) {
+      blocks.push([index, closingIndex < 0 ? content.length : closingIndex]);
       index += markerLength - 1;
       continue;
     }
-    ranges.push([index, closingIndex + markerLength]);
+    blocks.push([index, closingIndex + markerLength]);
     index = closingIndex + markerLength - 1;
   }
 
-  return ranges;
+  return blocks;
 }
