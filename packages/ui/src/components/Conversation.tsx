@@ -1972,6 +1972,19 @@ export function ChatComposer({
   const composing = useRef(false);
   const textarea = useRef<MentionEditorHandle>(null);
   const root = useRef<HTMLFieldSetElement>(null);
+  const currentSession = useRef(sessionId);
+  const restoreFocus = useCallback((id: string, selection?: [number, number]) => {
+    // A delayed mount or reply must not route the user's next keystroke to a different draft.
+    if (
+      currentSession.current !== id ||
+      !root.current ||
+      root.current.closest('[hidden], [inert], [aria-hidden="true"]') ||
+      document.activeElement?.matches('input, textarea, [contenteditable="true"]')
+    )
+      return;
+    textarea.current?.focus();
+    if (selection) textarea.current?.setSelectionRange(...selection);
+  }, []);
   const commands = useRef(new Map<string, () => void>());
   const addButton = useRef<HTMLButtonElement>(null);
   const filePanel = useRef<HTMLDivElement>(null);
@@ -2157,10 +2170,7 @@ export function ChatComposer({
     setFileQuery(undefined);
     setInputQuery(undefined);
     const id = sessionId;
-    if (context)
-      void addAttachments(() => context.pickAttachments(id)).finally(() => {
-        if (currentSession.current === id) textarea.current?.focus();
-      });
+    if (context) void addAttachments(() => context.pickAttachments(id)).finally(() => restoreFocus(id));
   };
   const chooseFileOption = () => {
     const option = fileOptions[highlighted] ?? fileOptions[0];
@@ -2169,7 +2179,6 @@ export function ChatComposer({
       else chooseFile(option);
     } else if (option === null) chooseAttachment();
   };
-  const currentSession = useRef(sessionId);
   const [highlighted, setHighlighted] = useState(0);
   const commandNames = useMemo(() => customCommandNames(suggestions), [suggestions]);
   const agentNames = useMemo(() => subagentNames(suggestions), [suggestions]);
@@ -2249,12 +2258,10 @@ export function ChatComposer({
         )
       )
         return;
-      const positions = drafts.current.get(sessionId)?.selection;
-      textarea.current?.focus();
-      if (positions) textarea.current?.setSelectionRange(...positions);
+      restoreFocus(sessionId, drafts.current.get(sessionId)?.selection);
     });
     return () => cancelAnimationFrame(frame);
-  }, [sessionId]);
+  }, [sessionId, restoreFocus]);
   useEffect(() => {
     const close = (e: PointerEvent) => {
       if (!(e.target instanceof Node)) return;
@@ -2392,13 +2399,8 @@ export function ChatComposer({
       const restored = await queueActions.edit(itemId);
       if (drafts.current.submitting.get(id) !== action) return;
       drafts.current.set(id, restored);
-      if (currentSession.current === id) {
-        requestAnimationFrame(() => {
-          if (currentSession.current !== id) return;
-          textarea.current?.focus();
-          textarea.current?.setSelectionRange(restored.text.length, restored.text.length);
-        });
-      }
+      const end = restored.text.length;
+      if (currentSession.current === id) requestAnimationFrame(() => restoreFocus(id, [end, end]));
     } finally {
       drafts.current.finishAction(id, action);
     }
@@ -2538,9 +2540,7 @@ export function ChatComposer({
           setFileQuery(undefined);
           setInputQuery(undefined);
           const id = sessionId;
-          void addAttachments(() => importFiles(files)).finally(() => {
-            if (currentSession.current === id) textarea.current?.focus();
-          });
+          void addAttachments(() => importFiles(files)).finally(() => restoreFocus(id));
         }}
       >
         {draggingFiles && (

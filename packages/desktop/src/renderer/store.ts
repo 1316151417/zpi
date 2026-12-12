@@ -775,7 +775,10 @@ export async function loadAllEarlier(id: string): Promise<"loaded" | "stale" | "
   }
 }
 const openingDrafts = new Map<string | null, Promise<SessionRecord>>();
-export function focusComposer(sessionId: string, options: { onlyIfFocusLost?: boolean } = {}): void {
+export function focusComposer(
+  sessionId: string,
+  options: { onlyIfFocusLost?: boolean; trigger?: Element | null } = {},
+): void {
   requestAnimationFrame(() => {
     const state = useStore.getState();
     const record = state.sessions.get(sessionId);
@@ -785,7 +788,7 @@ export function focusComposer(sessionId: string, options: { onlyIfFocusLost?: bo
       state.selected !== (parentId ?? sessionId) ||
       document.visibilityState === "hidden" ||
       workspaceShortcutBlocked("focus-composer") ||
-      (options.onlyIfFocusLost && hasRestorableFocus())
+      (options.onlyIfFocusLost && document.activeElement !== options.trigger && hasRestorableFocus())
     )
       return;
     const editor = document.querySelector<HTMLElement>(

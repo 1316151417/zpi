@@ -133,6 +133,34 @@ it.each(["hidden", "inert", "aria-hidden", "visibility", "visible"])(
   },
 );
 
+it("keeps Enter on the active draft when an auxiliary composer mounts late", async () => {
+  const drafts = new ComposerDraftStore();
+  const sent: string[] = [];
+  const composer = (id: string) =>
+    createElement(ChatComposer, {
+      key: id,
+      sessionId: id,
+      busy: false,
+      draftStorage: drafts,
+      onStop() {},
+      onSubmit: async (text) => {
+        sent.push(`${id}: ${text}`);
+      },
+    });
+  drafts.set("side", { text: "private", fileReferences: [], attachments: [], pending: 0 });
+  await act(async () => root.render(createElement("div", null, composer("main"))));
+  await frame();
+  const main = element(".mention-editor");
+  await act(async () => editText(main, "send this"));
+  await act(async () => root.render(createElement("div", null, composer("main"), composer("side"))));
+  await frame();
+  await act(async () => {
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(sent).toEqual(["main: send this"]);
+  expect(drafts.get("side")?.text).toBe("private");
+});
+
 async function commentChip() {
   await act(async () =>
     root.render(

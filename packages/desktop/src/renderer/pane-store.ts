@@ -467,9 +467,8 @@ export async function openSideChat(parentId: string, reference?: ConversationSel
   if (reference) addConversationSelection(reference, childId, false);
   if (pane.open && pane.active === tab.id && useStore.getState().selected === parentId)
     focusComposer(childId, {
-      onlyIfFocusLost:
-        document.activeElement !== focusOrigin ||
-        Boolean(focusOrigin?.matches('input, textarea, [contenteditable="true"]')),
+      onlyIfFocusLost: true,
+      trigger: focusOrigin?.matches('input, textarea, [contenteditable="true"]') ? undefined : focusOrigin,
     });
 }
 const subagentRequests = new Map<string, { owner: string }>();

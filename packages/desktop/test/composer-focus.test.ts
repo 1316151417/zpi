@@ -80,6 +80,18 @@ it("keeps the existing auxiliary-conversation helper behavior", () => {
   expect(main.focus).not.toHaveBeenCalled();
 });
 
+it("moves focus from the auxiliary launcher unless the user returns to the main draft before paint", () => {
+  document.activeElement = element();
+  const options = { onlyIfFocusLost: true, trigger: globalThis.document.activeElement };
+  focusComposer(child.id, options);
+  frame();
+  expect(side.focus).toHaveBeenCalledOnce();
+  focusComposer(child.id, options);
+  document.activeElement = main;
+  frame();
+  expect(side.focus).toHaveBeenCalledOnce();
+});
+
 describe("window restoration fallback", () => {
   it.each(["main composer", "side composer", "terminal textarea", "browser address", "ordinary button"])(
     "leaves the valid %s and its selection entirely untouched",
