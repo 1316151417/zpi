@@ -438,7 +438,14 @@ async function* iterateSseMessages(
   const state: SseDecoderState = { event: null, data: [], raw: [] };
   let buffer = "";
   let finished = false;
-  const cancel = () => reader.cancel().catch(() => {});
+  const cancel = () => {
+    if (finished) return;
+    finished = true;
+    // Custom streams may never settle cancellation. Release the lock independently.
+    void reader.cancel().catch(() => {
+      // Cleanup failures must preserve the original response, abort or provider error.
+    });
+  };
   signal?.addEventListener("abort", cancel, { once: true });
 
   try {
@@ -489,7 +496,7 @@ async function* iterateSseMessages(
     }
   } finally {
     signal?.removeEventListener("abort", cancel);
-    if (!finished) await cancel();
+    cancel();
     reader.releaseLock();
   }
 }

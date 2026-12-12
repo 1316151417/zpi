@@ -1,9 +1,11 @@
 // Adapted from Pi cd34e17ff039502f3664d8363b3c0a23f93a2ca3.
 // Copyright (c) 2025 Mario Zechner. MIT: licenses/third-party-notices.txt.
+import { setImmediate } from "node:timers/promises";
 import type Anthropic from "@anthropic-ai/sdk";
 import { isRetryableAssistantError } from "@zpi-dev/ai";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import { deferred } from "../../../tests/fake-server.ts";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import type { Model, ToolCall } from "../src/types.ts";
@@ -893,6 +895,56 @@ describe("Anthropic raw SSE parsing", () => {
     expect(reads).toBe(1);
     expect(cancelled).toBe(true);
     expect(body.locked).toBe(false);
+  });
+
+  it.each([
+    ["message_stop", "stop"],
+    ["provider error", "error"],
+    ["abort before read", "aborted"],
+    ["abort during read", "aborted"],
+  ])("settles %s and releases the reader before a stalled cancel rejects", async (mode, reason) => {
+    const abort = new AbortController();
+    const cancelling = deferred();
+    const release = deferred();
+    const chunk =
+      mode === "provider error"
+        ? 'event: error\ndata: {"error":{"message":"provider failed"}}\n\n'
+        : `${await createSseResponse(minimalAnthropicEvents).text()}\n`;
+    let cancellations = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (mode === "abort during read") abort.abort();
+          else controller.enqueue(new TextEncoder().encode(chunk));
+        },
+        async cancel() {
+          cancellations++;
+          cancelling.resolve();
+          await release.promise;
+          throw new Error("late cancellation failure");
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const result = streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
+      client: createFakeAnthropicClient(new Response(body)),
+      signal: abort.signal,
+      onResponse: () => {
+        if (mode === "abort before read") abort.abort();
+      },
+    }).result();
+    await cancelling.promise;
+    try {
+      const early = await Promise.race([result, setImmediate()]);
+      expect(early?.stopReason).toBe(reason);
+      if (reason === "error") expect(early?.errorMessage).toContain("provider failed");
+      expect(body.locked).toBe(false);
+      expect(cancellations).toBe(1);
+    } finally {
+      release.resolve();
+      await result;
+      await setImmediate();
+    }
   });
 
   it.each([
