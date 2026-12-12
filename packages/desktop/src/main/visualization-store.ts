@@ -1,7 +1,7 @@
 // Session directory layout adapted from ZCode genUiPaths.ts at 82a618d4 (Apache-2.0).
 import { createHash, randomUUID } from "node:crypto";
-import { constants, existsSync, readFileSync } from "node:fs";
-import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { type BigIntStats, constants, existsSync, readFileSync } from "node:fs";
+import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ToolCall } from "@zpi-dev/ai";
@@ -49,11 +49,27 @@ export function visualizationSkill() {
 
 async function atomicWrite(path: string, content: string): Promise<void> {
   const temporary = `${path}.${randomUUID()}.tmp`;
+  const file = await open(temporary, "wx", 0o600);
+  let owner: BigIntStats | undefined;
+  const ownedFile = async () => {
+    const current = await lstat(temporary, { bigint: true });
+    return owner?.dev === current.dev && owner.ino === current.ino ? current : undefined;
+  };
   try {
-    await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
+    try {
+      owner = await file.stat({ bigint: true });
+      await file.writeFile(content);
+    } finally {
+      await file.close();
+    }
+    const staged = await ownedFile();
+    if (staged?.nlink !== 1n || staged.size !== BigInt(Buffer.byteLength(content)))
+      throw new Error("storage: 可视化临时文件被替换或写入不完整");
     await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
+  } catch (error) {
+    // The temporary name may have been reused. Never clean it after a successful rename.
+    if (await ownedFile().catch(() => undefined)) await rm(temporary, { force: true });
+    throw error;
   }
 }
 
