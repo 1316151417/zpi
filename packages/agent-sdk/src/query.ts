@@ -119,6 +119,8 @@ class AgentQuery implements Query {
   private error?: unknown;
   private interrupted = false;
   private owns = true;
+  private runningHostInput = false;
+  private assistant?: AssistantMessage;
   private tasks = new Tasks((event) => this.taskEvent(event));
   private opened?: OpenedSession;
   private mirror?: TranscriptMirror;
@@ -170,7 +172,7 @@ class AgentQuery implements Query {
     this.prompt = params.prompt;
     this.controller = this.options.abortController ?? new AbortController();
     this.abortListener = () => {
-      void this.session?.abort();
+      if (this.owns || this.runningHostInput) void this.cleanupStep(() => this.session?.abort());
       this.wake?.();
     };
     this.controller.signal.addEventListener("abort", this.abortListener);
@@ -437,7 +439,7 @@ class AgentQuery implements Query {
       });
       this.session = created.session;
     }
-    this.unsubscribe = this.session.subscribe((event) => this.observe(event));
+    if (this.owns) this.unsubscribe = this.session.subscribe((event) => this.observe(event));
     this.push({
       type: "system",
       subtype: "init",
@@ -524,6 +526,7 @@ class AgentQuery implements Query {
               : stableUuid(entry.id)
             : randomUUID();
       if (event.message.role === "assistant") {
+        this.assistant = event.message;
         const message = assistantMessage(event.message, sessionId, uuid);
         this.addUsage(event.message);
         stream({
@@ -800,6 +803,13 @@ class AgentQuery implements Query {
       },
     };
   }
+  private async cleanupStep(step: () => void | Promise<void>): Promise<void> {
+    try {
+      await step();
+    } catch (error) {
+      this.error ??= error ?? new Error("SDK cleanup failed");
+    }
+  }
   private async produce(): Promise<void> {
     try {
       await this.initialize();
@@ -828,47 +838,52 @@ class AgentQuery implements Query {
     } catch (error) {
       if (!this.closed && !this.limit) this.error = error;
     } finally {
-      if (this.owns && this.session && this.manager) {
-        try {
-          await this.lifecycle(
-            "SessionEnd",
-            {
-              session_id: this.session.sessionId,
-              transcript_path: this.manager.getDatabasePath() ?? this.manager.getSessionFile() ?? "",
-              session_locator: this.manager.getSessionFile(),
-              cwd: this.manager.getCwd(),
-              reason: this.closed ? "other" : "prompt_input_exit",
-            },
-            new AbortController().signal,
-          );
-        } catch (error) {
-          this.error ??= error;
-        }
-      }
-      this.unsubscribe?.();
-      this.unsubscribeTasks?.();
-      this.controller.signal.removeEventListener("abort", this.abortListener);
+      const { session, manager } = this;
       try {
-        await this.tasks.close();
-        await this.manager?.flushAsync();
-      } catch (error) {
-        this.error ??= error;
+        if (this.owns && session && manager)
+          await this.cleanupStep(() =>
+            this.lifecycle(
+              "SessionEnd",
+              {
+                session_id: session.sessionId,
+                transcript_path: manager.getDatabasePath() ?? manager.getSessionFile() ?? "",
+                session_locator: manager.getSessionFile(),
+                cwd: manager.getCwd(),
+                reason: this.closed ? "other" : "prompt_input_exit",
+              },
+              new AbortController().signal,
+            ),
+          );
+        await this.cleanupStep(() => this.unsubscribe?.());
+        await this.cleanupStep(() => this.unsubscribeTasks?.());
+        await this.cleanupStep(() => this.controller.signal.removeEventListener("abort", this.abortListener));
+        await this.cleanupStep(() => this.tasks.close());
+        await this.cleanupStep(() => manager?.flushAsync());
+        await this.cleanupStep(() => this.mirror?.close());
+        if (this.owns) await this.cleanupStep(() => session?.dispose());
+        await this.cleanupStep(() => this.opened?.cleanup());
       } finally {
-        try {
-          await this.mirror?.close();
-        } catch (error) {
-          this.error ??= error;
-        } finally {
-          if (this.owns) this.session?.dispose();
-          try {
-            await this.opened?.cleanup();
-          } catch (error) {
-            this.error ??= error;
-          }
-        }
+        this.done = true;
+        this.wake?.();
+        this.wake = undefined;
       }
-      this.done = true;
-      this.wake?.();
+    }
+  }
+  private async runInput(run: (session: AgentSession) => Promise<void>): Promise<void> {
+    const session = this.session;
+    if (!session) throw new Error("Session unavailable");
+    if (this.interrupted || this.controller.signal.aborted) throw new Error("Query interrupted");
+    this.assistant = undefined;
+    if (this.owns) return run(session);
+    // A host can reuse the same session while this query waits for another input or flushes.
+    if (!session.isIdle) throw new Error("Session busy");
+    const unsubscribe = session.subscribe((event) => this.observe(event));
+    this.runningHostInput = true;
+    try {
+      await run(session);
+    } finally {
+      this.runningHostInput = false;
+      await this.cleanupStep(unsubscribe);
     }
   }
   private async turn(input: SDKUserMessage): Promise<void> {
@@ -893,30 +908,27 @@ class AgentQuery implements Query {
     this.interrupted = false;
     this.limit = undefined;
     const start = Date.now(),
-      apiStart = this.session.modelPerformance.llmMs ?? 0,
-      priorAssistant = this.session.messages.findLast((message) => message.role === "assistant");
+      apiStart = this.session.modelPerformance.llmMs ?? 0;
     let failure: unknown;
     let structured: unknown;
     try {
       const inputId = input.uuid ?? randomUUID();
-      if (this.options.zpi?.input)
-        await this.session.executeInput(this.options.zpi.input.parsed, {
-          ...this.options.zpi.input.context,
-          inputId,
-        });
+      const hostInput = this.options.zpi?.input;
+      if (hostInput)
+        await this.runInput((session) =>
+          session.executeInput(hostInput.parsed, { ...hostInput.context, inputId }),
+        );
       else {
         const prepared = await this.session.prepareInput(text, { images });
-        await this.session.executeInput(prepared, { images, inputId });
+        await this.runInput((session) => session.executeInput(prepared, { images, inputId }));
       }
       if (this.options.outputFormat) {
         const stopped = () =>
           this.interrupted || this.controller.signal.aborted || this.limit || this.permissionFailure;
-        let previous = priorAssistant;
         for (let retry = 0; retry < 3; retry++) {
           if (stopped()) break;
-          const last = this.session.messages.findLast((message) => message.role === "assistant");
-          if (!this.turns || !last || last === previous)
-            throw new Error("Structured output requires a new assistant response");
+          const last = this.assistant;
+          if (!this.turns || !last) throw new Error("Structured output requires a new assistant response");
           if (last.stopReason === "error" || last.stopReason === "aborted") break;
           if (last.stopReason !== "stop") throw new Error(`Incomplete structured output: ${last.stopReason}`);
           try {
@@ -930,20 +942,21 @@ class AgentQuery implements Query {
               this.limit ??= "error_max_structured_output_retries";
               break;
             }
-            previous = last;
-            await this.session.prompt("Return the final answer as JSON only, matching the provided schema.");
+            await this.runInput((session) =>
+              session.prompt("Return the final answer as JSON only, matching the provided schema."),
+            );
           }
         }
       }
     } catch (error) {
       failure = error;
     }
+    const apiDuration = Math.max(0, (this.session.modelPerformance.llmMs ?? 0) - apiStart);
     if (typeof this.prompt === "string" && this.owns) await this.tasks.close();
     await this.manager.flushAsync();
     await this.mirror?.drain();
-    const latest = this.session.messages.findLast((message) => message.role === "assistant"),
-      last = this.turns === 0 || latest === priorAssistant ? undefined : latest,
-      reason = last?.role === "assistant" ? last.stopReason : null;
+    const last = this.turns === 0 ? undefined : this.assistant;
+    const reason = last?.stopReason ?? null;
     const error =
       failure ??
       this.permissionFailure ??
@@ -958,7 +971,7 @@ class AgentQuery implements Query {
       uuid: randomUUID(),
       session_id: this.session.sessionId,
       duration_ms: Date.now() - start,
-      duration_api_ms: Math.max(0, (this.session.modelPerformance.llmMs ?? 0) - apiStart),
+      duration_api_ms: apiDuration,
       num_turns: this.turns,
       total_cost_usd: this.accounting.cost,
       usage: structuredClone(this.accounting.turnUsage),
@@ -1006,16 +1019,20 @@ class AgentQuery implements Query {
         this.wake = resolve;
       });
     if (this.output.length) return { value: this.output.shift() as SDKMessage, done: false };
-    if (this.error) {
+    this.throwPendingError();
+    return { value: undefined, done: true };
+  }
+  private throwPendingError(): void {
+    if (this.error !== undefined) {
       const error = this.error;
       this.error = undefined;
       throw error;
     }
-    return { value: undefined, done: true };
   }
   async return(): Promise<IteratorResult<SDKMessage, void>> {
     this.close();
     await this.producing;
+    this.throwPendingError();
     return { value: undefined, done: true };
   }
   async throw(error?: unknown): Promise<IteratorResult<SDKMessage, void>> {
@@ -1032,8 +1049,8 @@ class AgentQuery implements Query {
     if (this.closed) return;
     this.closed = true;
     this.output.splice(0);
+    if (this.done) return;
     this.controller.abort();
-    void this.session?.abort();
     if (this.initialized && !this.producing) this.producing = this.produce();
     else if (!this.producing) {
       this.done = true;
@@ -1043,7 +1060,7 @@ class AgentQuery implements Query {
   }
   async interrupt(): Promise<undefined> {
     this.interrupted = true;
-    await this.session?.abort();
+    if (this.owns || this.runningHostInput) await this.session?.abort();
     return undefined;
   }
   async getContextUsage() {
