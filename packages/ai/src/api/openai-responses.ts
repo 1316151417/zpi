@@ -342,7 +342,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
     }
     const inputs = new Map<
       string,
-      { text: string; final?: ToolCall["arguments"]; done?: boolean; error?: Error }
+      { text: string; final?: ToolCall["arguments"]; done?: boolean; error?: Error; outputIndex?: number }
     >();
     function toolInput(itemId: string) {
       noteItem(itemId, "call");
@@ -352,6 +352,22 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
         inputs.set(itemId, input);
       }
       return input;
+    }
+    // Only explicit stream indices bind slots. A null value reserves a slot for non-tool output.
+    const outputSlots = new Map<number, string | null>();
+    function noteSlot(index: number, toolItemId: string | null | undefined) {
+      if (!Number.isSafeInteger(index) || index < 0) throw new Error("Invalid tool call output index");
+      if (toolItemId === undefined) throw new Error("Incomplete tool call identity");
+      const previous = outputSlots.get(index);
+      if (previous === toolItemId) return;
+      if (previous !== undefined) throw new Error("Conflicting tool call output index");
+      if (toolItemId !== null) {
+        const input = toolInput(toolItemId);
+        if (input.outputIndex !== undefined && input.outputIndex !== index)
+          throw new Error("Conflicting tool call output index");
+        input.outputIndex = index;
+      }
+      outputSlots.set(index, toolItemId);
     }
     function contentKey(itemId: string, index: number) {
       noteItem(itemId, "content");
@@ -543,6 +559,16 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
     for await (const event of chunks) {
       events.received();
       if (options.signal?.aborted) throw new Error("Request aborted");
+      if ("output_index" in event && event.output_index != null) {
+        if (event.type === "response.output_item.added" || event.type === "response.output_item.done")
+          noteSlot(event.output_index, event.item.type === "function_call" ? event.item.id : null);
+        else if (
+          event.type === "response.function_call_arguments.delta" ||
+          event.type === "response.function_call_arguments.done"
+        )
+          noteSlot(event.output_index, event.item_id);
+        else noteSlot(event.output_index, null);
+      }
       switch (event.type) {
         case "response.created":
           output.responseId = event.response.id;
@@ -616,7 +642,11 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
             throw new Error(
               `OpenAI Responses incomplete: ${event.response.incomplete_details?.reason ?? "unknown"}`,
             );
-          for (const item of event.response.output) itemDone(item);
+          for (const [index, item] of event.response.output.entries()) {
+            // Compatible gateways can omit streamed items from the terminal echo.
+            if (outputSlots.has(index)) noteSlot(index, item.type === "function_call" ? item.id : null);
+            itemDone(item);
+          }
           let invalidInput: Error | undefined;
           for (const [id, input] of inputs) {
             if (input.done && !input.final) finishToolCall(id, input.text || "{}");

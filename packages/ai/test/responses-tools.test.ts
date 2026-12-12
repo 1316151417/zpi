@@ -13,7 +13,13 @@ const call = {
   status: "completed",
 };
 const added = { type: "response.output_item.added", item: { ...call, status: "in_progress", arguments: "" } };
-const done = (item: unknown) => ({ type: "response.output_item.done", item });
+const second = { ...call, id: "fc_2", call_id: "call_2", arguments: '{"value":"two","count":2}' };
+const message = { type: "message", id: "msg", content: [{ type: "output_text", text: "ok" }] };
+const done = (item: unknown, output_index?: number) => ({
+  type: "response.output_item.done",
+  item,
+  output_index,
+});
 const argsDone = {
   type: "response.function_call_arguments.done",
   item_id: call.id,
@@ -67,6 +73,40 @@ async function run(events: unknown[]) {
 }
 
 it.each([
+  ["a message replacing a completed tool slot", [done(call, 0), completed(message)]],
+  ["a new tool replacing a completed tool slot", [done(call, 0), completed(second)]],
+  ["a tool replacing a streamed message slot", [done(message, 0), completed(call)]],
+  ["two completed tools in one slot", [done(call, 0), done(second, 0), completed(call, second)]],
+  ["a tool moving between slots", [done(call, 0), done(call, 1), completed(call)]],
+  ["a tool moving after addition", [{ ...added, output_index: 1 }, done(call, 0), completed(call)]],
+  [
+    "arguments completed in a different slot",
+    [{ ...argsDone, output_index: 1 }, done(call, 0), completed(call)],
+  ],
+  [
+    "an argument fragment reusing a text slot",
+    [
+      { type: "response.output_text.delta", item_id: "msg", content_index: 0, output_index: 0, delta: "ok" },
+      {
+        type: "response.function_call_arguments.delta",
+        item_id: call.id,
+        output_index: 0,
+        delta: call.arguments,
+      },
+      done(call),
+      completed(),
+    ],
+  ],
+  ["a text slot replacing a tool before the terminal event", [done(call, 9), done(message, 9), completed()]],
+  [
+    "an indexed text fragment without an item ID replacing a tool",
+    [
+      done(call, 0),
+      { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
+      completed(),
+    ],
+  ],
+  ["a negative tool index", [done(call, -1), completed()]],
   ["same call ID under another item", [completed(call, { ...call, id: "fc_2" })]],
   ["same call ID after a streamed item", [done(call), completed({ ...call, id: "fc_2" })]],
   ["call replaced by a message", [done(call), completed({ type: "message", id: call.id, content: [] })]],
@@ -171,6 +211,13 @@ it("does not close an incomplete item even when a token limit cuts off valid JSO
 
 const blank = { ...call, arguments: "" };
 it.each([
+  [
+    "sparse indexed events without a terminal echo",
+    [{ ...argsDone, output_index: 7 }, done(blank, 7), completed()],
+  ],
+  ["an omitted output index with a preceding terminal message", [done(call), completed(message, call)]],
+  ["a sparse slot echoed without the preceding slots", [done(call, 7), completed(call)]],
+  ["repeated events for the same slot", [done(call, 1), done(call, 1), completed(message, call)]],
   ["arguments.done without deltas", [added, argsDone, done(blank), completed(blank)]],
   ["late arguments.done", [added, done(blank), argsDone, completed()]],
   [
@@ -213,20 +260,24 @@ it.each([
   expect(result.requests).toBe(2);
 });
 
-it("keeps interleaved calls distinct when their completions arrive in reverse order", async () => {
-  const second = { ...call, id: "fc_2", call_id: "call_2", arguments: '{"value":"two","count":2}' };
-  const result = await run([
-    added,
-    { ...added, item: { ...second, arguments: "" } },
-    { ...argsDone, item_id: second.id, arguments: second.arguments },
-    argsDone,
-    done({ ...second, arguments: "" }),
-    done(blank),
-    completed(call, second),
-  ]);
-  expect(result.closed).toEqual(["call_2|fc_2", "call_1|fc_1"]);
-  expect(result.executions).toEqual([
-    { id: "call_1|fc_1", name: "write", input: { value: "one", count: 1 } },
-    { id: "call_2|fc_2", name: "write", input: { value: "two", count: 2 } },
-  ]);
-});
+it.each([true, false])(
+  "keeps interleaved calls distinct when completions arrive in reverse order (indexed: %s)",
+  async (indexed) => {
+    const firstIndex = indexed ? 0 : undefined;
+    const secondIndex = indexed ? 1 : undefined;
+    const result = await run([
+      { ...added, output_index: firstIndex },
+      { ...added, output_index: secondIndex, item: { ...second, arguments: "" } },
+      { ...argsDone, item_id: second.id, output_index: secondIndex, arguments: second.arguments },
+      { ...argsDone, output_index: firstIndex },
+      done({ ...second, arguments: "" }, secondIndex),
+      done(blank, firstIndex),
+      completed(call, second),
+    ]);
+    expect(result.closed).toEqual(["call_2|fc_2", "call_1|fc_1"]);
+    expect(result.executions).toEqual([
+      { id: "call_1|fc_1", name: "write", input: { value: "one", count: 1 } },
+      { id: "call_2|fc_2", name: "write", input: { value: "two", count: 2 } },
+    ]);
+  },
+);
