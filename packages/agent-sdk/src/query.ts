@@ -101,6 +101,10 @@ export function query(params: QueryParams): Query {
   return new AgentQuery(params);
 }
 
+function agentSkills(requested: string[], allowed: Options["skills"]) {
+  return Array.isArray(allowed) ? requested.filter((name) => allowed.includes(name)) : requested;
+}
+
 class AgentQuery implements Query {
   readonly [Symbol.toStringTag] = "AsyncGenerator";
   private options: Options;
@@ -254,17 +258,14 @@ class AgentQuery implements Query {
       if (options.agent && !Object.hasOwn(options.agents, options.agent))
         throw new Error(`Unknown agent: ${options.agent}`);
       const primary = options.agent ? options.agents[options.agent] : undefined;
+      const callerSkills = options.skills;
       // Explicit agent tools replace the default selection. Both sets of deny rules still apply.
       const selection = primary?.tools ?? (Array.isArray(options.tools) ? options.tools : undefined);
       if (primary) {
         options.disallowedTools = [...(options.disallowedTools ?? []), ...(primary.disallowedTools ?? [])];
         if (primary.maxTurns !== undefined)
           options.maxTurns = Math.min(options.maxTurns ?? primary.maxTurns, primary.maxTurns);
-        const skills = options.skills;
-        if (primary.skills)
-          options.skills = primary.skills.filter(
-            (name) => !skills || skills === "all" || skills.includes(name),
-          );
+        if (primary.skills) options.skills = agentSkills(primary.skills, callerSkills);
         options.effort ??= primary.effort;
       }
       const plugins = [...(options.zpi?.plugins ?? []), ...imported].map((plugin) =>
@@ -309,7 +310,7 @@ class AgentQuery implements Query {
               },
             }),
           );
-        if (Object.keys(options.agents ?? {}).length) tools.push(this.agentTool());
+        if (Object.keys(options.agents ?? {}).length) tools.push(this.agentTool(callerSkills));
         const declared = [
           ...tools.map((tool) => tool.name),
           ...plugins.flatMap((plugin) => (plugin.tools ?? []).map((tool) => tool.name)),
@@ -658,7 +659,7 @@ class AgentQuery implements Query {
         usage: stats,
       });
   }
-  private agentTool(): ToolDefinition<TObject> {
+  private agentTool(callerSkills: Options["skills"]): ToolDefinition<TObject> {
     return {
       name: "Agent",
       label: "Agent",
@@ -674,6 +675,12 @@ class AgentQuery implements Query {
         if (!this.options.agents || !Object.hasOwn(this.options.agents, name))
           throw new Error("Unknown subagent_type");
         const definition = this.options.agents[name];
+        const activeModel = this.session?.model;
+        if (!activeModel) throw new Error("Session unavailable");
+        const model =
+          definition.model && definition.model !== "inherit"
+            ? definition.model
+            : `${activeModel.provider}/${activeModel.id}`;
         const run = async (
           childSignal: AbortSignal,
           progress?: (output: string, totalTokens?: number, toolUses?: number) => void,
@@ -705,12 +712,9 @@ class AgentQuery implements Query {
                 ...(definition.disallowedTools ?? []),
               ],
               systemPrompt: definition.prompt,
-              model:
-                definition.model === "inherit"
-                  ? this.options.model
-                  : (definition.model ?? this.options.model),
+              model,
               effort: definition.effort ?? this.options.effort,
-              skills: definition.skills ?? this.options.skills,
+              skills: definition.skills ? agentSkills(definition.skills, callerSkills) : this.options.skills,
               maxTurns: definition.maxTurns ?? this.options.maxTurns,
               persistSession: this.options.persistSession,
               abortController: controller,

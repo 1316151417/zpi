@@ -12,6 +12,9 @@ function reply(api = "openai-completions") {
     api === "openai-responses"
       ? [{ type: "response.completed", response: { id: "resp", status: "completed", output } }]
       : [chunk({ content: "Hello" }), chunk({}, "stop")];
+  return stream(events);
+}
+function stream(events: unknown[]) {
   return new Response(
     `${events.map((value) => `data: ${JSON.stringify(value)}\n\n`).join("")}data: [DONE]\n\n`,
     { headers: { "content-type": "text/event-stream" } },
@@ -41,6 +44,70 @@ async function collect(response: Query) {
   for await (const message of response) messages.push(message);
   return messages;
 }
+
+test.each([
+  { model: "inherit", active: "primary", skill: "shared" },
+  { model: undefined, active: "switched", skill: "hidden" },
+])(
+  "a delegated agent uses the $active model and respects the caller's skill selection",
+  async ({ model, active, skill }) => {
+    const models: string[] = [];
+    const config = await options(async (_, init) => {
+      models.push(JSON.parse(String(init?.body)).model);
+      if (models.length > 2) return reply();
+      const name = models.length === 1 ? "Agent" : "Skill";
+      const args =
+        name === "Agent" ? { description: "Run", subagent_type: "worker", prompt: "Work" } : { skill };
+      const call = {
+        index: 0,
+        id: name,
+        type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      };
+      return stream([chunk({ tool_calls: [call] }), chunk({}, "tool_calls")]);
+    });
+    const provider = config.zpi?.providers?.fake;
+    const initial = provider?.models?.[0];
+    if (!initial) throw new Error("Missing fixture model");
+    const modelsWithSameIds = ["primary", "switched"].map((id) => ({ ...initial, id }));
+    const metadata = (name: string) => ({
+      name,
+      description: name,
+      source: "user" as const,
+      path: "/virtual/SKILL.md",
+      baseDir: "/virtual",
+    });
+    const loadSkill = vi.fn(async (name: string) => ({ ...metadata(name), body: "Loaded" }));
+    config.zpi = {
+      ...config.zpi,
+      providers: {
+        fake: { ...provider, models: [initial, ...modelsWithSameIds] },
+        other: { ...provider, models: modelsWithSameIds },
+      },
+      resourceLoader: {
+        listSkills: () => ({ skills: ["shared", "hidden"].map(metadata), diagnostics: [] }),
+        loadSkill,
+      },
+    };
+    config.skills = ["shared"];
+    config.agent = "primary";
+    config.agents = {
+      primary: { description: "Main", prompt: "Main", tools: ["Agent"], model: "fake/primary" },
+      worker: {
+        description: "Worker",
+        prompt: "Worker",
+        tools: ["Skill"],
+        skills: ["shared", "hidden"],
+        model,
+      },
+    };
+    const response = query({ prompt: "Hello", options: config });
+    if (active === "switched") await response.setModel("fake/switched");
+    expect((await collect(response)).at(-1)).toMatchObject({ result: "Hello" });
+    expect(loadSkill.mock.calls.map(([name]) => name)).toEqual(skill === "shared" ? ["shared"] : []);
+    expect(models).toEqual([active, active, active, active]);
+  },
+);
 
 test.each([
   ["custom provider", "user"],
