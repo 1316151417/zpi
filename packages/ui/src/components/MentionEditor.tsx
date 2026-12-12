@@ -204,7 +204,7 @@ export const MentionEditor = forwardRef<
       }),
       [value],
     );
-    useLayoutEffect(() => {
+    const reconcileEditor = () => {
       const element = root.current;
       if (!element || composing.current || compositionFrame.current !== null) return;
       const reset = appliedReset.current !== resetVersion;
@@ -265,7 +265,8 @@ export const MentionEditor = forwardRef<
         setSelection(element, ...caret);
         pendingCaret.current = null;
       } else pendingCaret.current = initialSelection ?? [value.length, value.length];
-    }, [value, compositionVersion, commandNames, subagentNames, resetVersion]);
+    };
+    useLayoutEffect(reconcileEditor, [value, compositionVersion, commandNames, subagentNames, resetVersion]);
     const replaceSelection = (start: number, end: number, inserted: string) => {
       const caret = start + inserted.length;
       const current = last.current.text;
@@ -300,8 +301,18 @@ export const MentionEditor = forwardRef<
     }, [value, history, onChange, disabled]);
     const change = () => {
       if (!root.current || composing.current) return;
-      const next = text(root.current),
-        positions = selection(root.current);
+      const next = text(root.current);
+      // A send can finish while IME owns the DOM. On cancellation, apply the
+      // cleared draft before another key can edit the submitted text.
+      if (appliedReset.current !== resetVersion) {
+        if (next === last.current.text) {
+          reconcileComposition();
+          reconcileEditor();
+          return;
+        }
+        appliedReset.current = resetVersion;
+      }
+      const positions = selection(root.current);
       pendingCaret.current = positions;
       history.record(last.current, next);
       last.current = { text: next, selection: positions };

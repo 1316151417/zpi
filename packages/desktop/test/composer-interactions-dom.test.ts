@@ -749,6 +749,45 @@ it("a pending send only locks its own task across switches", async () => {
   expect(drafts.get("A")?.text).toBe("");
 });
 
+it.each(["", "中文"])("handles IME completion %j when a send finishes during composition", async (data) => {
+  const draftStorage = new ComposerDraftStore();
+  const text = "[file](/sample.ts)尾";
+  draftStorage.set("ime", { text, attachments: [], fileReferences: ["/sample.ts"], pending: 0 });
+  const sent = Promise.withResolvers<void>();
+  const props = { sessionId: "ime", busy: false, draftStorage, onSubmit: () => sent.promise, onStop() {} };
+  await act(async () => root.render(createElement(ChatComposer, props)));
+  await frame();
+  const editor = element(".mention-editor");
+  const composing = document.createTextNode("中文");
+  await act(async () => {
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    editor.insertBefore(composing, editor.lastChild);
+  });
+  await act(async () => sent.resolve());
+  await act(async () => {
+    if (data) window.getSelection()?.collapse(composing, data.length);
+    else {
+      composing.remove();
+      window.getSelection()?.collapse(editor.lastChild, 1);
+    }
+    editor.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
+    if (!data) editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+  });
+  await frame();
+  if (!data) {
+    expect(editor.textContent).toBe("");
+    expect(draftStorage.get("ime")).toMatchObject({ text: "", fileReferences: [] });
+  } else {
+    expect(draftStorage.get("ime")?.text).toBe("[file](/sample.ts)中文尾");
+    expect(window.getSelection()?.anchorOffset).toBe(2);
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }));
+    });
+    expect(draftStorage.get("ime")?.text).toBe(text);
+  }
+});
+
 it.each([
   ["Enter", ""],
   ["Shift+Enter", "前中文\n尾"],
