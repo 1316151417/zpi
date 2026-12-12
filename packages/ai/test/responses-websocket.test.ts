@@ -316,6 +316,33 @@ it.each([false, true])("only accepts a no-content, no-usage completion during wa
   expect(f.requests[1].body.input).toHaveLength(warmup ? 0 : 1);
 });
 
+it.each(["failed status", "embedded error", "conflicting item", "empty with invalid usage"])(
+  "does not chain a subsequent request to a rejected completion with %s",
+  async (problem) => {
+    const f = await fixture(({ socket }, count) => {
+      if (count > 1) return socket.send(JSON.stringify(completed("good")));
+      const event = completed("bad", []);
+      if (problem === "failed status") event.response.status = "failed";
+      if (problem === "empty with invalid usage") event.response.usage.input_tokens = -1;
+      if (problem === "embedded error")
+        Object.assign(event.response, { error: { code: "failed", message: "Generation failed" } });
+      if (problem === "conflicting item") {
+        const item = { type: "function_call", id: "fc", call_id: "c", name: "echo", arguments: "{}" };
+        socket.send(JSON.stringify({ type: "response.output_item.done", item }));
+        event.response.output.push({ ...text(""), id: "fc" });
+      }
+      socket.send(JSON.stringify(event));
+    });
+    const first = await f.run([user("hello")]);
+    const second = await f.run([user("hello")]);
+    expect(f.requests[1].body.previous_response_id).toBeUndefined();
+    expect(f.requests[1].body.input).toEqual(f.requests[0].body.input);
+    expect(first.stopReason).toBe("error");
+    expect(second.responseId).toBe("good");
+    expect(f.httpCalls()).toBe(0);
+  },
+);
+
 it("refreshes a pre-output WebSocket 401 once without an HTTP fallback", async () => {
   const f = await fixture(({ socket }, count) =>
     socket.send(

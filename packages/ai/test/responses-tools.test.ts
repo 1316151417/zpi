@@ -69,6 +69,34 @@ async function run(events: unknown[]) {
 it.each([
   ["same call ID under another item", [completed(call, { ...call, id: "fc_2" })]],
   ["same call ID after a streamed item", [done(call), completed({ ...call, id: "fc_2" })]],
+  ["call replaced by a message", [done(call), completed({ type: "message", id: call.id, content: [] })]],
+  ["call replaced by reasoning", [done(call), completed({ type: "reasoning", id: call.id, summary: [] })]],
+  ["message replaced by a call", [done({ type: "message", id: call.id, content: [] }), completed(call)]],
+  [
+    "content part after a call",
+    [
+      done(call),
+      {
+        type: "response.content_part.done",
+        item_id: call.id,
+        content_index: 0,
+        part: { type: "output_text", text: "a" },
+      },
+      completed(),
+    ],
+  ],
+  [
+    "message added over a call",
+    [done(call), { ...added, item: { type: "message", id: call.id } }, completed()],
+  ],
+  [
+    "text delta followed by a call",
+    [{ type: "response.output_text.delta", item_id: call.id, content_index: 0, delta: "a" }, completed(call)],
+  ],
+  [
+    "early arguments followed by a message and a separate call",
+    [argsDone, completed({ type: "message", id: call.id, content: [] }, { ...call, id: "fc_2" })],
+  ],
   ["changed name", [added, completed({ ...call, name: "other" })]],
   ["changed call ID", [added, completed({ ...call, call_id: "call_2" })]],
   [
@@ -106,6 +134,18 @@ it("does not execute calls when the completion event reports a failed response",
   expect(result.executions).toEqual([]);
   expect(result.assistant).toMatchObject({ stopReason: "error" });
   expect(result.requests).toBe(1);
+});
+
+it("propagates a terminal provider error before accepting any calls", async () => {
+  const event = completed(call);
+  const error = { code: "invalid_request_error", message: "Generation failed" };
+  const result = await run([done(call), { ...event, response: { ...event.response, error } }]);
+  expect(result.executions).toEqual([]);
+  expect(result.requests).toBe(1);
+  expect(result.assistant).toMatchObject({
+    stopReason: "error",
+    errorMessage: expect.stringContaining(error.message),
+  });
 });
 
 it("does not close an incomplete item even when a token limit cuts off valid JSON", async () => {
@@ -154,6 +194,15 @@ it.each([
     ],
   ],
   ["omitted status", [completed({ ...call, status: undefined })]],
+  [
+    "null error and omitted response status",
+    [
+      {
+        type: "response.completed",
+        response: { ...completed(call).response, status: undefined, error: null },
+      },
+    ],
+  ],
 ])("executes one side effect for %s", async (_, frames) => {
   const result = await run(frames);
   expect(result.executions).toEqual([

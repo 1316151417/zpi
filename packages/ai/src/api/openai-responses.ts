@@ -333,11 +333,19 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
     const thinkingParts = new Map<string, string[]>();
     const ended = new Set<string>();
     const callIds = new Set<string>();
+    const itemKinds = new Map<string, "call" | "content">();
+    function noteItem(id: string | undefined, kind: "call" | "content") {
+      if (!id) return;
+      const previous = itemKinds.get(id);
+      if (previous && previous !== kind) throw new Error("Conflicting tool call identity");
+      if (!previous) itemKinds.set(id, kind);
+    }
     const inputs = new Map<
       string,
       { text: string; final?: ToolCall["arguments"]; done?: boolean; error?: Error }
     >();
     function toolInput(itemId: string) {
+      noteItem(itemId, "call");
       let input = inputs.get(itemId);
       if (!input) {
         input = { text: "" };
@@ -345,7 +353,10 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       }
       return input;
     }
-    const contentKey = (itemId: string, index: number) => `${itemId}:${index}`;
+    function contentKey(itemId: string, index: number) {
+      noteItem(itemId, "content");
+      return `${itemId}:${index}`;
+    }
     function append(key: string, type: "text" | "thinking", delta: string) {
       let index = blocks.get(key);
       if (index === undefined) {
@@ -388,6 +399,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       else if (block?.type === "thinking") block.thinking = text;
     }
     function updateThinkingPart(itemId: string, index: number, text: string, delta = false) {
+      noteItem(itemId, "content");
       const parts = thinkingParts.get(itemId) ?? [];
       parts[index] = delta ? (parts[index] ?? "") + text : text;
       thinkingParts.set(itemId, parts);
@@ -405,6 +417,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       }
     }
     function itemAdded(item: ResponseOutputItem) {
+      noteItem(item.id, item.type === "function_call" ? "call" : "content");
       if (item.type === "reasoning") {
         if (!blocks.has(item.id)) append(item.id, "thinking", "");
         return;
@@ -488,9 +501,9 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       events.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: output });
     }
     function itemDone(item: ResponseOutputItem) {
+      itemAdded(item);
       if (item.type === "function_call") {
         if (!item.id) throw new Error("Incomplete tool call item ID");
-        itemAdded(item);
         const input = toolInput(item.id);
         if (item.status !== undefined && item.status !== "completed") {
           input.error = new Error("Incomplete tool call");
@@ -499,7 +512,6 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
         input.done = true;
         finishToolCall(item.id, item.arguments);
       } else if (item.type === "reasoning") {
-        itemAdded(item);
         const parts = item.summary.length ? item.summary : (item.content ?? []);
         if (parts.length)
           completeThinking(
@@ -538,6 +550,11 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
           break;
         case "response.output_item.added":
           itemAdded(event.item);
+          break;
+        case "response.content_part.added":
+        case "response.content_part.done":
+        case "response.reasoning_summary_part.added":
+          noteItem(event.item_id, "content");
           break;
         case "response.output_text.delta":
         case "response.refusal.delta":
@@ -585,6 +602,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
           throw responsesError(event.response.error, responseHeaders);
         case "response.incomplete":
         case "response.completed": {
+          if (event.response.error != null) throw responsesError(event.response.error, responseHeaders);
           if (
             event.type === "response.completed" &&
             event.response.status !== undefined &&
@@ -635,22 +653,28 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
           break;
         }
       }
-      if (terminal) break;
+      if (!terminal) continue;
+      for (const key of blocks.keys()) close(key);
+      output.content = output.content.filter((block) => block.type !== "toolCall" || complete.has(block));
+      if (
+        !options.responsesWarmup &&
+        output.stopReason === "stop" &&
+        output.content.length === 0 &&
+        output.usage.totalTokens === 0
+      ) {
+        throw Object.assign(
+          new Error("Model returned an empty response without text, tool calls or usage."),
+          {
+            code: "EMPTY_MODEL_RESPONSE",
+          },
+        );
+      }
+      // A session ends immediately after a terminal event. Resume it only after
+      // validation so it can commit the accepted response as the next parent.
+      if (!session) break;
     }
     if (options.signal?.aborted) throw new Error("Request aborted");
     if (!terminal) throw new Error("Stream ended without response.completed");
-    for (const key of blocks.keys()) close(key);
-    output.content = output.content.filter((block) => block.type !== "toolCall" || complete.has(block));
-    if (
-      !options.responsesWarmup &&
-      output.stopReason === "stop" &&
-      output.content.length === 0 &&
-      output.usage.totalTokens === 0
-    ) {
-      throw Object.assign(new Error("Model returned an empty response without text, tool calls or usage."), {
-        code: "EMPTY_MODEL_RESPONSE",
-      });
-    }
     calculateCost(model, output.usage);
     events.push({
       type: "done",

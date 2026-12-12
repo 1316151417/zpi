@@ -160,9 +160,11 @@ export class ResponsesSession {
           const { done, value: event } = await abortable(iterator.next(), signal);
           signal.throwIfAborted();
           if (done) return;
-          if (event.type === "response.completed" || event.type === "response.incomplete")
-            report("complete", "http");
           yield event;
+          if (event.type === "response.completed" || event.type === "response.incomplete") {
+            report("complete", "http");
+            return;
+          }
         }
       } catch (error) {
         report("error", "http", session.disposed ? "disposed" : signal.aborted ? "aborted" : "transport");
@@ -333,6 +335,18 @@ export class ResponsesSession {
               if (this.disposed) throw new Error("Responses session disposed");
             }
             const event = record.message as ResponseStreamEvent;
+            if (event.type !== "response.completed" && event.type !== "response.incomplete") {
+              // Transport metadata/heartbeats do not mean model output has started.
+              if (/^response\.(?:output_|reasoning_|function_call_arguments\.|refusal\.)/.test(event.type))
+                progressed = true;
+              yield event;
+              continue;
+            }
+            // The adapter closes the iterator on a malformed terminal event.
+            // Only a successfully consumed event may advance the chain.
+            progressed = true;
+            yield event;
+            signal.throwIfAborted();
             if (event.type === "response.completed") {
               try {
                 const hasResponse =
@@ -353,19 +367,10 @@ export class ResponsesSession {
                 // Malformed tool arguments are diagnosed by the adapter; never replay a completed generation.
                 this.previous = undefined;
               }
-              completed = true;
-            } else if (event.type === "response.incomplete") {
-              this.previous = undefined;
-              completed = true;
-            } else if (
-              /^response\.(?:output_|reasoning_|function_call_arguments\.|refusal\.)/.test(event.type)
-            ) {
-              // Transport metadata/heartbeats do not mean model output has started.
-              progressed = true;
-            }
-            if (completed) report("complete", "websocket");
-            yield event;
-            if (completed) return;
+            } else this.previous = undefined;
+            completed = true;
+            report("complete", "websocket");
+            return;
           }
           throw new Error("Stream ended without response.completed");
         } catch (error) {
