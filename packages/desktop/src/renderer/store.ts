@@ -80,12 +80,12 @@ const draftSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const draftSaveRequests = new Map<string, Promise<void>>();
 const closingSideChats = new Map<string, Promise<void>>();
 export async function withdrawQueuedInput(id: string, itemId: string) {
-  const owner = drafts.submitting.get(id);
+  const owner = drafts.pendingAction(id);
   await saveDraft(id);
-  if (drafts.submitting.get(id) !== owner) throw new Error("会话已关闭");
+  if (drafts.pendingAction(id) !== owner) throw new Error("会话已关闭");
   const { item, draft } = unwrap(await window.zpi.editQueuedInput(id, itemId));
   // Main saved the withdrawn text before removing it from the durable queue.
-  if (drafts.submitting.get(id) === owner) draftRevisions.set(id, draft.revision);
+  if (drafts.pendingAction(id) === owner) draftRevisions.set(id, draft.revision);
   return { ...draft, attachments: item.attachments, pending: 0 };
 }
 export function queueActions(id: string) {
@@ -181,7 +181,7 @@ function trimViews(keep?: string): void {
       retainedSessionViews.has(id) ||
       state.sessions.get(id)?.status === "running" ||
       draftSaving.has(id) ||
-      drafts.submitting.has(id)
+      drafts.pendingAction(id)
     )
       continue;
     size -= sessionViewBytes(view);
@@ -246,7 +246,12 @@ export function forgetDeletedSession(id: string): void {
   }
 }
 function releaseSessionView(id: string): void {
-  discardDraft(id);
+  clearTimeout(draftSaveTimers.get(id));
+  draftSaveTimers.delete(id);
+  draftSaving.delete(id);
+  draftLoaded.delete(id);
+  draftRevisions.delete(id);
+  drafts.delete(id);
   retainedSessionViews.delete(id);
   questionDrafts.delete(id);
   previewLoader.clear(id);
@@ -959,25 +964,4 @@ export function addConversationSelection(
       drafts.set(sessionId, { ...draft, error: userErrorMessage(error) });
     }
   });
-}
-
-export async function prepareDiscardDraft(id: string): Promise<void> {
-  if (!useStore.getState().sessions.get(id)?.draft) throw new Error("只能关闭未发送的新任务");
-  await saveDraft(id);
-}
-function discardDraft(id: string): void {
-  clearTimeout(draftSaveTimers.get(id));
-  draftSaveTimers.delete(id);
-  draftSaving.delete(id);
-  draftLoaded.delete(id);
-  draftRevisions.delete(id);
-  drafts.delete(id);
-  loadedSessions.delete(id);
-}
-export function forgetDiscardedDraft(id: string): void {
-  discardDraft(id);
-  if (useStore.getState().selected === id) {
-    useStore.setState({ selected: undefined });
-    localStorage.removeItem("zpi.selectedSession");
-  }
 }

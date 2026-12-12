@@ -397,10 +397,9 @@ export const MentionEditor = forwardRef<
             event.keyCode === 229
           )
             return;
-          let [start, end] = selection(root.current);
           if (event.key === "Enter" && event.shiftKey) {
             event.preventDefault();
-            replaceSelection(start, end, "\n");
+            replaceSelection(...selection(root.current), "\n");
             return;
           }
           if (
@@ -411,10 +410,13 @@ export const MentionEditor = forwardRef<
           )
             return;
           event.preventDefault();
+          let [start, end] = selection(root.current);
           const current = last.current.text;
           if (start === end) {
-            if (event.key === "Backspace") start -= Array.from(current.slice(0, start)).at(-1)?.length ?? 0;
-            else end += Array.from(current.slice(end))[0]?.length ?? 0;
+            // One Unicode code point occupies at most two UTF-16 code units.
+            if (event.key === "Backspace")
+              start -= Array.from(current.slice(Math.max(0, start - 2), start)).at(-1)?.length ?? 0;
+            else end += Array.from(current.slice(end, end + 2))[0]?.length ?? 0;
           }
           for (const mention of displayReferences(current, commandNames, subagentNames))
             if (start < mention.end && end > mention.start) {

@@ -645,7 +645,7 @@ it.each(["remount", "files", "deleted", "failed", "question"])(
       }
       if (mode === "deleted") {
         await act(async () => root.render(null));
-        store.forgetDiscardedDraft(id);
+        store.forgetDeletedSession(id);
       }
       await act(async () => {
         await vi.advanceTimersByTimeAsync(250);
@@ -682,7 +682,8 @@ it.each(["remount", "files", "deleted", "failed", "question"])(
         release.resolve();
         root.render(null);
       });
-      store.forgetDiscardedDraft(id);
+      if (!store.deletedSessionIds.has(id)) store.forgetDeletedSession(id);
+      store.deletedSessionIds.delete(id);
       drafts.delete("other");
     }
   },

@@ -21,32 +21,36 @@ export interface ComposerDraft {
   pending: number;
   error?: string;
 }
-type DraftAction = { kind: "submit" | "edit"; afterEdit?: (() => void)[] };
+type DraftEdit = (draft: ComposerDraft) => void;
+type DraftAction = { kind: "submit" | "edit"; afterEdit?: DraftEdit[] };
 export class ComposerDraftStore extends Map<string, ComposerDraft> {
-  readonly submitting = new Map<string, DraftAction>();
-  readonly histories = new Map<string, EditorHistory>();
+  private readonly submitting = new Map<string, DraftAction>();
+  private readonly histories = new Map<string, EditorHistory>();
   private listeners = new Set<(id: string, persistentChange: boolean) => void>();
   private contentRevisions = new Map<string, number>();
   private errorVersions = new Map<string, number>();
+  pendingAction(id: string): Pick<DraftAction, "kind"> | undefined {
+    return this.submitting.get(id);
+  }
   beginAction(id: string, kind: DraftAction["kind"]): DraftAction {
     const action = { kind };
     this.submitting.set(id, action);
-    for (const listener of this.listeners) listener(id, false);
+    this.notify(id);
     return action;
   }
   finishAction(id: string, action: DraftAction): void {
     if (this.submitting.get(id) !== action) return;
     this.submitting.delete(id);
-    for (const listener of this.listeners) listener(id, false);
-    for (const apply of action.afterEdit ?? []) apply();
+    this.notify(id);
+    for (const apply of action.afterEdit ?? []) this.afterEdit(id, apply);
   }
   // A queue edit replaces an empty draft. Append outside references to its
   // result, or to the original draft if withdrawal fails.
-  afterEdit(id: string, apply: (draft: ComposerDraft) => void): void {
+  afterEdit(id: string, apply: DraftEdit): void {
     const action = this.submitting.get(id);
     if (action?.kind === "edit") {
       action.afterEdit ??= [];
-      action.afterEdit.push(() => this.afterEdit(id, apply));
+      action.afterEdit.push(apply);
       return;
     }
     const draft = this.get(id);
@@ -65,6 +69,9 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
       this.histories.set(id, history);
     }
     return history;
+  }
+  private notify(id: string, persistentChange = false): void {
+    for (const listener of this.listeners) listener(id, persistentChange);
   }
   subscribe(listener: (id: string, persistentChange: boolean) => void): () => void {
     this.listeners.add(listener);
@@ -112,13 +119,17 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
     const textChanged =
       !previous ||
       previous.text !== draft.text ||
-      JSON.stringify(previous.fileReferences) !== JSON.stringify(draft.fileReferences) ||
-      JSON.stringify(previous.selections) !== JSON.stringify(draft.selections);
+      previous.fileReferences.length !== draft.fileReferences.length ||
+      (previous.fileReferences !== draft.fileReferences &&
+        previous.fileReferences.some((path, i) => path !== draft.fileReferences[i])) ||
+      (previous.selections !== draft.selections &&
+        JSON.stringify(previous.selections) !== JSON.stringify(draft.selections));
     if (
       textChanged ||
       // Attachments are part of the draft; late submit results must see them as a newer revision.
-      JSON.stringify(previous.attachments.map((attachment) => attachment.id)) !==
-        JSON.stringify(draft.attachments.map((attachment) => attachment.id))
+      previous.attachments.length !== draft.attachments.length ||
+      (previous.attachments !== draft.attachments &&
+        previous.attachments.some(({ id }, i) => id !== draft.attachments[i].id))
     )
       this.contentRevisions.set(id, this.revision(id) + 1);
     super.set(id, draft);
@@ -127,7 +138,7 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
       textChanged ||
       previous.selection?.[0] !== draft.selection?.[0] ||
       previous.selection?.[1] !== draft.selection?.[1];
-    for (const listener of this.listeners) listener(id, persistentChange);
+    this.notify(id, persistentChange);
     return this;
   }
   override delete(id: string): boolean {
@@ -136,7 +147,7 @@ export class ComposerDraftStore extends Map<string, ComposerDraft> {
     this.histories.delete(id);
     this.contentRevisions.delete(id);
     this.errorVersions.delete(id);
-    for (const listener of this.listeners) listener(id, false);
+    this.notify(id);
     return deleted;
   }
 }

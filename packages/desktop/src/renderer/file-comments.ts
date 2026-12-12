@@ -66,7 +66,7 @@ export function addFileCommentToDraft(
 ): void {
   const current = store.get(sessionId);
   if (!current) throw new Error("当前对话不可添加备注。");
-  if (store.submitting.get(sessionId)?.kind === "edit")
+  if (store.pendingAction(sessionId)?.kind === "edit")
     throw new Error("正在取回队列消息，请稍后再添加备注。");
   const reference = createFileComment(path, text, range, comment, id);
   store.set(sessionId, {

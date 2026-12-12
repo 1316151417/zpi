@@ -1954,7 +1954,7 @@ export function ChatComposer({
   const promptHistory = useRef<string[]>([]);
   const currentWorkspace = useRef(workspace);
   const recalled = useRef<{ index: number; text: string } | null>(null);
-  const pending = useSyncExternalStore(subscribe, () => drafts.current.submitting.get(sessionId));
+  const pending = useSyncExternalStore(subscribe, () => drafts.current.pendingAction(sessionId));
   const submitting = pending?.kind === "submit";
   const editing = pending?.kind === "edit";
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -2043,7 +2043,7 @@ export function ChatComposer({
     sessionsEnabled && Boolean(context?.listSessionMentions) && sessionCatalog?.id !== sessionId;
   const sessionError = sessionsEnabled && sessionCatalog?.id === sessionId ? sessionCatalog.error : undefined;
   const updateValue = (id: string, change: (old: ComposerDraft) => ComposerDraft) => {
-    if (drafts.current.submitting.get(id)?.kind === "edit") return;
+    if (drafts.current.pendingAction(id)?.kind === "edit") return;
     const old = drafts.current.get(id);
     if (!old) return;
     const next = change(old);
@@ -2149,7 +2149,7 @@ export function ChatComposer({
   };
   const addAttachments = async (operation: () => Promise<import("@zpi-dev/coding-agent").Attachment[]>) => {
     const id = sessionId;
-    if (drafts.current.submitting.get(id)?.kind === "edit") return;
+    if (drafts.current.pendingAction(id)?.kind === "edit") return;
     updateValue(id, (old) => ({ ...old, pending: old.pending + 1, error: undefined }));
     try {
       const images = await operation();
@@ -2317,7 +2317,7 @@ export function ChatComposer({
     const submitted = drafts.current.get(sessionId);
     if (
       !submitted ||
-      drafts.current.submitting.has(sessionId) ||
+      drafts.current.pendingAction(sessionId) ||
       submitted.pending ||
       !hasDraftContent(submitted)
     )
@@ -2346,7 +2346,7 @@ export function ChatComposer({
         },
         { draftRevision: submittedRevision },
       );
-      if (drafts.current.submitting.get(submittedSession) !== action) return;
+      if (drafts.current.pendingAction(submittedSession) !== action) return;
       if (result === "confirmationRequired") {
         if (currentSession.current === submittedSession) setQueueConfirmation(true);
         return;
@@ -2389,23 +2389,15 @@ export function ChatComposer({
     }
   };
   const editQueued = async (itemId: string) => {
-    if (!queueActions || drafts.current.submitting.has(sessionId)) return;
+    if (!queueActions || drafts.current.pendingAction(sessionId)) return;
     const id = sessionId,
       current = drafts.current.get(id);
-    if (
-      current &&
-      (current.text.trim() ||
-        current.fileReferences.length ||
-        current.selections?.length ||
-        current.attachments.length ||
-        current.pending)
-    )
-      throw new Error("请先发送或清空当前草稿，再编辑队列消息。");
+    if (current && hasDraftContent(current)) throw new Error("请先发送或清空当前草稿，再编辑队列消息。");
     const trigger = document.activeElement?.closest("button");
     const action = drafts.current.beginAction(id, "edit");
     try {
       const restored = await queueActions.edit(itemId);
-      if (drafts.current.submitting.get(id) !== action) return;
+      if (drafts.current.pendingAction(id) !== action) return;
       drafts.current.set(id, restored);
       const end = restored.text.length;
       if (currentSession.current === id) requestAnimationFrame(() => restoreFocus(id, [end, end], trigger));
@@ -2423,7 +2415,7 @@ export function ChatComposer({
   const sendLabel = busy ? busySendLabel : "发送";
   const sendQueuedNow = async (itemId: string, behavior: InteractionBehavior) => {
     const id = sessionId;
-    if (!queueActions || drafts.current.submitting.has(sessionId) || queueSendLocks.current.has(id)) return;
+    if (!queueActions || drafts.current.pendingAction(sessionId) || queueSendLocks.current.has(id)) return;
     queueSendLocks.current.add(id);
     try {
       await queueActions.sendNow(itemId, behavior);
@@ -2987,15 +2979,7 @@ export function ChatComposer({
                 <button
                   className="send"
                   aria-label={sendLabel}
-                  disabled={
-                    submitting ||
-                    editing ||
-                    value.pending > 0 ||
-                    (!draft.trim() &&
-                      !value.attachments.length &&
-                      !value.fileReferences.length &&
-                      !value.selections?.length)
-                  }
+                  disabled={submitting || editing || value.pending > 0 || !hasDraft}
                   onClick={(event) => {
                     const modified =
                       primaryModifier === "Meta"
