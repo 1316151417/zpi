@@ -804,6 +804,7 @@ export async function newSession(
     ?.projectId ?? null,
 ): Promise<string | undefined> {
   // 创建去重与导航意图分开；A → B → A 的最后一次点击不能被 A 的在途资源读取吞掉。
+  const trigger = document.activeElement;
   const generation = ++selectionGeneration;
   let opening = openingDrafts.get(projectId);
   if (!opening) {
@@ -833,7 +834,7 @@ export async function newSession(
   if (generation !== selectionGeneration) return;
   await selectSessionForNavigation(record.id, generation);
   if (generation !== selectionGeneration || useStore.getState().selected !== record.id) return;
-  focusComposer(record.id);
+  focusComposer(record.id, { onlyIfFocusLost: true, trigger });
   return record.id;
 }
 export async function archiveSession(id: string, confirmation?: string): Promise<void> {
@@ -881,6 +882,7 @@ export function addConversationSelection(
   focus = true,
 ): void {
   if (!sessionId) return;
+  const trigger = document.activeElement;
   drafts.afterEdit(sessionId, (draft) => {
     try {
       drafts.set(sessionId, {
@@ -888,7 +890,7 @@ export function addConversationSelection(
         selections: appendSelection(draft.selections ?? [], reference),
         error: undefined,
       });
-      if (focus) focusComposer(sessionId);
+      if (focus) focusComposer(sessionId, { onlyIfFocusLost: true, trigger });
     } catch (error) {
       drafts.set(sessionId, { ...draft, error: userErrorMessage(error) });
     }

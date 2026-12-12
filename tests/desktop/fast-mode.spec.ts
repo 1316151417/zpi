@@ -46,7 +46,8 @@ test("model menu acceleration stays open, persists, and shares its action with t
       if (!prefs.ok) throw new Error(prefs.error.message);
     });
     // Present OpenAI's provider identity to the renderer while retaining the isolated loopback transport.
-    await app.evaluate(({ ipcMain }) => {
+    const selectionGate = await app.evaluateHandle(({ ipcMain }) => {
+      let held: PromiseWithResolvers<void> | undefined;
       const presentation: { preset?: string } = { preset: "openai-api" };
       Object.assign(globalThis, { fastModePresentation: presentation });
       const internal = ipcMain as unknown as {
@@ -57,6 +58,7 @@ test("model menu acceleration stays open, persists, and shares its action with t
       ipcMain.removeHandler("zpi:call");
       ipcMain.handle("zpi:call", async (event, method, args) => {
         const result = await original(event, method, args);
+        if (method === "setSessionSelection") await held?.promise;
         if (method === "getSettings") {
           const settings = result as {
             ok: boolean;
@@ -83,6 +85,15 @@ test("model menu acceleration stays open, persists, and shares its action with t
         }
         return result;
       });
+      return {
+        hold() {
+          held = Promise.withResolvers<void>();
+        },
+        release() {
+          held?.resolve();
+          held = undefined;
+        },
+      };
     });
     await page.reload();
     const main = page.locator("main");
@@ -251,7 +262,20 @@ test("model menu acceleration stays open, persists, and shares its action with t
     await expect(sideIndicator).toBeVisible();
     const sideEditor = side.getByLabel("消息", { exact: true });
     await sideEditor.fill("side shortcut draft");
-    await sideEditor.press(`${primary}+Shift+b`);
+    await selectionGate.evaluate((gate) => gate.hold());
+    try {
+      await sideEditor.press(`${primary}+Shift+b`);
+      await expect(sideModel).toBeDisabled();
+      await editor.focus();
+    } finally {
+      await selectionGate.evaluate((gate) => gate.release());
+    }
+    await expect(sideModel).toBeEnabled();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    );
+    await expect(editor).toBeFocused();
     await expect(sideIndicator).toHaveCount(0);
     await expect(indicator).toBeVisible();
     await expect(editor).toHaveText("remapped shortcut draft");

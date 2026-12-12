@@ -26,12 +26,13 @@ const labels = {
   ignored: "已忽略",
 };
 export function addFileToChat(sessionId: string, path: string, name: string, directory: boolean) {
+  const trigger = document.activeElement;
   drafts.afterEdit(sessionId, (draft) => {
     drafts.set(sessionId, {
       ...draft,
       text: `${draft.text}${draft.text && !/\s$/.test(draft.text) ? " " : ""}${buildMentionMarkdown(name, path + (directory ? "/" : ""))} `,
     });
-    focusComposer(sessionId);
+    focusComposer(sessionId, { onlyIfFocusLost: true, trigger });
   });
 }
 export function FileTreeRow({

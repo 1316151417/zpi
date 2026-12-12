@@ -118,7 +118,7 @@ export function WorktreeSettings({
             loop
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              focusComposer(record.id);
+              focusComposer(record.id, { onlyIfFocusLost: true });
             }}
           >
             <Menu.Label className="environment-label">配置本地环境</Menu.Label>

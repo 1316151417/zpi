@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { focusComposer, useStore } from "../src/renderer/store.ts";
+import { addConversationSelection, drafts, focusComposer, useStore } from "../src/renderer/store.ts";
 import type { SessionRecord } from "../src/shared/bridge.ts";
 
 function element({
@@ -90,6 +90,23 @@ it("moves focus from the auxiliary launcher unless the user returns to the main 
   document.activeElement = main;
   frame();
   expect(side.focus).toHaveBeenCalledOnce();
+});
+
+it("applies a deferred reference without taking focus from a different draft", () => {
+  const id = task.id;
+  drafts.set(id, { text: "", attachments: [], fileReferences: [], pending: 0 });
+  try {
+    const edit = drafts.beginAction(id, "edit");
+    document.activeElement = element();
+    addConversationSelection({ text: "note" }, id);
+    document.activeElement = side;
+    drafts.finishAction(id, edit);
+    frame();
+    expect(drafts.get(id)?.selections).toEqual([{ text: "note" }]);
+    expect(main.focus).not.toHaveBeenCalled();
+  } finally {
+    drafts.delete(id);
+  }
 });
 
 describe("window restoration fallback", () => {

@@ -73,7 +73,7 @@ export function DraftProjectPicker({ projectId }: { projectId: string | null }) 
               if (skipCloseFocus.current) {
                 event.preventDefault();
                 const selected = useStore.getState().selected;
-                if (selected) focusComposer(selected);
+                if (selected) focusComposer(selected, { onlyIfFocusLost: true });
               }
               skipCloseFocus.current = false;
             }}

@@ -84,7 +84,7 @@ export function SessionToolbar({
         if (mainMenu.current) {
           setActive(undefined);
           onOpenChange(false);
-        } else focusComposer(view.sessionId);
+        } else focusComposer(view.sessionId, { onlyIfFocusLost: true });
       })
       .catch(report)
       .finally(() => {
@@ -245,7 +245,7 @@ export function SessionToolbar({
               if (menuOpen.current) {
                 return;
               }
-              focusComposer(view.sessionId);
+              focusComposer(view.sessionId, { onlyIfFocusLost: true });
             }}
           >
             {settings?.providers

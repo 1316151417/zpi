@@ -199,7 +199,7 @@ export function FilePane({
       setCommentRange(null);
       setCommentText("");
       // 备注关闭后恢复所属对话输入焦点，复用会话与可见性检查，避免抢到其他任务。
-      focusComposer(sessionId);
+      focusComposer(sessionId, { onlyIfFocusLost: true });
     } catch (error) {
       setCommentError(userErrorMessage(error));
     }
