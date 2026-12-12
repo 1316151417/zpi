@@ -12,7 +12,11 @@ function releaseWatcherRegistration(
   registration: WorkspaceFileTreeWatcherRegistration,
 ) {
   registration.subscription.dispose();
-  void registration.unwatch().catch((error) => {
+  unwatchDirectory(directoryPath, registration.unwatch());
+}
+
+function unwatchDirectory(directoryPath: string, unwatch: Promise<void>) {
+  void unwatch.catch((error) => {
     console.warn("[WorkspaceFileTree] 停止监听目录失败", {
       path: directoryPath,
       error: error instanceof Error ? error.message : String(error),
@@ -36,7 +40,7 @@ export function useWorkspaceFileTreeWatchers({
   const pendingWatcherDirectoryPathsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (fileWatcherServiceRef.current !== fileWatcherService) {
+    if (fileWatcherServiceRef.current !== fileWatcherService || watchedDirectoryPaths.size === 0) {
       watcherGenerationRef.current += 1;
       for (const [directoryPath, registration] of watcherRegistrationsRef.current) {
         releaseWatcherRegistration(directoryPath, registration);
@@ -55,30 +59,29 @@ export function useWorkspaceFileTreeWatchers({
       }
     }
 
+    // A late acknowledgement must only remove its own generation's pending entry.
+    const pending = pendingWatcherDirectoryPathsRef.current;
     for (const directoryPath of watchedDirectoryPaths) {
-      if (
-        watcherRegistrationsRef.current.has(directoryPath) ||
-        pendingWatcherDirectoryPathsRef.current.has(directoryPath)
-      ) {
+      if (watcherRegistrationsRef.current.has(directoryPath) || pending.has(directoryPath)) {
         continue;
       }
 
-      pendingWatcherDirectoryPathsRef.current.add(directoryPath);
+      pending.add(directoryPath);
       const watcherGeneration = watcherGenerationRef.current;
       void fileWatcherService
         .watch({ path: directoryPath })
         .then(({ id }) => {
-          pendingWatcherDirectoryPathsRef.current.delete(directoryPath);
+          pending.delete(directoryPath);
           if (
             watcherGeneration !== watcherGenerationRef.current ||
             !watchedDirectoryPathsRef.current.has(directoryPath)
           ) {
-            void fileWatcherService.unwatch({ id });
+            unwatchDirectory(directoryPath, fileWatcherService.unwatch({ id }));
             return;
           }
 
           const subscription = fileWatcherService.onDynamicChange(id)((event) => {
-            onDirectoryChange(event.dirPath);
+            if (watcherGeneration === watcherGenerationRef.current) onDirectoryChange(event.dirPath);
           });
           watcherRegistrationsRef.current.set(directoryPath, {
             subscription,
@@ -86,7 +89,7 @@ export function useWorkspaceFileTreeWatchers({
           });
         })
         .catch((error) => {
-          pendingWatcherDirectoryPathsRef.current.delete(directoryPath);
+          pending.delete(directoryPath);
           console.warn("[WorkspaceFileTree] 监听目录失败", {
             path: directoryPath,
             error: error instanceof Error ? error.message : String(error),

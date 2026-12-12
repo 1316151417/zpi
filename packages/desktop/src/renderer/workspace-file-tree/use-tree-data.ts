@@ -1,5 +1,5 @@
 // Adapted from ZCode workspace-file-tree; see licenses/third-party-notices.txt.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   WORKSPACE_FILE_TREE_REFRESH_DIRECTORY_TIMEOUT_MS,
   WORKSPACE_FILE_TREE_REFRESH_GIT_TIMEOUT_MS,
@@ -53,11 +53,15 @@ async function withWorkspaceFileTreeTimeout<T>(
 export function useWorkspaceFileTreeData({
   workspacePath,
   sessionId,
+  visible = true,
 }: {
   workspacePath: string;
   sessionId: string;
+  visible?: boolean;
 }) {
   const { fileService, fileWatcherService, gitService } = useWorkspaceServices(sessionId, workspacePath);
+  const previousService = useRef<typeof fileService | null>(null);
+  const visibleRef = useRef(false);
   const workspaceGenerationRef = useRef(0);
   const requestVersionRef = useRef(0);
   const directoryRequestVersionRef = useRef<Map<string, number>>(new Map());
@@ -170,7 +174,7 @@ export function useWorkspaceFileTreeData({
       const force = options?.force ?? false;
       const silent = options?.silent ?? false;
       const expectedWorkspaceGeneration = options?.workspaceGeneration ?? workspaceGenerationRef.current;
-      if (workspaceGenerationRef.current !== expectedWorkspaceGeneration) {
+      if (!visibleRef.current || workspaceGenerationRef.current !== expectedWorkspaceGeneration) {
         return "stale";
       }
       if (
@@ -426,7 +430,7 @@ export function useWorkspaceFileTreeData({
   );
 
   const refreshLoadedDirectories = useCallback(async () => {
-    if (refreshingLoadedDirectoriesRef.current) {
+    if (!visibleRef.current || refreshingLoadedDirectoriesRef.current) {
       return;
     }
     const workspaceGeneration = workspaceGenerationRef.current;
@@ -515,7 +519,7 @@ export function useWorkspaceFileTreeData({
 
   const enqueueWatchRefresh = useCallback(
     (directoryPath: string) => {
-      if (!isWorkspaceFilePathInside(workspacePath, directoryPath)) {
+      if (!visibleRef.current || !isWorkspaceFilePathInside(workspacePath, directoryPath)) {
         return;
       }
       pendingWatchRefreshPathsRef.current.add(directoryPath);
@@ -530,36 +534,38 @@ export function useWorkspaceFileTreeData({
     [flushWatchRefreshQueue, workspacePath],
   );
 
+  // Expansion changes must not restart the visibility effect. Resume with the
+  // latest expanded and cached paths, using the same bounded queue as refresh.
+  const resume = useEffectEvent(() => refreshLoadedDirectories());
   useEffect(() => {
-    workspaceGenerationRef.current += 1;
-    const workspaceGeneration = workspaceGenerationRef.current;
-    requestVersionRef.current += 1;
-    cancelRefreshBatch();
+    const sameWorkspace = previousService.current === fileService;
+    previousService.current = fileService;
+    if (!sameWorkspace) {
+      loadedDirectoryPathsRef.current = new Set();
+      setChildrenByDirectory(new Map());
+      setExpandedPaths(new Set());
+      setLoadedDirectoryPaths(new Set());
+      setErrorByDirectory(new Map());
+      setGitStatusByPath(new Map());
+      setGitStatusAvailable(false);
+      setIgnoredPathSet(new Set());
+    }
     directoryRequestVersionRef.current = new Map();
     loadingDirectoryPathsRef.current = new Set();
-    loadedDirectoryPathsRef.current = new Set();
-    setChildrenByDirectory(new Map());
-    setExpandedPaths(new Set());
-    setLoadedDirectoryPaths(new Set());
     setLoadingDirectoryPaths(new Set());
-    setErrorByDirectory(new Map());
-    setGitStatusByPath(new Map());
-    setGitStatusAvailable(false);
-    setIgnoredPathSet(new Set());
     refreshingLoadedDirectoriesRef.current = false;
     setRefreshingLoadedDirectories(false);
-    pendingWatchRefreshPathsRef.current = new Set();
-    if (watchRefreshTimerRef.current) {
-      clearTimeout(watchRefreshTimerRef.current);
-      watchRefreshTimerRef.current = null;
+    if (!visible) return;
+    visibleRef.current = true;
+    if (sameWorkspace) {
+      void resume();
+    } else {
+      const workspaceGeneration = workspaceGenerationRef.current;
+      void loadDirectory(workspacePath, 0, { force: true, workspaceGeneration });
+      void loadGitStatus({ workspaceGeneration });
     }
-    void loadDirectory(workspacePath, 0, {
-      force: true,
-      workspaceGeneration,
-    });
-    void loadGitStatus({ workspaceGeneration });
     return () => {
-      // 原因：卸载只释放 watcher 仍会留下排队刷新和迟到请求，关闭后不能继续读取旧工作区。
+      visibleRef.current = false;
       workspaceGenerationRef.current += 1;
       requestVersionRef.current += 1;
       gitStatusRequestVersionRef.current += 1;
@@ -570,7 +576,7 @@ export function useWorkspaceFileTreeData({
         watchRefreshTimerRef.current = null;
       }
     };
-  }, [cancelRefreshBatch, loadDirectory, loadGitStatus, sessionId, workspacePath]);
+  }, [cancelRefreshBatch, fileService, loadDirectory, loadGitStatus, visible, workspacePath]);
 
   const rows = useWorkspaceFileTreeRows({
     workspacePath,
@@ -584,12 +590,14 @@ export function useWorkspaceFileTreeData({
 
   const watchedDirectoryPaths = useMemo(
     () =>
-      new Set([
-        workspacePath,
-        ...expandedPaths,
-        ...rows.filter((row) => row.type === "directory" && row.expanded).map((row) => row.path),
-      ]),
-    [expandedPaths, rows, workspacePath],
+      visible
+        ? new Set([
+            workspacePath,
+            ...expandedPaths,
+            ...rows.filter((row) => row.type === "directory" && row.expanded).map((row) => row.path),
+          ])
+        : new Set<string>(),
+    [expandedPaths, rows, workspacePath, visible],
   );
   useWorkspaceFileTreeWatchers({
     fileWatcherService,

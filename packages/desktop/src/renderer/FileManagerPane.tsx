@@ -73,7 +73,7 @@ export function FileManagerPane({
     return () => cancelAnimationFrame(frame);
   }, [navigationOpen, minimumSize, visible, directoryPanel]);
   useEffect(() => {
-    if (!container.current) return;
+    if (!visible || !container.current) return;
     const observer = new ResizeObserver(([entry]) => {
       // Keep both desktop columns resizable even when their usual 160px minimums would not fit.
       if (entry && entry.contentRect.width > 0)
@@ -81,7 +81,7 @@ export function FileManagerPane({
     });
     observer.observe(container.current);
     return () => observer.disconnect();
-  }, []);
+  }, [visible]);
   const label = navigationOpen ? "收起文件导航" : "显示文件导航";
   return (
     <div
@@ -156,6 +156,7 @@ export function FileManagerPane({
         >
           {canNavigate && (
             <WorkspaceFileTree
+              visible={visible && navigationOpen}
               sessionId={tab.sessionId}
               workspacePath={cwd}
               workspaceName={

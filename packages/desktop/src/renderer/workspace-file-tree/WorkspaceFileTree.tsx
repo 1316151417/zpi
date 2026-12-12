@@ -36,28 +36,30 @@ import { useWorkspaceFileTreeStickyFolders } from "./sticky-folders.ts";
 import { useWorkspaceFileTreeData } from "./use-tree-data.ts";
 
 export function WorkspaceFileTree({
+  visible = true,
   sessionId,
   workspacePath,
   workspaceName,
   activePreviewPath,
   onOpenPreview,
 }: {
+  visible?: boolean;
   sessionId: string;
   workspacePath: string;
   workspaceName: string;
   activePreviewPath?: string;
   onOpenPreview: (path: string) => void;
 }) {
-  const data = useWorkspaceFileTreeData({ workspacePath, sessionId });
+  const data = useWorkspaceFileTreeData({ workspacePath, sessionId, visible });
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const [changedOnly, setChangedOnly] = useState(false);
-  const [editors, setEditors] = useState<EditorInfo[]>([]);
+  const [editors, setEditors] = useState<EditorInfo[]>();
   const [indexRevision, setIndexRevision] = useState(0);
   const searching = query.trim().length > 0;
   const fileSearch = useWorkspaceFileSearch({
     sessionId,
-    query,
+    query: visible ? query : "",
     rootPath: workspacePath,
     revision: indexRevision,
   });
@@ -80,6 +82,7 @@ export function WorkspaceFileTree({
     if (!data.gitStatusAvailable) setChangedOnly(false);
   }, [data.gitStatusAvailable]);
   useEffect(() => {
+    if (!visible || editors) return;
     let active = true;
     void window.zpi
       .getInstalledEditors()
@@ -87,11 +90,13 @@ export function WorkspaceFileTree({
       .then((editors) => {
         if (active) setEditors(editors);
       })
-      .catch(report);
+      .catch((error) => {
+        if (active) report(error);
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [editors, visible]);
   const directoryStatusesByPath = useMemo(
     () => buildWorkspaceDirectoryGitStatuses(data.gitStatusByPath),
     [data.gitStatusByPath],
@@ -143,7 +148,8 @@ export function WorkspaceFileTree({
     void (async () => {
       for (const path of ancestors) {
         if (disposed) return;
-        await data.loadDirectory(path, getWorkspaceFileDirectoryChildDepth(workspacePath, path));
+        const depth = getWorkspaceFileDirectoryChildDepth(workspacePath, path);
+        if ((await data.loadDirectory(path, depth)) === "stale") return;
       }
     })();
     return () => {
@@ -152,16 +158,16 @@ export function WorkspaceFileTree({
   }, [activePreviewPath, workspacePath, data.loadDirectory, data.setExpandedPaths]);
   useEffect(() => {
     const reveal = pendingReveal.current;
-    if (!reveal || (reveal.search && searching)) return;
+    if (!visible || !reveal || (reveal.search && searching)) return;
     const i = rows.findIndex((row) => areWorkspaceFilePathsEqual(row.path, reveal.path));
     if (i >= 0) {
       virtualizer.scrollToIndex(i, { align: reveal.search ? "center" : "auto" });
       pendingReveal.current = null;
     }
-  }, [rows, searching, virtualizer]);
+  }, [visible, rows, searching, virtualizer]);
   useEffect(() => {
     const element = scroll.current;
-    if (!element) return;
+    if (!visible || !element) return;
     const update = () => {
       list.current?.style.setProperty("--file-tree-mask-offset", `${element.scrollTop}px`);
       const hasOverflow = element.scrollHeight > element.clientHeight + 1;
@@ -177,7 +183,7 @@ export function WorkspaceFileTree({
       observer.disconnect();
       element.removeEventListener("scroll", update);
     };
-  }, [rows.length, rootLoaded, rootError]);
+  }, [visible, rows.length, rootLoaded, rootError]);
   const toggle = (row: WorkspaceFileTreeRow) => {
     if (searching) {
       const paths = [...getWorkspaceFileAncestorDirectories(workspacePath, row.path), row.path];
@@ -186,8 +192,10 @@ export function WorkspaceFileTree({
       data.setExpandedPaths((current) => new Set([...current, ...paths]));
       setQuery("");
       void (async () => {
-        for (const path of paths)
-          await data.loadDirectory(path, getWorkspaceFileDirectoryChildDepth(workspacePath, path));
+        for (const path of paths) {
+          const depth = getWorkspaceFileDirectoryChildDepth(workspacePath, path);
+          if ((await data.loadDirectory(path, depth)) === "stale") return;
+        }
       })();
       return;
     }
@@ -233,7 +241,7 @@ export function WorkspaceFileTree({
       }
       sessionId={sessionId}
       workspacePath={workspacePath}
-      editors={editors}
+      editors={editors ?? []}
       style={style}
       staticRow={stickyIndex !== undefined}
       onSelect={setSelected}

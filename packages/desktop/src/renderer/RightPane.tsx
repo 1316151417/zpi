@@ -77,6 +77,7 @@ export function RightPane({
   const activeTab =
     state.fullView === "conversation" ? undefined : tabs.find((tab) => tab.id === state.active);
   const active = activeTab?.id;
+  const visibleTabId = workspaceVisible && state.open ? active : undefined;
   const sideChatId =
     workspaceVisible && state.open && activeTab?.type === "side-chat" ? activeTab.childSessionId : null;
   useLayoutEffect(() => {
@@ -192,7 +193,7 @@ export function RightPane({
                 (tab.type === "changes" && tab.path) ? (
                 <FileManagerPane
                   tab={tab}
-                  visible={state.open && tab.id === active}
+                  visible={tab.id === visibleTabId}
                   findRequest={tab.id === active ? findRequest : undefined}
                   onFindStateChange={onFindStateChange}
                 />
@@ -200,10 +201,10 @@ export function RightPane({
                 <BackgroundTaskPane
                   sessionId={tab.sessionId}
                   taskId={tab.taskId}
-                  visible={state.open && tab.id === active}
+                  visible={tab.id === visibleTabId}
                 />
               ) : tab.type === "task-directory" ? (
-                <TaskDirectory sessionId={tab.sessionId} visible={state.open && tab.id === active} />
+                <TaskDirectory sessionId={tab.sessionId} visible={tab.id === visibleTabId} />
               ) : tab.type === "subagent" ? (
                 <SubagentPane tab={tab} />
               ) : tab.type === "side-chat-loading" ? (
@@ -216,13 +217,13 @@ export function RightPane({
               ) : tab.type === "side-chat" ? (
                 <SideChatPane
                   sessionId={tab.childSessionId}
-                  visible={state.open && tab.id === active}
+                  visible={tab.id === visibleTabId}
                   onSettings={onSettings}
                 />
               ) : tab.type === "changes" && tab.reviewSource ? (
                 <ReviewPane
                   sessionId={tab.sessionId}
-                  visible={state.open && tab.id === active}
+                  visible={tab.id === visibleTabId}
                   source={tab.reviewSource ?? "unstaged"}
                   onSourceChange={(source) => selectReviewSource(tab.id, source)}
                   findRequest={tab.id === active ? findRequest : undefined}
@@ -236,7 +237,7 @@ export function RightPane({
                   runId={tab.runId}
                   path={tab.path}
                   toolCallId={tab.toolCallId}
-                  visible={state.open && tab.id === active}
+                  visible={tab.id === visibleTabId}
                 />
               ) : tab.type === "terminal" ? (
                 <TerminalPane
@@ -244,10 +245,10 @@ export function RightPane({
                   sessionId={tab.sessionId}
                   cwd={tab.cwd}
                   profile={tab.profile}
-                  visible={state.open && tab.id === active}
+                  visible={tab.id === visibleTabId}
                 />
               ) : (
-                <BrowserPane state={tab.state} visible={state.open && tab.id === active} />
+                <BrowserPane state={tab.state} visible={tab.id === visibleTabId} />
               )}
             </div>
           ))}
