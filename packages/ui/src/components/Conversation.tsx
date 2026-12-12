@@ -1429,13 +1429,19 @@ export function Conversation({
     timer: 0,
   });
   const [navigatorRetry, setNavigatorRetry] = useState(0);
-  useEffect(
-    () => () => {
+  const findLoadAttempt = useRef("");
+  useLayoutEffect(() => {
+    prepend.current = null;
+    historyRequest.current = null;
+    setHistoryPending(false);
+    autoLoadAttempt.current = "";
+    findLoadAttempt.current = "";
+    setHistoryError("");
+    return () => {
       window.clearTimeout(navigatorAttempt.current.timer);
       navigatorAttempt.current.key = "";
-    },
-    [sessionId],
-  );
+    };
+  }, [sessionId, historyRevision]);
   useEffect(() => {
     if (!navigatorWide || !hasEarlier || loadingEarlier || historyPending || !onLoadAllEarlier) return;
     const attempt = navigatorAttempt.current;
@@ -1479,7 +1485,6 @@ export function Conversation({
     navigatorRetry,
     navigatorCount,
   ]);
-  const findLoadAttempt = useRef("");
   useEffect(() => {
     if (
       !findQuery ||
@@ -1500,6 +1505,7 @@ export function Conversation({
     loadingEarlier,
     onLoadEarlier,
     historyCursor,
+    historyRevision,
     view.runs,
     sessionId,
     loadHistory,
@@ -1566,12 +1572,6 @@ export function Conversation({
     lastScrollTop.current = el.scrollTop;
   };
   useLayoutEffect(() => {
-    prepend.current = null;
-    historyRequest.current = null;
-    setHistoryPending(false);
-    autoLoadAttempt.current = "";
-    findLoadAttempt.current = "";
-    setHistoryError("");
     following.current = reading?.following ?? true;
     readingReady.current = following.current || !reading;
     lastScrolledRunId.current = view.runs.at(-1)?.runId;
@@ -1631,7 +1631,7 @@ export function Conversation({
     );
     observer.observe(trigger);
     return () => observer.disconnect();
-  }, [view.sessionId, historyCursor, hasEarlier, loadingEarlier, loadHistory]);
+  }, [view.sessionId, historyRevision, historyCursor, hasEarlier, loadingEarlier, loadHistory]);
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;

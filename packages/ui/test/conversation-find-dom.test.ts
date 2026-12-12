@@ -295,7 +295,7 @@ it("initializes the Markdown processor only for the first static prose target", 
   expect(create).toHaveBeenCalledOnce();
 });
 
-it("does not publish a previous session's delayed history failure", async () => {
+it.each(["session", "revision"])("ignores a previous %s's delayed history failure", async (change) => {
   vi.stubGlobal("CSS", { highlights: new Map(), escape: (value: string) => value });
   vi.stubGlobal(
     "Highlight",
@@ -303,13 +303,8 @@ it("does not publish a previous session's delayed history failure", async () => 
       priority = 0;
     },
   );
-  let reject!: (error: Error) => void;
-  const load = vi.fn(
-    () =>
-      new Promise<void>((_, fail) => {
-        reject = fail;
-      }),
-  );
+  const previous = Promise.withResolvers<void>();
+  const load = vi.fn(async () => {}).mockReturnValueOnce(previous.promise);
   const run: RunView = {
     runId: "run",
     status: "completed",
@@ -318,12 +313,13 @@ it("does not publish a previous session's delayed history failure", async () => 
     orderedBlocks: [],
     finalAnswerBlockIds: [],
   };
-  const render = (sessionId: string, hasEarlier: boolean) =>
+  const render = (sessionId: string, hasEarlier: boolean, historyRevision = 0) =>
     root.render(
       createElement(Conversation, {
         view: { sessionId, seq: 0, title: "test", runs: [run] },
         onLink: vi.fn(),
         hasEarlier,
+        historyRevision,
         onLoadEarlier: load,
         historyCursor: 10,
         persistReading: false,
@@ -332,9 +328,14 @@ it("does not publish a previous session's delayed history failure", async () => 
     );
   await act(async () => render("a", true));
   expect(load).toHaveBeenCalledOnce();
-  await act(async () => render("b", false));
-  await act(async () => reject(new Error("late failure from a")));
+  if (change === "session") await act(async () => render("b", false));
+  else {
+    await act(async () => render("a", true, 1));
+    expect(load).toHaveBeenCalledTimes(2);
+  }
+  await act(async () => previous.reject(new Error("late failure from a")));
   expect(container.textContent).not.toContain("late failure from a");
+  expect(container.textContent).not.toContain("加载失败");
 });
 
 it.each(["keep", "session", "close", "latest", "query", "wheel up", "wheel down", "nested wheel"])(
