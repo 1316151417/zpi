@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -77,6 +77,85 @@ test.skipIf(process.platform === "win32")(
     expect((await gitReviewDiff(cwd, "unstaged", additional)).patch).toContain("+++ b/new\\name.txt\n");
   },
 );
+
+test("reviews the Git link text for tracked, untracked and broken symlinks without exposing their targets", async () => {
+  const cwd = await repo();
+  const external = await repo();
+  const secret = "contents outside this repository";
+  const target = join(external, "file.txt");
+  await writeFile(target, secret);
+  const path = join(cwd, "link");
+  await symlink(target, path);
+  const untracked = await gitReviewDiff(cwd, "unstaged", path);
+  expect(untracked).toMatchObject({
+    availability: "patch",
+    beforeContent: "",
+    afterContent: target,
+    patch: expect.stringContaining(`+${target}`),
+  });
+  expect(JSON.stringify(untracked)).not.toContain(secret);
+  await runGit(cwd, ["add", "--", "link"]);
+  await rm(path);
+  await symlink("./file.txt", path);
+  expect(await gitReviewDiff(cwd, "unstaged", path)).toMatchObject({
+    availability: "patch",
+    beforeContent: target,
+    afterContent: "./file.txt",
+  });
+  const dangling = join(cwd, "broken");
+  await symlink("no-such-target", dangling);
+  expect(await gitReviewDiff(cwd, "unstaged", dangling)).toMatchObject({
+    availability: "patch",
+    afterContent: "no-such-target",
+  });
+});
+
+test("never reads through a tracked directory replaced by a symlink", async () => {
+  const cwd = await repo();
+  const outside = await repo();
+  const dir = join(cwd, "sub");
+  await mkdir(dir);
+  const path = join(dir, "file.txt");
+  await writeFile(path, "inside\n");
+  await runGit(cwd, ["add", "--", "sub"]);
+  await rm(dir, { recursive: true });
+  await symlink(outside, dir);
+  const diff = await gitReviewDiff(cwd, "unstaged", path);
+  expect(diff).toMatchObject({
+    availability: "patch",
+    afterContent: null,
+    patch: expect.stringContaining("-inside"),
+  });
+  expect(JSON.stringify(diff)).not.toContain("original");
+});
+
+test("renders many short untracked lines up to the patch byte limit without spreading them on the stack", async () => {
+  const cwd = await repo();
+  const path = join(cwd, "many.txt");
+  const text = "x\n".repeat(200_000);
+  await writeFile(path, text);
+  const diff = await gitReviewDiff(cwd, "unstaged", path);
+  expect(diff.availability).toBe("patch");
+  expect(diff.afterContent === text).toBe(true);
+  expect(
+    diff.patch === `--- /dev/null\n+++ b/many.txt\n@@ -0,0 +1,200000 @@\n${"+x\n".repeat(200_000)}`,
+  ).toBe(true);
+  await writeFile(path, text + text);
+  expect(await gitReviewDiff(cwd, "unstaged", path)).toMatchObject({
+    availability: "truncated",
+    patch: null,
+  });
+});
+
+test("retains original CRLF bytes and the missing final newline in untracked reviews", async () => {
+  const cwd = await repo();
+  const path = join(cwd, "lines.txt");
+  await writeFile(path, "a\r\n\r\nc");
+  expect(await gitReviewDiff(cwd, "unstaged", path)).toMatchObject({
+    afterContent: "a\r\n\r\nc",
+    patch: "--- /dev/null\n+++ b/lines.txt\n@@ -0,0 +1,3 @@\n+a\n+\n+c\n\\ No newline at end of file\n",
+  });
+});
 
 test("preserves renames, deleted files and binary fallbacks", async () => {
   const cwd = await repo();

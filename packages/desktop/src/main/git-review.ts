@@ -1,10 +1,10 @@
-import { stat } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { lstat, readlink, realpath } from "node:fs/promises";
+import { dirname, relative, resolve, sep } from "node:path";
 import { readFileBounded } from "@zpi-dev/coding-agent";
 import type { DiffItem } from "../shared/bridge.ts";
 import type { ReviewDiffData, ReviewSnapshot, ReviewSource } from "../shared/review.ts";
 import { isPathInside } from "./path-bounds.ts";
-import { workspaceGitRoot, workspaceGitStatus, workspaceGitWatchPaths } from "./workspace-directory.ts";
+import { workspaceGitChanges, workspaceGitWatchPaths } from "./workspace-directory.ts";
 import { runGit } from "./workspace-files.ts";
 
 const previewBytes = 1024 * 1024;
@@ -73,19 +73,28 @@ export async function gitReview(
   source: ReviewSource,
   onlyPath?: string,
 ): Promise<ReviewSnapshot> {
+  return (await loadReview(cwd, source, onlyPath)).snapshot;
+}
+
+async function loadReview(cwd: string, source: ReviewSource, onlyPath?: string) {
+  let untracked: { text: string; added: number } | undefined;
   if (onlyPath && !isPathInside(resolve(cwd), resolve(onlyPath)))
     throw new Error("invalid_input: 文件不在当前工作区内");
-  const status = await workspaceGitStatus(cwd);
+  const { status, root } = await workspaceGitChanges(cwd);
   if (!status.summary.isRepository)
     return {
-      entries: [],
-      isRepository: false,
-      ...(!status.summary.isGitAvailable ? { isGitAvailable: false } : {}),
+      snapshot: {
+        entries: [],
+        isRepository: false,
+        ...(!status.summary.isGitAvailable ? { isGitAvailable: false } : {}),
+      },
+      root: cwd,
+      refs: [],
     };
-  const root = await workspaceGitRoot(cwd);
-  const watchPaths = await workspaceGitWatchPaths(cwd);
+  const watchPaths = onlyPath ? undefined : await workspaceGitWatchPaths(cwd);
   const refs = await comparison(cwd, source);
-  if (source === "branch" && !refs.length) return { entries: [], isRepository: true, watchPaths };
+  if (source === "branch" && !refs.length)
+    return { snapshot: { entries: [], isRepository: true, watchPaths }, root, refs };
   let entries = parseStats(
     await runGit(cwd, [
       "--literal-pathspecs",
@@ -121,29 +130,24 @@ export async function gitReview(
       (change) => change.isUntracked && (!onlyPath || change.path === onlyPath),
     )) {
       // ZCode excludes untracked entries with no reviewable text (empty, binary, too large or unreadable).
-      let text: string;
-      try {
-        const info = await stat(change.path);
-        if (!info.isFile() || info.size > previewBytes) continue;
-        const bytes = await readFileBounded(change.path, previewBytes);
-        if (bytes.includes(0)) continue;
-        text = bytes.toString("utf8");
-        if (!text) continue;
-      } catch {
-        continue;
-      }
+      const text = await workingContent(change.path);
+      if (!text) continue;
+      let added = text.endsWith("\n") ? 0 : 1;
+      for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) added++;
+      // Keep just the selected file so its counts, patch and full text come from one read.
+      if (onlyPath) untracked = { text, added };
       entries.push({
         id: `file:${change.path}`,
         path: change.path,
         status: "created",
         area: "untracked",
-        added: text.split("\n").length - (text.endsWith("\n") ? 1 : 0),
+        added,
         removed: 0,
         patchAvailable: true,
       });
     }
   }
-  return {
+  const snapshot: ReviewSnapshot = {
     entries: entries
       .filter((entry) => !onlyPath || entry.path === onlyPath)
       .sort((a, b) => {
@@ -154,27 +158,27 @@ export async function gitReview(
     isRepository: true,
     watchPaths,
   };
+  return { snapshot, root, refs, untracked };
 }
 
-/** Reuse the entry already validated by this request; do not rescan the repository for each layer. */
-async function reviewPatch(root: string, refs: string[], entry: DiffItem): Promise<string> {
-  const path = entry.path;
-  const file = relative(root, path);
-  if (entry.area === "untracked") {
-    const info = await stat(path);
-    if (!info.isFile() || info.size > previewBytes) throw new Error("invalid_input: 文件过大");
-    const bytes = await readFileBounded(path, previewBytes);
-    if (bytes.includes(0)) return "";
-    const text = bytes.toString("utf8").replaceAll("\r\n", "\n");
-    const lines = text ? text.split("\n") : [];
-    if (text.endsWith("\n")) lines.pop();
-    const patch = ["--- /dev/null", `+++ b/${file.replaceAll(sep, "/")}`];
-    if (lines.length) {
-      patch.push(`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`));
-      if (!text.endsWith("\n")) patch.push("\\ No newline at end of file");
-    }
-    return `${patch.join("\n")}\n`;
+function untrackedPatch(root: string, path: string, content: string, added: number): string | null {
+  const file = relative(root, path).replaceAll(sep, "/");
+  const header = `--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${added} @@\n`;
+  const suffix = content.endsWith("\n") ? "" : "\n\\ No newline at end of file\n";
+  const bytes = Buffer.from(content.replaceAll("\r\n", "\n"));
+  if (Buffer.byteLength(header) + bytes.length + added + suffix.length > previewBytes) return null;
+  // Prefix each line directly. Even a sub-MiB file can have hundreds of thousands of lines.
+  const body = Buffer.allocUnsafe(bytes.length + added);
+  let offset = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (!i || bytes[i - 1] === 10) body[offset++] = 43; // '+'
+    body[offset++] = bytes[i];
   }
+  return header + body.toString("utf8", 0, offset) + suffix;
+}
+
+async function reviewPatch(root: string, refs: string[], entry: DiffItem): Promise<string> {
+  const file = relative(root, entry.path);
   return runGit(root, [
     "--literal-pathspecs",
     "diff",
@@ -199,9 +203,13 @@ async function gitBlob(cwd: string, ref: string, path: string): Promise<string |
 }
 async function workingContent(path: string): Promise<string | null> {
   try {
-    const info = await stat(path);
+    // A tracked directory may now be a symlink. Git stores the link itself as a blob.
+    const parent = dirname(path);
+    if ((await realpath(parent)) !== parent) return null;
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) return await readlink(path);
     if (!info.isFile() || info.size > previewBytes) return null;
-    const text = (await readFileBounded(path, previewBytes)).toString("utf8");
+    const text = (await readFileBounded(path, previewBytes, { noFollow: true })).toString("utf8");
     return text.includes("\0") ? null : text;
   } catch {
     return null;
@@ -212,7 +220,8 @@ export async function gitReviewDiff(
   source: ReviewSource,
   path: string,
 ): Promise<ReviewDiffData> {
-  const entry = (await gitReview(cwd, source, path)).entries.find((entry) => entry.path === path);
+  const { snapshot, root, refs, untracked } = await loadReview(cwd, source, path);
+  const entry = snapshot.entries.find((entry) => entry.path === path);
   const empty: ReviewDiffData = {
     path,
     availability: "unavailable",
@@ -232,13 +241,14 @@ export async function gitReviewDiff(
             ? "binary"
             : "unavailable",
     };
+  if (untracked) {
+    const patch = untrackedPatch(root, path, untracked.text, untracked.added);
+    return patch === null
+      ? { ...empty, availability: "truncated" }
+      : { ...empty, availability: "patch", patch, beforeContent: "", afterContent: untracked.text };
+  }
   let patch: string;
-  let root: string;
-  let refs: string[];
   try {
-    root = await workspaceGitRoot(cwd);
-    refs = await comparison(cwd, source);
-    if (source === "branch" && !refs.length) throw new Error("not_found: 上游分支不可用");
     patch = await reviewPatch(root, refs, entry);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
@@ -258,8 +268,8 @@ export async function gitReviewDiff(
     [before, after] = await Promise.all([gitBlob(root, "HEAD", beforeFile), gitBlob(root, "", file)]);
   } else {
     [before, after] = await Promise.all([
-      entry.area === "untracked" ? Promise.resolve("") : gitBlob(root, "", beforeFile),
-      workingContent(path),
+      gitBlob(root, "", beforeFile),
+      entry.status === "deleted" ? null : workingContent(path),
     ]);
   }
   // ZCode 只有两侧全文都可用时才启用 MultiFileDiff；缺一侧保留正确 patch，不补造空文件。

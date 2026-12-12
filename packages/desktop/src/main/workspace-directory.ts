@@ -39,11 +39,11 @@ export async function readWorkspaceDirectory(cwd: string, path: string): Promise
     .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "directory" ? -1 : 1));
 }
 
-export async function workspaceGitRoot(cwd: string): Promise<string> {
-  return (await runGit(cwd, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitSnapshot> {
+  return (await workspaceGitChanges(cwd)).status;
 }
 
-export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitSnapshot> {
+export async function workspaceGitChanges(cwd: string) {
   const empty: WorkspaceGitSnapshot = {
     summary: { isGitAvailable: true, isRepository: false },
     stagedChanges: [],
@@ -51,10 +51,10 @@ export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitSnaps
   };
   let root: string;
   try {
-    root = await workspaceGitRoot(cwd);
+    root = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") empty.summary.isGitAvailable = false;
-    return empty;
+    return { status: empty, root: cwd };
   }
   const records = (
     await runGit(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."])
@@ -93,7 +93,7 @@ export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitSnaps
       (section === "staged" ? result.stagedChanges : result.unstagedChanges).push(change);
     }
   }
-  return result;
+  return { status: result, root };
 }
 
 export async function ignoredWorkspacePaths(cwd: string, paths: unknown): Promise<string[]> {
