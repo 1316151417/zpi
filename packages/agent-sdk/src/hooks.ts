@@ -104,7 +104,7 @@ function validateHookOutput(output: unknown, event: HookEvent): void {
     throw new Error("Invalid hook continue");
   for (const name of ["stopReason", "reason"])
     if (value[name] !== undefined && typeof value[name] !== "string") throw new Error(`Invalid hook ${name}`);
-  if (value.decision !== undefined && !["approve", "block"].includes(String(value.decision)))
+  if (value.decision !== undefined && value.decision !== "approve" && value.decision !== "block")
     throw new Error("Invalid hook decision");
   const specific = value.hookSpecificOutput as Record<string, unknown> | undefined;
   if (
@@ -126,7 +126,8 @@ function validateHookOutput(output: unknown, event: HookEvent): void {
     );
     if (
       specific.permissionDecision !== undefined &&
-      !["allow", "deny", "ask"].includes(String(specific.permissionDecision))
+      (typeof specific.permissionDecision !== "string" ||
+        !["allow", "deny", "ask"].includes(specific.permissionDecision))
     )
       throw new Error("Invalid hook permissionDecision");
     for (const key of ["additionalContext", "permissionDecisionReason"])

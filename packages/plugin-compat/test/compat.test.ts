@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   assertExternalPlugin,
   bindExternalPlugin,
+  decodeHookOutput,
   importLocalPlugin,
   verifyExternalPlugin,
 } from "../src/index.ts";
@@ -101,6 +102,58 @@ test("Bash matcher aliases and replacement inputs use the existing core validati
   };
   const result = await runner(snapshot, f.storage).run(input, undefined, (value) => value);
   expect(result.updatedInput).toEqual({ command: "Bash:original" });
+});
+
+test("invalid command hook decisions cannot silently approve a tool", async () => {
+  const f = await fixture(`${stdin}console.log(JSON.stringify(input.tool_input));`, "PreToolUse");
+  const hooks = runner(await f.import(), f.storage);
+  for (const toolInput of [
+    { decision: ["block"] },
+    { decision: "unknown" },
+    { block: 1 },
+    { continue: "false" },
+    { hookSpecificOutput: null },
+    { hookSpecificOutput: { permissionDecision: ["deny"] } },
+    { hookSpecificOutput: { permissionDecision: "unknown" } },
+    { hookSpecificOutput: { permissionDecision: null } },
+  ]) {
+    expect(() => decodeHookOutput(toolInput, "PreToolUse")).toThrow("hook");
+    const result = await hooks.run({
+      event: "PreToolUse",
+      sessionId: "s",
+      cwd: f.cwd,
+      toolCallId: "c",
+      toolName: "bash",
+      toolInput,
+    });
+    expect(result, JSON.stringify(toolInput)).toMatchObject({
+      block: true,
+      reason: "PreToolUse hook failed",
+    });
+  }
+});
+
+test("valid command hook decisions and compatibility context aliases are preserved", () => {
+  for (const output of [
+    { decision: "block" },
+    { block: true },
+    { continue: false },
+    { hookSpecificOutput: { permissionDecision: "deny" } },
+    { hookSpecificOutput: { permissionDecision: "ask" } },
+  ])
+    expect(decodeHookOutput(output, "PreToolUse")).toMatchObject({ block: true });
+  expect(
+    decodeHookOutput(
+      {
+        decision: "approve",
+        block: false,
+        continue: true,
+        hookSpecificOutput: { permissionDecision: "allow" },
+        additional_context: "note",
+      },
+      "PreToolUse",
+    ),
+  ).toEqual({ additionalContext: "note" });
 });
 
 test("exit two stderr blocks prompts while malformed output or modified cache cannot bypass a pre hook", async () => {

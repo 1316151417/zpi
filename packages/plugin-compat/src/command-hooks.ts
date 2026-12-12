@@ -103,15 +103,27 @@ export function parseCommandHook(hook: unknown, event: string, match: unknown): 
 
 export function decodeHookOutput(value: unknown, event: HookInput["event"]): HookOutput | undefined {
   if (!isJsonObject(value)) fail("hook 输出必须是 JSON 对象");
-  const specific = isJsonObject(value.hookSpecificOutput) ? value.hookSpecificOutput : {};
+  const specific = value.hookSpecificOutput === undefined ? {} : value.hookSpecificOutput;
+  if (!isJsonObject(specific)) fail("hookSpecificOutput 必须是 JSON 对象");
   if (specific.hookEventName !== undefined && specific.hookEventName !== event) fail("hook 输出事件不匹配");
+  if (value.decision !== undefined && value.decision !== "approve" && value.decision !== "block")
+    fail("hook decision 无效");
+  for (const key of ["block", "continue"])
+    if (value[key] !== undefined && typeof value[key] !== "boolean") fail(`hook ${key} 必须是布尔值`);
+  if (
+    specific.permissionDecision !== undefined &&
+    (typeof specific.permissionDecision !== "string" ||
+      !["allow", "deny", "ask"].includes(specific.permissionDecision))
+  )
+    fail("hook permissionDecision 无效");
   const context = specific.additionalContext ?? value.additionalContext ?? value.additional_context;
   const reason = specific.permissionDecisionReason ?? value.reason ?? value.stopReason;
   const block =
     value.block === true ||
     value.continue === false ||
     value.decision === "block" ||
-    ["deny", "ask"].includes(specific.permissionDecision as string);
+    specific.permissionDecision === "deny" ||
+    specific.permissionDecision === "ask";
   if (
     (context !== undefined && typeof context !== "string") ||
     (reason !== undefined && typeof reason !== "string")
