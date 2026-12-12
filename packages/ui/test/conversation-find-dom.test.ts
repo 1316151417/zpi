@@ -490,22 +490,31 @@ it("retries background directory hydration without showing a history error", asy
     orderedBlocks: [],
     finalAnswerBlockIds: [],
   };
-  await act(async () =>
-    root.render(
-      createElement(Conversation, {
-        view: { sessionId: "retry-directory", seq: 0, title: "test", runs: [run] },
-        onLink: vi.fn(),
-        hasEarlier: true,
-        historyCursor: 10,
-        onLoadEarlier: vi.fn(),
-        onLoadAllEarlier: loadAll,
-        persistReading: false,
-      }),
-    ),
-  );
-  await vi.waitFor(() => expect(loadAll).toHaveBeenCalledTimes(2));
-  expect(container.textContent).not.toContain("temporary");
-  expect(container.querySelector('[role="alert"]')).toBeNull();
+  vi.useFakeTimers();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(Conversation, {
+          view: { sessionId: "retry-directory", seq: 0, title: "test", runs: [run] },
+          onLink: vi.fn(),
+          hasEarlier: true,
+          historyCursor: 10,
+          onLoadEarlier: vi.fn(),
+          onLoadAllEarlier: loadAll,
+          persistReading: false,
+        }),
+      ),
+    );
+    expect(loadAll).toHaveBeenCalledOnce();
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(loadAll).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain("temporary");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("aligns a navigator jump and corrects its destination when virtual rows change height", async () => {
