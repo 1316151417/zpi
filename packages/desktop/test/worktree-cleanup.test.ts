@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -346,6 +346,50 @@ it("preserves new files created while persisting a confirmed archive", async () 
   ).rejects.toThrow();
 });
 
+it.each(["edit", "replace", "index"] as const)(
+  "invalidates archive confirmation when a same-name %s leaves Git status unchanged",
+  async (change) => {
+    const f = await fixture();
+    const name = change === "index" ? "tracked.txt" : "未提交 记录.txt";
+    const path = join(f.tree.path, name);
+    const replacement = join(f.directory, "replacement");
+    if (change === "index") {
+      await writeFile(path, "old staged");
+      await git(f.tree.path, "add", "--", name);
+    }
+    await writeFile(path, "first");
+    await writeFile(replacement, "saved");
+    const before = await git(f.tree.path, "status", "--porcelain=v1", "-z");
+    const review = await checkWorktreeArchive(f.tree, f.root).catch((error) => {
+      if (error instanceof WorktreeChangesError) return error.review;
+      throw error;
+    });
+    if (!("confirmation" in review)) throw new Error("expected archive confirmation");
+    const saved = vi.fn(() => {
+      if (change === "index") {
+        const blob = execFileSync("git", ["-C", f.tree.path, "hash-object", "-w", "--stdin"], {
+          input: "new staged",
+        })
+          .toString()
+          .trim();
+        execFileSync("git", ["-C", f.tree.path, "update-index", "--cacheinfo", "100644", blob, name]);
+      } else if (change === "replace") renameSync(replacement, path);
+      else writeFileSync(path, "saved");
+    });
+    await expect(removeWorktree(f.tree, f.root, saved, review.confirmation)).rejects.toMatchObject({
+      review: { files: [name], confirmation: expect.not.stringMatching(review.confirmation) },
+    });
+    expect(saved).toHaveBeenCalledOnce();
+    expect(await git(f.tree.path, "status", "--porcelain=v1", "-z")).toBe(before);
+    expect(await readFile(path, "utf8")).toBe(change === "index" ? "first" : "saved");
+    if (change === "index") expect(await git(f.tree.path, "show", ":tracked.txt")).toBe("new staged");
+    expect(await git(f.repository, "worktree", "list", "--porcelain")).toContain(f.tree.path);
+    await expect(
+      git(f.repository, "rev-parse", "--verify", `refs/zpi/archived-worktrees/${f.tree.id}`),
+    ).rejects.toThrow();
+  },
+);
+
 it("keeps the checkout if the branch changes while recording the recovery ref", async () => {
   const f = await fixture();
   await expect(
@@ -358,4 +402,29 @@ it("keeps the checkout if the branch changes while recording the recovery ref", 
   await expect(
     git(f.repository, "rev-parse", "--verify", `refs/zpi/archived-worktrees/${f.tree.id}`),
   ).rejects.toThrow();
+});
+
+it("preserves paths in a review containing unresolved index stages and deletions", async () => {
+  const f = await fixture();
+  const name = " conflict \tname.txt";
+  const stage = (body: string, n: number) => {
+    const id = execFileSync("git", ["-C", f.tree.path, "hash-object", "-w", "--stdin"], { input: body })
+      .toString()
+      .trim();
+    return `100644 ${id} ${n}\t${name}\0`;
+  };
+  execFileSync("git", ["-C", f.tree.path, "update-index", "-z", "--index-info"], {
+    input: stage("base", 1) + stage("ours", 2) + stage("theirs", 3),
+  });
+  await writeFile(join(f.tree.path, name), "resolving");
+  await rm(join(f.tree.path, "tracked.txt"));
+  const inspect = () =>
+    checkWorktreeArchive(f.tree, f.root).catch((error) => {
+      if (error instanceof WorktreeChangesError) return error.review;
+      throw error;
+    });
+  const result = await inspect();
+  if (!("confirmation" in result)) throw new Error("expected archive confirmation");
+  expect([...result.files].sort()).toEqual([name, "tracked.txt"]);
+  expect(await inspect()).toEqual(result);
 });

@@ -217,6 +217,25 @@ export class WorktreeChangesError extends Error {
   }
 }
 
+// Porcelain v2 records staged object IDs, including every stage of a conflict.
+// With rename detection disabled only untracked, ordinary and unmerged paths are valid.
+function archivePath(entry: string) {
+  const prefix = /^(?:\? |1 (?:\S+ ){7}|u (?:\S+ ){9})/.exec(entry);
+  if (!prefix) throw new Error("storage: 无法识别 Git 工作树状态");
+  return entry.slice(prefix[0].length);
+}
+
+async function fileVersion(path: string) {
+  try {
+    const info = await lstat(path, { bigint: true });
+    return [info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].join(":");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+    throw error;
+  }
+}
+
 export async function checkWorktreeArchive(worktree: ManagedWorktree, root: string, confirmation?: string) {
   const location = await managedWorktreeLocation(worktree, root);
   const exists = await presentDirectory(location.path);
@@ -232,7 +251,7 @@ export async function checkWorktreeArchive(worktree: ManagedWorktree, root: stri
   const [changes, exclusiveCommits, branch] = await Promise.all([
     gitOutput(location.path, [
       "status",
-      "--porcelain=v1",
+      "--porcelain=v2",
       "-z",
       "--untracked-files=all",
       "--no-renames",
@@ -244,20 +263,21 @@ export async function checkWorktreeArchive(worktree: ManagedWorktree, root: stri
   ]);
   if (exclusiveCommits) throw new Error("busy: 工作树包含尚未保存在分支或标签中的提交，请先保留提交后再归档");
   if (changes) {
-    // 只授权本次展示的路径和 Git 状态。确认期间新增的文件必须重新展示。
-    const key = createHash("sha256")
-      .update(JSON.stringify([location.expected, head, branch, changes]))
-      .digest("hex");
-    const files = changes
-      .split("\0")
-      .filter(Boolean)
-      .map((entry) => entry.slice(3));
+    const files = changes.split("\0").filter(Boolean).map(archivePath);
     // --untracked-files=all 仍将嵌套仓库当成单个目录，其提交未在外层仓库中检查。
     if (
       files.some((file) => file.endsWith("/")) ||
       (await git(location.path, ["submodule", "foreach", "--quiet", "echo populated"]))
     )
       throw new Error("busy: 工作树包含嵌套仓库或已检出的子模块，请先保留其内容后再归档");
+    // Names and status alone cannot distinguish a later save to the same path.
+    const hash = createHash("sha256").update(JSON.stringify([location.expected, head, branch, changes]));
+    for (let start = 0; start < files.length; start += 32) {
+      const batch = files.slice(start, start + 32);
+      const versions = await Promise.all(batch.map((file) => fileVersion(join(location.path, file))));
+      hash.update(JSON.stringify(versions));
+    }
+    const key = hash.digest("hex");
     if (confirmation !== key) throw new WorktreeChangesError({ files, confirmation: key });
   }
   return { location, head, exists, branch, discard: Boolean(changes) };
