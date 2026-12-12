@@ -161,7 +161,7 @@ export class SubagentProfiles {
   list(cwd?: string): SubagentCatalog {
     return this.catalog(cwd, true);
   }
-  async listAsync(cwd?: string): Promise<SubagentCatalog> {
+  async listAsync(cwd?: string, options?: { allowWorkspaceFile?: boolean }): Promise<SubagentCatalog> {
     const catalog = this.catalog(cwd, false);
     const scopes = ["user", ...(cwd ? (["workspace"] as const) : [])] as const;
     const results = await Promise.all(
@@ -172,7 +172,12 @@ export class SubagentProfiles {
         try {
           files = await readdir(dir);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return result;
+          const code = (error as NodeJS.ErrnoException).code;
+          if (
+            code === "ENOENT" ||
+            (scope === "workspace" && options?.allowWorkspaceFile && code === "ENOTDIR")
+          )
+            return result;
           throw error;
         }
         for (const file of files.sort()) {

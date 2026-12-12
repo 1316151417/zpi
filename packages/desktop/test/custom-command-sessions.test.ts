@@ -374,6 +374,26 @@ it("subagent mentions route through the existing Agent tool and honor session ca
   expect(server.requests).toHaveLength(1);
 });
 
+it("sends an unknown mention unchanged with collaboration disabled and a non-directory project agents path", async () => {
+  const { host, settings, a, server } = await fixture((_, response) => {
+    send(response, chunk({ content: "ok" }));
+    done(response);
+  });
+  settings.setPluginEnabled("zpi.collaboration", false);
+  const path = join(a.path, ".zpi", "agents");
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "project file");
+  const session = await host.createSession(a.id);
+  const text = "@someone Could you check this?";
+  await host.startRun({ sessionId: session.id, text });
+  await host.activeRuns.get(session.id)?.done;
+  expect(JSON.stringify(server.requests[0].messages)).toContain(text);
+  expect(host.getSessionSnapshot(session.id).view.runs[0].userMessage).toBe(text);
+  await expect(host.startRun({ sessionId: session.id, text: "@Explore inspect" })).rejects.toThrow("未启用");
+  expect(server.requests).toHaveLength(1);
+  expect(await readFile(path, "utf8")).toBe("project file");
+});
+
 it("internal subagent inputs never interpret user command templates or agent mentions", async () => {
   const shell = vi.fn(async () => "MOCK SHELL");
   const { host, a, server } = await fixture((_, response) => done(response), shell);

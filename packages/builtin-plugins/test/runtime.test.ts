@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,6 +226,42 @@ test("ordinary messages skip Agent parsing while mentions still resolve", async 
   });
   expect(imported).toHaveBeenCalledOnce();
 });
+
+test("disabled collaboration still recognizes user and imported agents beside a workspace placeholder", async () => {
+  const { runtime, ports, directory } = await fixture();
+  ports.sessions.configuration("owner").plugins = [];
+  const profile = runtime.listSubagents("owner", []).agents[0];
+  const imported = () => [{ ...profile, name: "plugin-agent" }];
+  await mkdir(join(directory, "agents"));
+  await writeFile(
+    join(directory, "agents", "review.md"),
+    "---\nname: reviewer\ndescription: Review\n---\nReview this.",
+  );
+  await mkdir(join(directory, ".zpi"));
+  await writeFile(join(directory, ".zpi", "agents"), "project file");
+  for (const name of ["Reviewer", "plugin-agent", "general-purpose"])
+    await expect(runtime.agentRequest("owner", `@${name} check this`, imported)).rejects.toThrow("未启用");
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "disabled collaboration cannot assume an unreadable agent directory contains no matching names",
+  async () => {
+    const { runtime, ports, directory } = await fixture();
+    ports.sessions.configuration("owner").plugins = [];
+    const path = join(directory, ".zpi", "agents");
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, "review.md"), "---\nname: reviewer\ndescription: Review\n---\nReview this.");
+    await chmod(path, 0);
+    try {
+      await expect(runtime.agentRequest("owner", "@reviewer inspect", () => [])).rejects.toMatchObject({
+        code: "EACCES",
+      });
+    } finally {
+      await chmod(path, 0o700);
+    }
+    await expect(runtime.agentRequest("owner", "@reviewer inspect", () => [])).rejects.toThrow("未启用");
+  },
+);
 
 test.each(["disabled", "child"])(
   "slash suggestions skip imported Agent parsing for %s collaboration",

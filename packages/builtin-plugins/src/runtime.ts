@@ -589,11 +589,21 @@ export class BuiltinPluginRuntime {
   ): Promise<{ agent: string; prompt?: string } | undefined> {
     const mention = /^@([^\s@/]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
     if (!mention) return;
-    const agents = await this.collaboration.currentProfiles(id, imported());
+    const config = this.ports.sessions.configuration(id);
+    const enabled = collaborationEnabled(config.plugins);
+    const external = imported();
+    let agents: SubagentProfile[];
+    if (enabled) agents = await this.collaboration.currentProfiles(id, external);
+    else {
+      // A workspace file cannot contain any agent declarations. Still reject known names.
+      const catalog = await this.collaboration.profiles.listAsync(this.ports.sessions.cwd(id), {
+        allowWorkspaceFile: true,
+      });
+      agents = [...catalog.agents, ...external];
+    }
     const declared = agents.find((agent) => agent.name.toLowerCase() === mention[1].toLowerCase());
     if (!declared) return;
-    const config = this.ports.sessions.configuration(id);
-    if (!collaborationEnabled(config.plugins) || config.subagentProfile || !declared.enabled)
+    if (!enabled || config.subagentProfile || !declared.enabled)
       throw new Error("invalid_input: 此会话未启用该子智能体");
     return { agent: declared.name, prompt: mention[2]?.trim() };
   }
