@@ -121,8 +121,16 @@ function tail(db: DatabaseSync, sessionId: string) {
   ).get(sessionId);
 }
 
+// The first local side-chat entry follows the pinned prefix, even after a writer exits.
+function logicalTail(db: DatabaseSync, sessionId: string) {
+  const local = tail(db, sessionId);
+  if (local) return local;
+  const pin = historyReference(db, sessionId);
+  return { id: pin?.lastId ?? null, seq: pin?.endSeq ?? 0 };
+}
+
 export function tailSequence(db: DatabaseSync, sessionId: string): number {
-  return Number(tail(db, sessionId)?.seq ?? historyReference(db, sessionId)?.endSeq ?? 0);
+  return Number(logicalTail(db, sessionId).seq);
 }
 
 function firstInputTitle(message: UserMessage) {
@@ -184,11 +192,9 @@ export function appendEntry(
       where p.id=? and e.data->>'$.seq'<=p.data->>'$.endSeq' limit 1`,
     ).get(entryKey(sessionId, entry.id), entry.id, `${sessionId}:pinned-history`);
     if (conflict) throw new EntryConflict("Duplicate session entry IDs");
-    const last = tail(db, sessionId);
-    const pin = !last ? historyReference(db, sessionId) : undefined;
-    if ((last?.id ?? pin?.lastId ?? null) !== entry.parentId)
-      throw new EntryConflict("Invalid session entry chain: parent changed");
-    return Number(last?.seq ?? pin?.endSeq ?? 0) + 1;
+    const last = logicalTail(db, sessionId);
+    if (last.id !== entry.parentId) throw new EntryConflict("Invalid session entry chain: parent changed");
+    return Number(last.seq) + 1;
   };
   // Live assistant output is written part by part before the terminal info update. Forks, migration,
   // and compact bundles already own their transaction. The public entry becomes visible with completion.
@@ -411,7 +417,7 @@ function publishInterruptedTool(db: DatabaseSync, sessionId: string, partId: str
     {
       type: "message",
       id: randomUUID(),
-      parentId: (tail(db, sessionId)?.id ?? null) as string | null,
+      parentId: logicalTail(db, sessionId).id as string | null,
       timestamp: new Date().toISOString(),
       message,
     },
@@ -471,7 +477,7 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
       )
         return;
       if (
-        (tail(db, sessionId)?.id ?? null) !== envelope.parentId ||
+        logicalTail(db, sessionId).id !== envelope.parentId ||
         statement(db, "select 1 from session_entry where id=?").get(entryKey(sessionId, envelope.id))
       ) {
         dropUnpublishedUser(db, sessionId, String(row.id));
@@ -535,7 +541,7 @@ export function recoverAssistantSteps(db: DatabaseSync, sessionId: string) {
         {
           type: "message",
           id: randomUUID(),
-          parentId: (tail(db, sessionId)?.id ?? null) as string | null,
+          parentId: logicalTail(db, sessionId).id as string | null,
           timestamp,
           // Aborted declarations are dropped from provider context, orphaning completed tool effects.
           message: completed
