@@ -112,7 +112,11 @@ function thinkingBudget(options: Options) {
   );
 }
 
-function checkThinkingBudget(model: AgentSession["model"], level: AgentSession["thinkingLevel"]) {
+function checkThinkingBudget(
+  model: AgentSession["model"],
+  level: AgentSession["thinkingLevel"],
+  budget: number,
+) {
   // Adaptive and explicitly mapped reasoning settings own their request parameters.
   if (
     model.api !== "anthropic-messages" ||
@@ -122,6 +126,8 @@ function checkThinkingBudget(model: AgentSession["model"], level: AgentSession["
     typeof model.thinkingLevelMap?.[level] === "object"
   )
     throw new Error(`maxThinkingTokens is not supported by ${model.provider}/${model.id} (${model.api})`);
+  // The Messages adapter rounds smaller positive values up, past the caller's cap.
+  if (budget < 1024) throw new Error("maxThinkingTokens must be 0 or at least 1024");
 }
 
 class AgentQuery implements Query {
@@ -408,7 +414,7 @@ class AgentQuery implements Query {
               : this.options.zpi?.requestOptions;
           const budget = thinkingBudget(this.options);
           if (budget && this.session?.model.api === "anthropic-messages")
-            checkThinkingBudget(this.session.model, this.session.thinkingLevel);
+            checkThinkingBudget(this.session.model, this.session.thinkingLevel, budget);
           return budget && budget > 0
             ? {
                 ...request,
@@ -1140,8 +1146,8 @@ class AgentQuery implements Query {
     if (!this.runtime || !this.session) throw new Error("Session unavailable");
     const next = await selectModel(this.runtime, model);
     this.assertOpen();
-    if (thinkingBudget(this.options))
-      checkThinkingBudget(next, clampThinkingLevel(next, this.session.thinkingLevel));
+    const budget = thinkingBudget(this.options);
+    if (budget) checkThinkingBudget(next, clampThinkingLevel(next, this.session.thinkingLevel), budget);
     await this.session.setModel(next);
   }
   async setMaxThinkingTokens(tokens: number | null): Promise<void> {
@@ -1160,7 +1166,7 @@ class AgentQuery implements Query {
       tokens === 0 ? { type: "disabled" } : { type: "enabled", budgetTokens: maxThinkingTokens };
     const requested = thinkingLevel({ ...this.options, maxThinkingTokens, thinking });
     const level = requested === "off" ? requested : clampThinkingLevel(session.model, requested);
-    if (tokens) checkThinkingBudget(session.model, level);
+    if (tokens) checkThinkingBudget(session.model, level, tokens);
     session.setThinkingLevel(level);
     this.options.maxThinkingTokens = maxThinkingTokens;
     this.options.thinking = thinking;

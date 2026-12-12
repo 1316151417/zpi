@@ -213,9 +213,19 @@ test("a supported budget reaches the Anthropic request and survives a rejected c
   const response = query({ prompt: "Hello", options: config });
   await response.setMaxThinkingTokens(2048);
   await expect(response.setMaxThinkingTokens(-1)).rejects.toThrow("Invalid maxThinkingTokens");
+  await expect(response.setMaxThinkingTokens(1023)).rejects.toThrow("1024");
   await expect(response.setModel("other/fake")).rejects.toThrow("maxThinkingTokens");
   expect((await collect(response)).at(-1)).toMatchObject({ result: "Done" });
   expect(payloads).toMatchObject([{ type: "enabled", budget_tokens: 2048 }]);
+});
+
+test("an initial thinking budget below the provider minimum cannot increase on the wire", async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 400 }));
+  const config = await options(fetch, "anthropic-messages");
+  config.thinking = { type: "enabled", budgetTokens: 128 };
+  const messages = await collect(query({ prompt: "Hello", options: config }));
+  expect(fetch).not.toHaveBeenCalled();
+  expect(messages.at(-1)).toMatchObject({ is_error: true, errors: [expect.stringContaining("1024")] });
 });
 
 test.each([
