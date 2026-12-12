@@ -43,6 +43,25 @@ it("creates detached worktrees from HEAD without adding branches or changing unc
   expect(await gitEnvironment(f.b.path)).toBeNull();
 });
 
+it.skipIf(process.platform === "win32")(
+  "retains trailing spaces in the Git root when registering and archiving worktrees",
+  async () => {
+    const f = await fixture((_, response) => done(response));
+    await repo(f.a.path);
+    const sibling = `${f.a.path} `;
+    await git(f.dir, "clone", "--no-hardlinks", f.a.path, sibling);
+    const original = await git(f.a.path, "worktree", "list", "--porcelain");
+    const root = join(f.dir, "trees");
+    const tree = await createWorktree(sibling, root);
+    expect(await git(f.a.path, "worktree", "list", "--porcelain")).toBe(original);
+    expect(tree.path).toBe(join(root, tree.id, "a "));
+    expect(await git(sibling, "worktree", "list", "--porcelain")).toContain(tree.path);
+    await worktrees.removeWorktree(tree, root);
+    expect(await git(sibling, "worktree", "list", "--porcelain")).not.toContain(tree.path);
+    expect(await git(f.a.path, "worktree", "list", "--porcelain")).toBe(original);
+  },
+);
+
 it("lists local and fetched remote branches separately and creates detached worktrees from either", async () => {
   const f = await fixture((_, response) => done(response));
   await repo(f.a.path);

@@ -11,7 +11,8 @@ async function gitOutput(cwd: string, args: string[]) {
   return (await exec("git", ["-C", cwd, ...args], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })).stdout;
 }
 async function git(cwd: string, args: string[]) {
-  return (await gitOutput(cwd, args)).trim();
+  // Git terminates a line with LF. Other whitespace may belong to the repository name.
+  return (await gitOutput(cwd, args)).replace(/\n$/, "");
 }
 export async function gitEnvironment(cwd: string): Promise<GitEnvironment | null> {
   try {

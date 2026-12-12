@@ -1,10 +1,10 @@
 import { stat } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { readFileBounded } from "@zpi-dev/coding-agent";
 import type { DiffItem } from "../shared/bridge.ts";
 import type { ReviewDiffData, ReviewSnapshot, ReviewSource } from "../shared/review.ts";
 import { isPathInside } from "./path-bounds.ts";
-import { workspaceGitStatus, workspaceGitWatchPaths } from "./workspace-directory.ts";
+import { workspaceGitRoot, workspaceGitStatus, workspaceGitWatchPaths } from "./workspace-directory.ts";
 import { runGit } from "./workspace-files.ts";
 
 const previewBytes = 1024 * 1024;
@@ -14,7 +14,7 @@ async function comparison(cwd: string, source: ReviewSource): Promise<string[]> 
   if (source !== "branch") return [];
   try {
     // 与 ZCode 相同：比较上游分支的 merge-base 与 HEAD，不混入工作区改动。
-    const upstream = (await runGit(cwd, ["rev-parse", "--abbrev-ref", "@{upstream}"])).trim();
+    const upstream = (await runGit(cwd, ["rev-parse", "--abbrev-ref", "@{upstream}"])).replace(/\n$/, "");
     return [`${upstream}...HEAD`];
   } catch {
     return [];
@@ -82,7 +82,7 @@ export async function gitReview(
       isRepository: false,
       ...(!status.summary.isGitAvailable ? { isGitAvailable: false } : {}),
     };
-  const root = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
+  const root = await workspaceGitRoot(cwd);
   const watchPaths = await workspaceGitWatchPaths(cwd);
   const refs = await comparison(cwd, source);
   if (source === "branch" && !refs.length) return { entries: [], isRepository: true, watchPaths };
@@ -168,7 +168,7 @@ async function reviewPatch(root: string, refs: string[], entry: DiffItem): Promi
     const text = bytes.toString("utf8").replaceAll("\r\n", "\n");
     const lines = text ? text.split("\n") : [];
     if (text.endsWith("\n")) lines.pop();
-    const patch = ["--- /dev/null", `+++ b/${file.replaceAll("\\", "/")}`];
+    const patch = ["--- /dev/null", `+++ b/${file.replaceAll(sep, "/")}`];
     if (lines.length) {
       patch.push(`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`));
       if (!text.endsWith("\n")) patch.push("\\ No newline at end of file");
@@ -236,7 +236,7 @@ export async function gitReviewDiff(
   let root: string;
   let refs: string[];
   try {
-    root = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
+    root = await workspaceGitRoot(cwd);
     refs = await comparison(cwd, source);
     if (source === "branch" && !refs.length) throw new Error("not_found: 上游分支不可用");
     patch = await reviewPatch(root, refs, entry);
@@ -247,8 +247,8 @@ export async function gitReviewDiff(
   }
   if (!patch) return empty;
   if (Buffer.byteLength(patch) > previewBytes) return { ...empty, availability: "truncated" };
-  const file = relative(root, path).replaceAll("\\", "/");
-  const beforeFile = relative(root, entry.oldPath ?? path).replaceAll("\\", "/");
+  const file = relative(root, path).replaceAll(sep, "/");
+  const beforeFile = relative(root, entry.oldPath ?? path).replaceAll(sep, "/");
   let before: string | null;
   let after: string | null;
   if (source === "branch") {

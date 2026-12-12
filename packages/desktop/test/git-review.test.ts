@@ -55,6 +55,29 @@ test("separates index from working copy and includes literal untracked names wit
   expect((await gitReviewDiff(cwd, "unstaged", untracked)).patch).toContain("+new\n+second");
 });
 
+test.skipIf(process.platform === "win32")(
+  "preserves a trailing space in the repo name and literal backslashes in file names",
+  async () => {
+    const parent = await repo();
+    const cwd = join(parent, "project ");
+    await mkdir(cwd);
+    await runGit(cwd, ["init", "-b", "main"]);
+    const path = join(cwd, "folder\\file.txt");
+    await writeFile(path, "before\n");
+    await runGit(cwd, ["add", "--", "folder\\file.txt"]);
+    await writeFile(path, "after\n");
+    expect((await gitReview(cwd, "unstaged")).entries).toMatchObject([{ path }]);
+    expect(await gitReviewDiff(cwd, "unstaged", path)).toMatchObject({
+      availability: "patch",
+      beforeContent: "before\n",
+      afterContent: "after\n",
+    });
+    const additional = join(cwd, "new\\name.txt");
+    await writeFile(additional, "line\n");
+    expect((await gitReviewDiff(cwd, "unstaged", additional)).patch).toContain("+++ b/new\\name.txt\n");
+  },
+);
+
 test("preserves renames, deleted files and binary fallbacks", async () => {
   const cwd = await repo();
   await rename(join(cwd, "file.txt"), join(cwd, "renamed.txt"));

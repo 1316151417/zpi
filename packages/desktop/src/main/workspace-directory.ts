@@ -39,6 +39,10 @@ export async function readWorkspaceDirectory(cwd: string, path: string): Promise
     .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "directory" ? -1 : 1));
 }
 
+export async function workspaceGitRoot(cwd: string): Promise<string> {
+  return (await runGit(cwd, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+}
+
 export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitSnapshot> {
   const empty: WorkspaceGitSnapshot = {
     summary: { isGitAvailable: true, isRepository: false },
@@ -47,7 +51,7 @@ export async function workspaceGitStatus(cwd: string): Promise<WorkspaceGitSnaps
   };
   let root: string;
   try {
-    root = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
+    root = await workspaceGitRoot(cwd);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") empty.summary.isGitAvailable = false;
     return empty;
@@ -126,8 +130,8 @@ export async function workspaceGitWatchPaths(cwd: string): Promise<string[]> {
   return [
     ...new Set([
       ...(process.platform !== "linux" ? [resolve(cwd)] : []),
-      resolve(cwd, gitDir.trim()),
-      resolve(cwd, commonDir.trim()),
+      resolve(cwd, gitDir.replace(/\n$/, "")),
+      resolve(cwd, commonDir.replace(/\n$/, "")),
     ]),
   ];
 }
