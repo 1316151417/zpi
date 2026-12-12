@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { observeAppearance } from "@zpi-dev/ui";
 import type { TerminalProfile } from "../shared/bridge.ts";
-import { openBrowser, paneTask, terminalExited, terminalListeners, terminalOutput } from "./pane-store.ts";
+import { openBrowser, paneTask, terminalExited, terminalListeners, terminalReplay } from "./pane-store.ts";
 import { report } from "./store.ts";
 import { terminalCssColor, terminalOptions, terminalTheme } from "./terminal-presentation.ts";
 import { unwrap } from "./unwrap.ts";
@@ -42,7 +42,7 @@ export function TerminalPane({
     term.loadAddon(fitting);
     term.loadAddon(new WebLinksAddon(openLink));
     term.open(element);
-    term.write(terminalOutput.get(id) ?? "");
+    term.write(terminalReplay(id));
     term.options.disableStdin = terminalExited.has(id);
     terminalListeners.set(id, (event) => {
       term.write(event.data);

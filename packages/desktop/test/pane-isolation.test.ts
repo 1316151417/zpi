@@ -23,6 +23,7 @@ import {
   terminalExited,
   terminalListeners,
   terminalOutput,
+  terminalReplay,
   togglePaneFullView,
   updatePaneFullView,
   usePane,
@@ -222,6 +223,22 @@ it("updates inactive browser state and terminal output without revealing that ta
   expect(terminalOutput.get("terminal-a")).toBe("still runningexited");
   select("A");
   expect(visiblePaneTabs("A")[0]).toMatchObject({ state: { url: "https://example.test/next" } });
+});
+
+it("replays only complete characters at the terminal history limit without clipping live output", () => {
+  const id = "stream";
+  const live: string[] = [];
+  terminalListeners.set(id, ({ data }) => live.push(data));
+  const prefix = `${"old".repeat(16000)}🙂`;
+  const tail = "x".repeat(512 * 1024 - 2);
+  event({ type: "terminal", id, data: prefix });
+  event({ type: "terminal", id, data: tail });
+  expect(terminalReplay(id)).toBe(`🙂${tail}`);
+  event({ type: "terminal", id, data: "!" });
+  expect(terminalReplay(id)).toBe(`${tail}!`);
+  event({ type: "terminal", id, data: "?" });
+  expect(terminalReplay(id)).toBe(`${tail}!?`);
+  expect(live).toEqual([prefix, tail, "!", "?"]);
 });
 
 it.each([file.path, "./readme.md", "/shared/readme-link.md"])(

@@ -234,10 +234,16 @@ export function reorderPaneTab(id: string, targetId: string) {
   let index = 0;
   usePane.setState({ tabs: state.tabs.map((tab) => (ids.has(tab.id) ? (reordered[index++] ?? tab) : tab)) });
 }
+const terminalReplayLimit = 512 * 1024;
 export const terminalOutput = new Map<string, string>();
 export const terminalExited = new Set<string>();
 export const terminalListeners = new Map<string, (event: Extract<PaneEvent, { type: "terminal" }>) => void>();
 const orphanedTerminals = new Set<string>();
+export function terminalReplay(id: string) {
+  const tail = (terminalOutput.get(id) ?? "").slice(-terminalReplayLimit);
+  const first = tail.charCodeAt(0);
+  return first >= 0xdc00 && first <= 0xdfff ? tail.slice(1) : tail;
+}
 function clearTerminalState(id: string) {
   terminalOutput.delete(id);
   terminalExited.delete(id);
@@ -290,7 +296,12 @@ export function listenPanes() {
         if (event.exited) orphanedTerminals.delete(event.id);
         return;
       }
-      terminalOutput.set(event.id, ((terminalOutput.get(event.id) ?? "") + event.data).slice(-524288));
+      // Trim in batches so small PTY writes don't copy the entire replay buffer each time.
+      const output = (terminalOutput.get(event.id) ?? "") + event.data;
+      terminalOutput.set(
+        event.id,
+        output.length > terminalReplayLimit + 32 * 1024 ? output.slice(-terminalReplayLimit) : output,
+      );
       if (event.exited) terminalExited.add(event.id);
       terminalListeners.get(event.id)?.(event);
     } else {
