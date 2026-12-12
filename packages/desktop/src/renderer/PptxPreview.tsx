@@ -175,6 +175,7 @@ export default function PptxPreview({ preview, sessionId, onExportPdf }: PptxPre
   const [comment, setComment] = useState("");
   const [selectedText, setSelectedText] = useState("");
   const [exporting, setExporting] = useState(false);
+  const exportingDocument = useRef<PresentationPreviewDocument | null>(null);
   const frame = useRef<HTMLDivElement>(null);
   const actions = useRef<HTMLDivElement>(null);
   const [actionPosition, setActionPosition] = useState({ left: 0, top: 0, visible: false });
@@ -230,7 +231,8 @@ export default function PptxPreview({ preview, sessionId, onExportPdf }: PptxPre
     return () => {
       active = false;
       generation.current += 1;
-      document?.dispose();
+      // The print host still owns slide handles until printing finishes.
+      if (document !== exportingDocument.current) document?.dispose();
     };
   }, [preview]);
   const go = useCallback(
@@ -573,14 +575,20 @@ export default function PptxPreview({ preview, sessionId, onExportPdf }: PptxPre
                 title="导出 PDF"
                 aria-label="导出 PDF"
                 disabled={exporting}
-                onClick={() => {
+                onClick={async () => {
+                  const requestGeneration = generation.current;
+                  exportingDocument.current = presentation;
                   setExporting(true);
-                  void exportPdf(presentation, preview.path)
-                    .catch((reason: unknown) => {
-                      setError("导出 PDF 失败。");
-                      logRendererError("pptx-export", reason);
-                    })
-                    .finally(() => setExporting(false));
+                  try {
+                    await exportPdf(presentation, preview.path);
+                  } catch (reason) {
+                    if (generation.current === requestGeneration) setError("导出 PDF 失败。");
+                    logRendererError("pptx-export", reason);
+                  } finally {
+                    exportingDocument.current = null;
+                    setExporting(false);
+                    if (generation.current !== requestGeneration) presentation.dispose();
+                  }
                 }}
               >
                 <FileDown />

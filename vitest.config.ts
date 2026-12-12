@@ -25,6 +25,7 @@ const domTests = [
   "packages/desktop/test/changes-pane-dom.test.ts",
   "packages/desktop/test/review-pane-dom.test.ts",
   "packages/desktop/test/docx-preview-fit-dom.test.ts",
+  "packages/desktop/test/presentation-export-dom.test.ts",
   "packages/desktop/test/composer-interactions-dom.test.ts",
 ];
 
