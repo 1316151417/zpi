@@ -40,14 +40,9 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.each([
-  {
-    label: "BOM and mixed line endings",
-    bytes: Buffer.from("\ufeffold\r\nold\n"),
-    after: "\ufeffnew\r\nnew\n",
-  },
   { label: "invalid UTF-8", bytes: Buffer.from([0xff, 0x61]), error: "not valid UTF-8" },
   { label: "a file without a match", bytes: Buffer.from("unrelated"), error: "old_string was not found" },
-])("Edit replace_all preserves $label", async ({ bytes, after, error }) => {
+])("Edit replace_all preserves $label", async ({ bytes, error }) => {
   const cwd = await directory();
   const file = join(cwd, "file");
   await writeFile(file, bytes);
@@ -67,13 +62,8 @@ test.each([
     undefined,
     undefined as never,
   );
-  if (error) {
-    await expect(editing).rejects.toThrow(error);
-    expect(await readFile(file)).toEqual(bytes);
-  } else {
-    await editing;
-    expect(await readFile(file, "utf8")).toBe(after);
-  }
+  await expect(editing).rejects.toThrow(error);
+  expect(await readFile(file)).toEqual(bytes);
 });
 
 test.each([

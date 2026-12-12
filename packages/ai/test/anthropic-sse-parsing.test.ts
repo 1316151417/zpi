@@ -872,31 +872,6 @@ describe("Anthropic raw SSE parsing", () => {
     });
   });
 
-  it("releases the reader at message_stop without requiring another read or EOF", async () => {
-    const chunk = await createSseResponse(minimalAnthropicEvents).text();
-    let reads = 0;
-    let cancelled = false;
-    const body = new ReadableStream<Uint8Array>(
-      {
-        pull(controller) {
-          if (++reads === 1) controller.enqueue(new TextEncoder().encode(`${chunk}\n`));
-          else controller.error(new Error("Unexpected read after message_stop"));
-        },
-        cancel() {
-          cancelled = true;
-        },
-      },
-      { highWaterMark: 0 },
-    );
-    const stream = streamAnthropic(getModel(), normalizeContext({ messages: [] }), {
-      client: createFakeAnthropicClient(new Response(body)),
-    });
-    expect((await stream.result()).stopReason).toBe("stop");
-    expect(reads).toBe(1);
-    expect(cancelled).toBe(true);
-    expect(body.locked).toBe(false);
-  });
-
   it.each([
     ["message_stop", "stop"],
     ["provider error", "error"],
@@ -910,11 +885,13 @@ describe("Anthropic raw SSE parsing", () => {
       mode === "provider error"
         ? 'event: error\ndata: {"error":{"message":"provider failed"}}\n\n'
         : `${await createSseResponse(minimalAnthropicEvents).text()}\n`;
+    let reads = 0;
     let cancellations = 0;
     const body = new ReadableStream<Uint8Array>(
       {
         pull(controller) {
-          if (mode === "abort during read") abort.abort();
+          if (++reads > 1) controller.error(new Error("Unexpected read after terminal event"));
+          else if (mode === "abort during read") abort.abort();
           else controller.enqueue(new TextEncoder().encode(chunk));
         },
         async cancel() {
@@ -939,6 +916,7 @@ describe("Anthropic raw SSE parsing", () => {
       expect(early?.stopReason).toBe(reason);
       if (reason === "error") expect(early?.errorMessage).toContain("provider failed");
       expect(body.locked).toBe(false);
+      expect(reads).toBe(mode === "abort before read" ? 0 : 1);
       expect(cancellations).toBe(1);
     } finally {
       release.resolve();

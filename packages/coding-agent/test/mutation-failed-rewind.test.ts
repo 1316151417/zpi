@@ -85,7 +85,11 @@ test.each([0, 65539])("a verified %i-byte prefix remains recoverable", async (le
     content: `${partial}more`,
   });
   expect(result.isError).toBe(true);
+  expect(result.content).toMatchObject([{ text: expect.stringContaining("disk full") }]);
+  expect(await readFile(path, "utf8")).toBe(partial);
   const { fileChange } = result.details as unknown as { fileChange: snapshots.FileChange };
+  expect(fileChange.failed).toBe(true);
+  expect(await readFile(fileChange.beforeFile as string, "utf8")).toBe("before");
   expect(await readFile(fileChange.afterFile as string, "utf8")).toBe(partial);
   const plan = await planFileRewind([fileChange]);
   expect(plan.conflicts).toEqual([]);

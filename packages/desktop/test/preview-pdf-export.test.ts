@@ -130,51 +130,39 @@ test("blocks concurrent export while the dialog is open and recovers from write 
   expect(await native.exporter.print("session-a")).toEqual(data);
 });
 
-test.each(["existing", "new"] as const)(
-  "a partial write leaves the %s PDF destination untouched",
-  async (kind) => {
-    const { dir, chosen, native, save } = await destination();
-    if (kind === "existing") await writeFile(chosen, "original document");
-    native.write.mockImplementationOnce(async (file, bytes) => {
-      await writeFile(file, bytes.subarray(0, 8));
-      throw new Error("disk full");
-    });
-    await expect(save()).rejects.toThrow("disk full");
-    expect(await readdir(dir)).toEqual(kind === "existing" ? ["chosen.pdf"] : []);
-    if (kind === "existing") expect(await readFile(chosen, "utf8")).toBe("original document");
-    await expect(save()).resolves.toEqual({ canceled: false, path: chosen });
-    expect(await readFile(chosen)).toEqual(Buffer.from(pdf()));
-  },
-);
-
-test("a short successful write is not published", async () => {
+test.each([
+  { error: "disk full", existing: false },
+  { error: "short write", existing: true },
+])("a partial PDF is never published after a $error", async ({ error, existing }) => {
   const { dir, chosen, native, save } = await destination();
-  await writeFile(chosen, "original document");
-  native.write.mockImplementationOnce(async (file, bytes) => writeFile(file, bytes.subarray(0, 8)));
-  await expect(save()).rejects.toThrow();
-  expect(await readFile(chosen, "utf8")).toBe("original document");
-  expect(await readdir(dir)).toEqual(["chosen.pdf"]);
+  if (existing) await writeFile(chosen, "original");
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await writeFile(file, bytes.subarray(0, 8));
+    if (error === "disk full") throw new Error(error);
+  });
+  await expect(save()).rejects.toThrow(error === "disk full" ? error : "临时文件");
+  expect(await readdir(dir)).toEqual(existing ? ["chosen.pdf"] : []);
+  if (existing) expect(await readFile(chosen, "utf8")).toBe("original");
+  await expect(save()).resolves.toEqual({ canceled: false, path: chosen });
+  expect(await readFile(chosen)).toEqual(Buffer.from(pdf()));
 });
 
-test.each(["existing", "new"])(
-  "rejects a same-size staged change beyond the first chunk for the %s PDF",
-  async (kind) => {
-    const { dir, chosen, native, save } = await destination();
-    if (kind === "existing") await writeFile(chosen, "original");
-    const data = new Uint8Array(256 * 1024 + 17);
-    data.set(pdf());
-    native.print.mockResolvedValue(data);
-    native.write.mockImplementationOnce(async (file, bytes) => {
-      await file.writeFile(bytes);
-      await file.write(Uint8Array.of(88), 0, 1, bytes.byteLength - 1);
-    });
-    await expect(save()).rejects.toThrow("临时文件");
-    expect(await readdir(dir)).toEqual(kind === "existing" ? ["chosen.pdf"] : []);
-    if (kind === "existing") expect(await readFile(chosen, "utf8")).toBe("original");
-    await expect(save()).resolves.toEqual({ canceled: false, path: chosen });
-    expect((await readFile(chosen)).equals(data)).toBe(true);
-  },
-);
+test("rejects a same-size staged change beyond the first chunk before replacing the PDF", async () => {
+  const { dir, chosen, native, save } = await destination();
+  await writeFile(chosen, "original");
+  const data = new Uint8Array(256 * 1024 + 17);
+  data.set(pdf());
+  native.print.mockResolvedValue(data);
+  native.write.mockImplementationOnce(async (file, bytes) => {
+    await file.writeFile(bytes);
+    await file.write(Uint8Array.of(88), 0, 1, bytes.byteLength - 1);
+  });
+  await expect(save()).rejects.toThrow("临时文件");
+  expect(await readdir(dir)).toEqual(["chosen.pdf"]);
+  expect(await readFile(chosen, "utf8")).toBe("original");
+  await expect(save()).resolves.toEqual({ canceled: false, path: chosen });
+  expect((await readFile(chosen)).equals(data)).toBe(true);
+});
 
 test("an in-place change when closing the verified PDF still blocks publication", async () => {
   const { dir, chosen, native, save } = await destination();

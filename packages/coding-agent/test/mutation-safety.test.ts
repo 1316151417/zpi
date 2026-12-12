@@ -52,28 +52,6 @@ test("cancelling while observing an overwrite leaves the original file untouched
   expect(await readFile(path, "utf8")).toBe("retry");
 });
 
-test("an edit records its validated bytes without a separate unchecked read before writing", async () => {
-  const cwd = await temp();
-  const path = join(cwd, "source.txt");
-  await writeFile(path, "before");
-  const read = files.readRegularFile;
-  let beforeReads = 0;
-  vi.spyOn(files, "readRegularFile").mockImplementation(async (target) => {
-    const snapshot = await read(target);
-    if (snapshot.bytes.toString() === "before" && ++beforeReads > 2) {
-      // An external write between conflict validation and an additional preimage read.
-      await writeFile(target, "external");
-      return read(target);
-    }
-    return snapshot;
-  });
-  const result = await createEditTool(cwd, join(cwd, "snapshots")).execute("edit", { path, edits });
-  const { fileChange } = result.details as unknown as { fileChange: snapshots.FileChange };
-  expect(await readFile(fileChange.beforeFile as string, "utf8")).toBe("before");
-  expect(beforeReads).toBe(2);
-  expect(await readFile(path, "utf8")).toBe("after");
-});
-
 test("a user's save during the edit still fails the final conflict check", async () => {
   const cwd = await temp();
   const path = join(cwd, "source.txt");
@@ -88,22 +66,6 @@ test("a user's save during the edit still fails the final conflict check", async
     "File changed while preparing edits",
   );
   expect(await readFile(path, "utf8")).toBe("external");
-});
-
-test("a failed write records the partial file even when the requested bytes were different", async () => {
-  const cwd = await temp();
-  const path = join(cwd, "source.txt");
-  await writeFile(path, "partial");
-  const change = await snapshots.recordFileChange(
-    path,
-    "write",
-    Buffer.from("before"),
-    join(cwd, "snapshots"),
-    true,
-    Buffer.from("partial and more"),
-  );
-  expect(change?.failed).toBe(true);
-  expect(await readFile(change?.afterFile as string, "utf8")).toBe("partial");
 });
 
 test.each(["edit", "write"])(
@@ -125,6 +87,7 @@ test.each(["edit", "write"])(
         : await createWriteTool(cwd, output).execute(kind, { path, content: "after" });
     const { fileChange } = result.details as unknown as { fileChange: snapshots.FileChange };
     expect(await readFile(path, "utf8")).toBe("external");
+    expect(await readFile(fileChange.beforeFile as string, "utf8")).toBe("before");
     expect(await readFile(fileChange.afterFile as string, "utf8")).toBe("after");
     expect(await planFileRewind([fileChange])).toMatchObject({
       files: [],

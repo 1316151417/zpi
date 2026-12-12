@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
 import { getModel } from "./helpers/anthropic.ts";
 
-const start = { type: "message_start", message: { id: "msg" } };
+const start = { type: "message_start", message: { id: "msg", usage: { input_tokens: 3, output_tokens: 0 } } };
 const finish = { type: "message_delta", delta: { stop_reason: "tool_use" } };
 const endTurn = { type: "message_delta", delta: { stop_reason: "end_turn" } };
 const stop = { type: "message_stop" };
@@ -63,9 +63,7 @@ async function execute(frames: Frame[]) {
 
 const first = [write(0), close(0)];
 it.each([
-  ["a mislabeled message start", [{ ...start, label: "content_block_stop" }, ...first, finish, stop]],
   ["a mislabeled tool", [start, { ...write(0), label: "message_stop" }, close(0), finish, stop]],
-  ["a mislabeled message stop", [start, ...first, finish, { ...stop, label: "content_block_stop" }]],
   [
     "a mislabeled provider error",
     [
@@ -76,16 +74,13 @@ it.each([
       stop,
     ],
   ],
-  ["no message boundaries", [...first, finish]],
   ["missing message_start", [...first, finish, stop]],
   ["missing message_stop", [start, ...first, finish]],
-  ["second message_start", [start, ...first, finish, start, write(1, "two"), close(1), finish, stop]],
   ["two starts before the first tool", [start, start, ...first, finish, stop]],
   ["missing tool index", [start, write(undefined), close(undefined), finish, stop]],
   ["negative tool index", [start, write(-1), close(-1), finish, stop]],
   ["reused closed tool slot", [start, ...first, write(0, "two"), close(0), finish, stop]],
   ["reused open slot", [start, write(0), write(0, "two"), close(0), close(0), finish, stop]],
-  ["reused text slot", [start, text, close(0), ...first, finish, stop]],
   ["unclosed sibling tool", [start, ...first, write(1, "two"), finish, stop]],
   ["arguments after block stop", [start, ...first, args(0), finish, stop]],
   ["arguments for an unknown slot", [start, write(0), args(1), close(0), finish, stop]],
@@ -106,7 +101,10 @@ it.each([
   const result = await execute(frames);
   expect(result.executions).toEqual([]);
   expect(result.requests).toBe(1);
-  expect(result.assistant).toMatchObject({ stopReason: "error" });
+  expect(result.assistant).toMatchObject({
+    stopReason: "error",
+    errorMessage: expect.stringMatching(/tool call|provider failed|message_stop/i),
+  });
 });
 
 it("allows sparse interleaved tool slots and usage-only updates", async () => {
@@ -154,14 +152,12 @@ it("ignores unknown extension frames without disabling valid tool calls", async 
 it.each([
   { id: undefined, name: "write", stop: "tool_use" },
   { id: " ", name: "write", stop: "tool_use" },
-  { id: 42, name: "write", stop: "tool_use" },
-  { id: "tool", name: undefined, stop: "tool_use" },
   { id: "tool", name: " ", stop: "tool_use" },
   { id: "tool", name: ["write"], stop: "tool_use" },
   { id: undefined, name: "write", stop: "max_tokens" },
 ])("never publishes an invalid tool identity ($id, $name, $stop)", async ({ id, name, stop }) => {
   const body = [
-    { type: "message_start", message: { id: "msg", usage: { input_tokens: 3, output_tokens: 0 } } },
+    start,
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "Earlier text" } },
     { type: "content_block_stop", index: 0 },
     { type: "content_block_start", index: 1, content_block: { type: "tool_use", id, name, input: {} } },

@@ -1,6 +1,17 @@
 import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
-import { link, lstat, open, readFile, realpath, rename, symlink, unlink, writeFile } from "node:fs/promises";
+import {
+  link,
+  lstat,
+  open,
+  readFile,
+  realpath,
+  rename,
+  symlink,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -43,41 +54,68 @@ async function onWriteOpen(path: string, action: () => Promise<void>) {
   return once;
 }
 
-for (const replacement of ["symlink", "fifo", "hard link"]) {
-  test.skipIf(process.platform === "win32").each(kinds)(
-    `%s rejects a last-moment ${replacement} replacement`,
-    async (kind) => {
-      const cwd = await realpath(await temp());
-      const path = join(cwd, "target"),
-        other = join(cwd, "other"),
-        pipe = join(cwd, "pipe");
-      await writeFile(path, "before");
-      await writeFile(other, "external");
-      // Holding a reader makes the pre-fix write complete without blocking the test worker.
-      if (replacement === "fifo") expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
-      const reader =
-        replacement === "fifo" ? await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK) : undefined;
-      try {
-        const swap = await onWriteOpen(path, async () => {
-          await unlink(path);
-          if (reader) await rename(pipe, path);
-          else if (replacement === "symlink") await symlink(other, path);
-          else await link(other, path);
-        });
-        await expect(run(kind, cwd, path)).rejects.toThrow(/regular file|target changed/i);
-        expect(swap).toHaveBeenCalledOnce();
-        expect(await readFile(other, "utf8")).toBe("external");
-        if (reader) {
-          expect((await lstat(path)).isFIFO()).toBe(true);
-          expect((await reader.read(Buffer.alloc(16))).bytesRead).toBe(0);
-        } else if (replacement === "symlink") expect((await lstat(path)).isSymbolicLink()).toBe(true);
-        else expect((await lstat(path)).ino).toBe((await lstat(other)).ino);
-      } finally {
-        await reader?.close();
-      }
-    },
-  );
-}
+// The observed and standalone tools open with different access modes.
+test.skipIf(process.platform === "win32").each([
+  ["write", "symlink"],
+  ["edit definition", "symlink"],
+  ["edit", "fifo"],
+  ["write definition", "fifo"],
+  ["write", "hard link"],
+  ["edit definition", "hard link"],
+])("%s rejects a last-moment %s replacement", async (kind, replacement) => {
+  const cwd = await realpath(await temp());
+  const path = join(cwd, "target"),
+    other = join(cwd, "other"),
+    pipe = join(cwd, "pipe");
+  await writeFile(path, "before");
+  await writeFile(other, "external");
+  // Holding a reader makes the pre-fix write complete without blocking the test worker.
+  if (replacement === "fifo") expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+  const reader =
+    replacement === "fifo" ? await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK) : undefined;
+  try {
+    const swap = await onWriteOpen(path, async () => {
+      await unlink(path);
+      if (reader) await rename(pipe, path);
+      else if (replacement === "symlink") await symlink(other, path);
+      else await link(other, path);
+    });
+    await expect(run(kind, cwd, path)).rejects.toThrow(/regular file|target changed/i);
+    expect(swap).toHaveBeenCalledOnce();
+    expect(await readFile(other, "utf8")).toBe("external");
+    if (reader) {
+      expect((await lstat(path)).isFIFO()).toBe(true);
+      expect((await reader.read(Buffer.alloc(16))).bytesRead).toBe(0);
+    } else if (replacement === "symlink") expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    else expect((await lstat(path)).ino).toBe((await lstat(other)).ino);
+  } finally {
+    await reader?.close();
+  }
+});
+
+test.each([
+  ["write", "replacement"],
+  ["edit", "same-size save"],
+  ...kinds.map((kind) => [kind, "timestamp-preserving save"]),
+])("%s rejects a %s before opening the file", async (kind, action) => {
+  const cwd = await realpath(await temp());
+  const path = join(cwd, "file");
+  await writeFile(path, "before");
+  await utimes(path, 1, 1);
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  await onWriteOpen(path, async () => {
+    if (action === "replacement") {
+      const other = join(cwd, "other");
+      await fs.writeFile(other, "edited");
+      await rename(other, path);
+    } else {
+      await fs.writeFile(path, "edited");
+      if (action === "timestamp-preserving save") await utimes(path, 1, 1);
+    }
+  });
+  await expect(run(kind, cwd, path)).rejects.toThrow(/target changed/i);
+  expect(await readFile(path, "utf8")).toBe("edited");
+});
 
 test.each(kinds)("%s keeps an existing hard link intact if cancelled during open", async (kind) => {
   const cwd = await realpath(await temp());
@@ -115,28 +153,4 @@ test("an exclusively created file is finished and recorded when stop arrives dur
   expect(abort).toHaveBeenCalledOnce();
   expect(result.details).toMatchObject({ fileChange: { path, operation: "created" } });
   expect(await readFile(path, "utf8")).toBe("after");
-});
-
-test("a failure after truncation records the actual partial bytes", async () => {
-  const cwd = await realpath(await temp());
-  const path = join(cwd, "file");
-  await writeFile(path, "before");
-  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-  vi.mocked(writeFile).mockImplementationOnce(async (file) => {
-    await fs.writeFile(file, "partial");
-    throw new Error("disk full");
-  });
-  const result = await createWriteTool(cwd, join(cwd, "snapshots")).execute("partial", {
-    path,
-    content: "partial and more",
-  });
-  expect(result.isError).toBe(true);
-  expect(result.content).toMatchObject([{ text: expect.stringContaining("disk full") }]);
-  const { fileChange } = result.details as {
-    fileChange: { beforeFile: string; afterFile: string; failed: boolean };
-  };
-  expect(fileChange.failed).toBe(true);
-  expect(await readFile(fileChange.beforeFile, "utf8")).toBe("before");
-  expect(await readFile(path, "utf8")).toBe("partial");
-  expect(await readFile(fileChange.afterFile, "utf8")).toBe("partial");
 });

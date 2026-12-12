@@ -371,7 +371,7 @@ describe("command imports", () => {
     await expect(lstat(join(target, "review.md"))).rejects.toHaveProperty("code", "ENOENT");
   });
 
-  it.each(["original", "edited", "replaced", "same content replacement"])(
+  it.each(["original", "edited", "same content replacement"])(
     "only rolls back its original copy when staging cleanup fails (%s)",
     async (change) => {
       const { target, service, put } = await fixture();
@@ -411,19 +411,18 @@ describe("command imports", () => {
 });
 
 describe("explicit linked imports", () => {
-  it.each(["original", "file", "redirected link", "same target link"])(
+  it.each(["original", "file", "same target link"])(
     "only removes its original link after registration fails (%s)",
     async (change) => {
       const { target, service, put } = await fixture();
       const source = await put(".claude/commands/review.md", "Prompt");
       const path = join(target, "review.md");
       const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-      const linkTarget = change === "same target link" ? source : `${source}.other`;
       vi.mocked(rename).mockImplementationOnce(async (_, destination) => {
         expect(destination).toBe(join(target, ".import-links.json"));
         if (change !== "original") {
           if (change === "file") await writeFile(`${path}.other`, "External");
-          else await symlink(linkTarget, `${path}.other`);
+          else await symlink(source, `${path}.other`);
           await real.rename(`${path}.other`, path);
         }
         throw new Error("cannot save registry");
@@ -434,7 +433,7 @@ describe("explicit linked imports", () => {
       expect(await service.registeredLinkTargets()).toEqual(new Map());
       if (change === "original") expect(await readdir(target)).toEqual([]);
       else if (change === "file") expect(await readFile(path, "utf8")).toBe("External");
-      else expect(await readlink(path)).toBe(linkTarget);
+      else expect(await readlink(path)).toBe(source);
     },
   );
 

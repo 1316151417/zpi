@@ -229,36 +229,27 @@ test("an active borrowed query can interrupt its own model request", async () =>
   expect(zpi.session.isIdle).toBe(true);
 });
 
-test("a throwing task unsubscriber does not skip host cleanup after early return", async () => {
-  const zpi = await host(async () => reply("unused"));
-  const flush = vi.spyOn(zpi.sessionManager, "flushAsync");
-  const unsubscribe = vi.fn(() => {
-    throw new Error("host unsubscribe failed");
-  });
-  const response = query({
-    prompt: "unused",
-    options: { zpi: { ...zpi, taskControl: { stopTask: async () => {}, subscribe: () => unsubscribe } } },
-  });
-  await response.getContextUsage();
-  flush.mockRejectedValueOnce(new Error("later cleanup error"));
-  await expect(response.return()).rejects.toThrow("host unsubscribe failed");
-  expect(unsubscribe).toHaveBeenCalledOnce();
-  expect(flush).toHaveBeenCalledOnce();
-  expect(await response.next()).toMatchObject({ done: true });
-  expect(zpi.session.isIdle).toBe(true);
-});
-
-test("iterator completion reports a failing host cleanup once and settles", async () => {
-  const zpi = await host(async () => reply("done"));
-  const unsubscribe = vi.fn(() => {
-    throw new Error("host unsubscribe failed");
-  });
-  const response = query({
-    prompt: "finish",
-    options: { zpi: { ...zpi, taskControl: { stopTask: async () => {}, subscribe: () => unsubscribe } } },
-  });
-  await expect(collect(response)).rejects.toThrow("host unsubscribe failed");
-  expect(unsubscribe).toHaveBeenCalledOnce();
-  expect(await response.next()).toMatchObject({ done: true });
-  expect(zpi.session.isIdle).toBe(true);
-});
+test.each(["early return", "completion"])(
+  "a failing task unsubscriber is reported once and still releases the host on %s",
+  async (mode) => {
+    const zpi = await host(async () => reply("done"));
+    const unsubscribe = vi.fn(() => {
+      throw new Error("host unsubscribe failed");
+    });
+    const response = query({
+      prompt: "finish",
+      options: { zpi: { ...zpi, taskControl: { stopTask: async () => {}, subscribe: () => unsubscribe } } },
+    });
+    if (mode === "early return") {
+      await response.getContextUsage();
+      const flush = vi
+        .spyOn(zpi.sessionManager, "flushAsync")
+        .mockRejectedValueOnce(new Error("later cleanup error"));
+      await expect(response.return()).rejects.toThrow("host unsubscribe failed");
+      expect(flush).toHaveBeenCalledOnce();
+    } else await expect(collect(response)).rejects.toThrow("host unsubscribe failed");
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(await response.next()).toMatchObject({ done: true });
+    expect(zpi.session.isIdle).toBe(true);
+  },
+);

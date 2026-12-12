@@ -394,58 +394,30 @@ function editText(editor: HTMLElement, text: string) {
   editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
 }
 
-it.each([
-  { paths: undefined, kept: undefined, scans: 0 },
-  { paths: ["/legacy.ts"], kept: ["/legacy.ts"], scans: 0 },
-  {
-    paths: ["/keep.ts", "/other/keep.ts", "/gone.ts", "/legacy.ts", "/other/legacy.ts", "/example.ts"],
-    kept: ["/keep.ts", "/legacy.ts"],
-    scans: 1,
-  },
-])("rechecks reference warnings for $paths in $scans parses", async ({ paths, kept, scans }) => {
+it("updates reference warnings once per edit, keeping independent files and unrelated notices", () => {
   const drafts = new ComposerDraftStore();
   const warning = (path: string) => `引用已失效，原文已保留：${path}`;
-  drafts.set("references", {
-    text: "[keep](/keep.ts) [other](/other/keep.ts) [gone](/gone.ts) [legacy](/other/legacy.ts) [example](/example.ts)",
-    fileReferences: ["/legacy.ts"],
-    attachments: [],
-    pending: 0,
-    warnings: paths?.map(warning),
-  });
-  await act(async () =>
-    root.render(
-      createElement(ChatComposer, {
-        sessionId: "references",
-        busy: false,
-        draftStorage: drafts,
-        onSubmit: async () => {},
-        onStop() {},
-      }),
-    ),
-  );
-  const parse = vi.spyOn(composerInput, "parseMentions");
-  await act(async () => {
-    editText(element(".mention-editor"), "[keep](/keep.ts) `[example](/example.ts)`");
-    // Count only the input handler, before the editor renders its chips.
-    expect(parse).toHaveBeenCalledTimes(scans);
-  });
-  expect(drafts.get("references")?.warnings).toEqual(kept?.map(warning));
-});
-
-it("removing an independent reference clears only its warning", () => {
-  const drafts = new ComposerDraftStore();
-  const keep = "引用已失效，原文已保留：/keep.ts";
   const notice = "其他草稿提示";
   const draft = {
-    text: "[keep](/keep.ts)",
-    fileReferences: ["/other/keep.ts"],
-    warnings: [keep, "引用已失效，原文已保留：/other/keep.ts", notice],
+    text: "[keep](/keep.ts) [other](/other/keep.ts) [gone](/gone.ts) [example](/example.ts)",
+    fileReferences: ["/legacy.ts"],
+    warnings: [
+      notice,
+      ...["/keep.ts", "/other/keep.ts", "/gone.ts", "/legacy.ts", "/example.ts"].map(warning),
+    ],
     attachments: [],
     pending: 0,
   };
   drafts.set("references", draft);
-  drafts.set("references", { ...draft, fileReferences: [] });
-  expect(drafts.get("references")?.warnings).toEqual([keep, notice]);
+  const parse = vi.spyOn(composerInput, "parseMentions");
+  drafts.set("references", { ...draft, text: "[keep](/keep.ts) `[example](/example.ts)`" });
+  const edited = drafts.get("references");
+  if (!edited) throw new Error("Missing draft");
+  expect(edited.warnings).toEqual([notice, warning("/keep.ts"), warning("/legacy.ts")]);
+  // Editing a long draft should not rescan the whole text for each warning.
+  expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
+  drafts.set("references", { ...edited, fileReferences: [] });
+  expect(drafts.get("references")?.warnings).toEqual([notice, warning("/keep.ts")]);
 });
 
 it("deleting restored mentions cannot send a hidden path and undo restores each reference once", async () => {
@@ -582,7 +554,7 @@ it("undo and redo after switching tasks only use the selected draft's edits", as
   expect(drafts.get("empty")?.text).toBe("");
 });
 
-it.each(["remount", "references", "files", "deleted", "failed", "question"])(
+it.each(["remount", "files", "deleted", "failed", "question"])(
   "keeps a queue withdrawal scoped to its draft through %s",
   async (mode) => {
     const store = await import("../src/renderer/store.ts");
@@ -716,47 +688,7 @@ it.each(["remount", "references", "files", "deleted", "failed", "question"])(
   },
 );
 
-it("allows editing the next message through a remount while a normal send is pending", async () => {
-  const drafts = new ComposerDraftStore();
-  const id = "waiting";
-  drafts.set(id, { text: "sending", attachments: [], fileReferences: [], pending: 0 });
-  const accepted = Promise.withResolvers<void>();
-  const submit = vi.fn(() => accepted.promise);
-  const show = () =>
-    act(async () =>
-      root.render(
-        createElement(ChatComposer, {
-          sessionId: id,
-          busy: false,
-          draftStorage: drafts,
-          onSubmit: submit,
-          onStop() {},
-        }),
-      ),
-    );
-  const send = () =>
-    act(async () => {
-      element(".mention-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-  try {
-    await show();
-    await send();
-    await act(async () => root.render(null));
-    await show();
-    expect(element(".mention-editor").getAttribute("contenteditable")).toBe("true");
-    await act(async () => editText(element(".mention-editor"), "next"));
-    await send();
-    expect(submit).toHaveBeenCalledOnce();
-  } finally {
-    await act(async () => accepted.resolve());
-  }
-  expect(drafts.get(id)?.text).toBe("next");
-  await send();
-  expect(submit).toHaveBeenCalledTimes(2);
-  expect(drafts.get(id)?.text).toBe("");
-});
-
-it("a pending send only locks its own task across switches", async () => {
+it("a pending send prevents duplicate submission across task switches and remounts but allows editing", async () => {
   const drafts = new ComposerDraftStore();
   for (const id of ["A", "B"]) drafts.set(id, { text: id, attachments: [], fileReferences: [], pending: 0 });
   const accepted = Promise.withResolvers<void>();
@@ -784,12 +716,21 @@ it("a pending send only locks its own task across switches", async () => {
     await submit("A");
     await submit("B");
     await submit("A");
-    expect(send.mock.calls.map(([text]) => text)).toEqual(["A", "B"]);
     expect(drafts.get("B")?.text).toBe("");
     expect(drafts.get("A")?.text).toBe("A");
+    await act(async () => root.render(null));
+    await submit("A");
+    const editor = element(".mention-editor");
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+    await act(async () => editText(editor, "next"));
+    await submit("A");
+    expect(send.mock.calls.map(([text]) => text)).toEqual(["A", "B"]);
   } finally {
     await act(async () => accepted.resolve());
   }
+  expect(drafts.get("A")?.text).toBe("next");
+  await submit("A");
+  expect(send.mock.calls.map(([text]) => text)).toEqual(["A", "B", "next"]);
   expect(drafts.get("A")?.text).toBe("");
 });
 

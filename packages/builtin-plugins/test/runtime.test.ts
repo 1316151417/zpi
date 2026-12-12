@@ -331,27 +331,33 @@ const bashResult = {
   result: "Build finished",
 };
 
+async function runningChild(status: "interrupted" | "running") {
+  const context = await fixture();
+  const { runtime, records } = context;
+  records.set("child", { id: "child", parentSessionId: "owner", projectId: null, title: "Child" });
+  runtime.collaboration.restore({
+    agentId: "agent",
+    childSessionId: "child",
+    parentSessionId: "owner",
+    parentToolCallId: "tool",
+    agentType: "Explore",
+    description: "Explore",
+    color: "blue",
+    background: true,
+    status,
+    startedAt: 1,
+    modelLabel: "model",
+    totalToolUseCount: 0,
+    totalTokens: 0,
+  });
+  runtime.collaboration.update("agent", { status: "running" });
+  return context;
+}
+
 test.each(["active stop", "handoff stop", "normal handoff"])(
   "unconsumed SendMessage guidance respects %s without discarding task results",
   async (mode) => {
-    const { runtime, ports, records, directory } = await fixture();
-    records.set("child", { id: "child", parentSessionId: "owner", projectId: null, title: "Child" });
-    runtime.collaboration.restore({
-      agentId: "agent",
-      childSessionId: "child",
-      parentSessionId: "owner",
-      parentToolCallId: "tool",
-      agentType: "Explore",
-      description: "Explore",
-      color: "blue",
-      background: true,
-      status: "interrupted",
-      startedAt: 1,
-      modelLabel: "model",
-      totalToolUseCount: 0,
-      totalTokens: 0,
-    });
-    runtime.collaboration.update("agent", { status: "running" });
+    const { runtime, ports, directory } = await runningChild("interrupted");
     const turn = { runId: "preparing", done: Promise.resolve(), aborted: false };
     const active = vi
       .spyOn(ports.sessions, "active")
@@ -432,32 +438,14 @@ test("a Bash wake that never accepted its input cannot feed or reschedule itself
 
 const handoffs = ["running", "aborted", "superseded", "active", "resumed"];
 test.each(handoffs)("a Bash continuation respects the %s child at handoff", async (state) => {
-  const { runtime, ports, records, directory } = await fixture();
-  records.set("child", { id: "child", parentSessionId: "owner", projectId: null, title: "Child" });
-  const task = {
-    agentId: "agent",
-    childSessionId: "child",
-    parentSessionId: "owner",
-    parentToolCallId: "tool",
-    agentType: "Explore",
-    description: "Explore",
-    color: "blue",
-    background: true,
-    status: "running" as const,
-    startedAt: 1,
-    modelLabel: "model",
-    totalToolUseCount: 0,
-    totalTokens: 0,
-  };
-  runtime.collaboration.restore(task);
-  runtime.collaboration.update(task.agentId, { status: "running" });
+  const { runtime, ports, directory } = await runningChild("running");
   const turn = { runId: "child-turn", done: Promise.resolve() };
   const active = vi.spyOn(ports.sessions, "active").mockReturnValue(turn);
   await runtime.inbox.deliver({ ...bashResult, parentSessionId: "child" }, undefined, true);
   const continuation = runtime.settle("child", turn, { status: "completed", endedAt: 2 }, String);
   expect(continuation?.childAgentId).toBe("agent");
   active.mockReturnValue(undefined);
-  if (state === "aborted") runtime.collaboration.update(task.agentId, { status: "aborted" });
+  if (state === "aborted") runtime.collaboration.update("agent", { status: "aborted" });
   const replacement = { runId: "next", done: Promise.resolve() };
   const newer =
     state === "superseded"
@@ -465,7 +453,7 @@ test.each(handoffs)("a Bash continuation respects the %s child at handoff", asyn
       : undefined;
   if (state === "active") active.mockReturnValue(replacement);
   if (state === "resumed")
-    runtime.collaboration.update(task.agentId, { outputFile: join(directory, "next-output") });
+    runtime.collaboration.update("agent", { outputFile: join(directory, "next-output") });
   if (state === "active" || state === "resumed") vi.spyOn(ports.sessions, "blocked").mockReturnValue(true);
   runtime.continueRun("child", continuation);
   if (state !== "running") expect(ports.sessions.run).not.toHaveBeenCalled();

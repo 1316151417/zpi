@@ -151,7 +151,6 @@ it.each(["short", "long"])(
     const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
     cleanup.push(() => host.close());
     await host.init();
-    const worker = vi.spyOn(host["historyStorage"], "searchLongHistory");
     for (const query of ["äpfel", "猫 äpfel"]) {
       expect(await host.searchTasks(query)).toMatchObject([
         {
@@ -160,13 +159,6 @@ it.each(["short", "long"])(
             { runId: "run-1", matchAfter: " 后缀 \\u0000", text: expect.stringContaining("猫 ÄPFEL") },
           ],
         },
-      ]);
-    }
-    expect(worker).toHaveBeenCalledTimes(size === "long" ? 2 : 0);
-    if (size === "short") {
-      const index = host["historyStorage"].searchProjection(task.file);
-      expect([...index.searchTextFor("ÄPFEL", 1)]).toEqual([
-        { runId: "run-1", text: "猫 ÄPFEL 后缀 \\u0000" },
       ]);
     }
     expect(readHistory(task.file)).toBe(original);

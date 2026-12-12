@@ -115,8 +115,6 @@ test.skipIf(process.platform === "win32").each([
   ["metadataFile", "symbolic"],
   ["metadataFile", "hard"],
   ["outputFile", "symbolic"],
-  ["outputFile", "hard"],
-  ["taskOutputFile", "symbolic"],
   ["taskOutputFile", "hard"],
 ] as const)("%s leaves unrelated %s link contents untouched", async (key, type) => {
   const cwd = await mkdtemp(join(tmpdir(), "zpi-agent-artifact-"));

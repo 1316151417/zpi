@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { emptyAssistant, normalizeContext } from "@zpi-dev/ai";
+import { emptyAssistant } from "@zpi-dev/ai";
 import { SessionManager, sessionDatabase, withTransaction } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
@@ -11,19 +11,9 @@ import { storedRows } from "../../coding-agent/test/helpers/session-database.ts"
 import { directory } from "../../coding-agent/test/helpers/session-fixture.ts";
 import { HistoryIndex } from "../src/main/history-index.ts";
 
-it.each([
-  "custom",
-  "admitted",
-  "assistant",
-  "multipart",
-  "start",
-  "replace",
-  "resume",
-  "compact",
-  "fail",
-  "snapshot",
-  "late tool",
-] as const)(
+// The native store tests cover delegated step, compaction and prompt snapshot writes.
+// Exercise operations that can also affect the desktop projection or queue here.
+it.each(["custom", "admitted", "assistant", "multipart", "replace", "resume", "fail", "late tool"] as const)(
   "guards the history index's first %s transaction against a concurrent native writer",
   async (operation) => {
     const dir = await directory();
@@ -63,12 +53,9 @@ it.each([
         admitted: () => reader.appendMessage(pending),
         assistant: () => reader.appendMessage(message),
         multipart: () => reader.appendMessage({ ...input, content: [{ type: "text", text: "second" }] }),
-        start: () => reader.beginAssistantStep(emptyAssistant(model)),
         replace: () => reader.replaceEntriesAsync([]),
         resume: () => reader.discardResumedInputs(),
-        compact: () => reader.beginCompaction("second", "manual"),
         fail: () => reader.failCompaction("first", "interrupted"),
-        snapshot: () => reader.prepareRequest(model, normalizeContext({ messages: [] })),
         "late tool": () =>
           reader.startAssistantTool({ type: "toolCall", id: "late", name: "read", arguments: {} }, 0),
       };

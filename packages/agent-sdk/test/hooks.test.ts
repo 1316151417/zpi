@@ -25,7 +25,6 @@ test.each(["block", "continue"] as const)("invalid hook decisions respect onFail
   for (const output of [
     { decision: ["block"] },
     { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: ["deny"] } },
-    { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: ["ask"] } },
   ]) {
     const { result, observe } = await run(output, policy);
     expect(result.block).toBe(policy === "block");

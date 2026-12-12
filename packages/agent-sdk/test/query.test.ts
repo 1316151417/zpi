@@ -1290,40 +1290,36 @@ test.each(["shared", "hidden"])(
   },
 );
 
-test.each([undefined, "low"] as const)("primary effort respects caller effort %s", async (effort) => {
-  const f = await fixture();
-  const provider = f.options.zpi?.providers?.local;
-  const model = provider?.models?.[0];
-  if (!model) throw new Error("Missing fixture model");
-  await collect({
-    ...f.options,
-    effort,
-    agent: "worker",
-    agents: { worker: { description: "Worker", prompt: "One", effort: "high" } },
-    zpi: {
-      ...f.options.zpi,
-      providers: {
-        local: {
-          ...provider,
-          models: [{ ...model, reasoning: true, compat: { supportsReasoningEffort: true } }],
+test.each([undefined, "low"] as const)(
+  "primary agent inherits the configured model and respects caller effort %s",
+  async (effort) => {
+    const f = await fixture();
+    const provider = f.options.zpi?.providers?.local;
+    const model = provider?.models?.[0];
+    if (!model) throw new Error("Missing fixture model");
+    const messages = await collect({
+      ...f.options,
+      effort,
+      agent: "worker",
+      agents: {
+        worker: { description: "Worker", prompt: "PRIMARY_INSTRUCTIONS", model: "inherit", effort: "high" },
+      },
+      zpi: {
+        ...f.options.zpi,
+        providers: {
+          local: {
+            ...provider,
+            models: [{ ...model, reasoning: true, compat: { supportsReasoningEffort: true } }],
+          },
         },
       },
-    },
-  });
-  expect(f.server.requests[0].reasoning_effort).toBe(effort ?? "high");
-});
-
-test("primary model inherit uses the configured model and its own prompt", async () => {
-  const f = await fixture();
-  const messages = await collect({
-    ...f.options,
-    agent: "worker",
-    agents: { worker: { description: "Worker", prompt: "PRIMARY_INSTRUCTIONS", model: "inherit" } },
-  });
-  expect(messages[0]).toMatchObject({ model: "test" });
-  expect(JSON.stringify(f.server.requests[0].messages)).toContain("PRIMARY_INSTRUCTIONS");
-  expect(result(messages).subtype).toBe("success");
-});
+    });
+    expect(messages[0]).toMatchObject({ model: "test" });
+    expect(JSON.stringify(f.server.requests[0].messages)).toContain("PRIMARY_INSTRUCTIONS");
+    expect(result(messages).subtype).toBe("success");
+    expect(f.server.requests[0].reasoning_effort).toBe(effort ?? "high");
+  },
+);
 
 test("the primary agent name must refer to a registered definition", async () => {
   const f = await fixture();

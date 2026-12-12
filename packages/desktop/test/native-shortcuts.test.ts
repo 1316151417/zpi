@@ -385,7 +385,10 @@ describe("browser navigation lifetime", () => {
     services.action(id, "back");
     current.reject(new Error("current request failed"));
     await Promise.resolve();
-    expect(emit).toHaveBeenCalledOnce();
+    expect(emit).toHaveBeenCalledExactlyOnceWith({
+      type: "browser",
+      state: expect.objectContaining({ error: expect.stringContaining("current request failed") }),
+    });
     const old = Promise.withResolvers<void>();
     content.loadURL.mockReturnValueOnce(old.promise);
     navigate(second);
@@ -411,16 +414,5 @@ describe("browser navigation lifetime", () => {
     await Promise.resolve();
     content.emit("did-fail-load", {}, -105, "old", first, true);
     expect(emit).not.toHaveBeenCalled();
-  });
-
-  it("still reports immediate failures of the latest request without a navigation event", async () => {
-    const { content, emit, navigate } = navigation();
-    content.loadURL.mockRejectedValueOnce(new Error("current request failed"));
-    navigate(first);
-    await Promise.resolve();
-    expect(emit).toHaveBeenCalledExactlyOnceWith({
-      type: "browser",
-      state: expect.objectContaining({ error: expect.stringContaining("current request failed") }),
-    });
   });
 });

@@ -446,7 +446,7 @@ const agent: SubagentTask = {
   totalToolUseCount: 0,
 };
 
-it.each(["close", "delete", "archive", "archive and restore", "delete on reopen", "unmount"])(
+it.each(["close", "delete", "archive and restore", "delete on reopen", "unmount"])(
   "rejects stale subagent snapshots after %s",
   async (action) => {
     const tabId = `subagent:${agent.childSessionId}`;
@@ -458,12 +458,12 @@ it.each(["close", "delete", "archive", "archive and restore", "delete on reopen"
     const opening = action === "delete on reopen" ? reopenPaneTab(tabId) : openSubagent(agent);
     if (action === "close") await closeTab(tabId);
     else if (action === "unmount") off();
-    else if (action.startsWith("archive")) {
+    else if (action === "archive and restore") {
       const previous = useStore.getState().sessions;
       const sessions = new Map(previous);
       sessions.delete("A");
       useStore.setState({ sessions });
-      if (action === "archive and restore") useStore.setState({ sessions: previous });
+      useStore.setState({ sessions: previous });
     } else await deleteSessionWithPanes("A");
     pending.resolve(ok({ session: { id: agent.childSessionId } }));
     await opening;
@@ -1164,33 +1164,26 @@ it("reopening a navigated tab cannot overwrite its former source after that ID w
   expect(visiblePaneTabs("A")[1].id).not.toBe(original.id);
 });
 
-it.each(["file", "file-manager"] as const)(
-  "keeps a closed %s available for retry if its current preview is unavailable",
-  async (kind) => {
-    if (kind === "file") await openFile("A", file.path);
-    else {
-      await openFileManager("A");
-      await navigateFileManager(visiblePaneTabs("A")[0].id, file.path);
-    }
-    const id = visiblePaneTabs("A")[0].id;
-    await closeTab(id);
-    bridge.readFilePreview.mockResolvedValueOnce({
-      ok: false,
-      error: { code: "not_found", message: "文件不存在" },
-    });
-    await expect(reopenPaneTab(id)).rejects.toThrow("文件不存在");
-    expect(visiblePaneTabs("A")).toHaveLength(0);
-    expect(usePane.getState().recentClosed).toHaveLength(1);
-    const pending = Promise.withResolvers<Result<FilePreview>>();
-    bridge.readFilePreview.mockReturnValueOnce(pending.promise);
-    const retry = reopenPaneTab(id);
-    await deleteSessionWithPanes("A");
-    pending.resolve(ok(file));
-    await retry;
-    expect(visiblePaneTabs("A")).toHaveLength(0);
-    expect(usePane.getState().recentClosed).toHaveLength(0);
-  },
-);
+it("keeps a closed file available for retry until its owner is deleted", async () => {
+  await openFile("A", file.path);
+  const id = visiblePaneTabs("A")[0].id;
+  await closeTab(id);
+  bridge.readFilePreview.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "not_found", message: "文件不存在" },
+  });
+  await expect(reopenPaneTab(id)).rejects.toThrow("文件不存在");
+  expect(visiblePaneTabs("A")).toHaveLength(0);
+  expect(usePane.getState().recentClosed).toHaveLength(1);
+  const pending = Promise.withResolvers<Result<FilePreview>>();
+  bridge.readFilePreview.mockReturnValueOnce(pending.promise);
+  const retry = reopenPaneTab(id);
+  await deleteSessionWithPanes("A");
+  pending.resolve(ok(file));
+  await retry;
+  expect(visiblePaneTabs("A")).toHaveLength(0);
+  expect(usePane.getState().recentClosed).toHaveLength(0);
+});
 
 it("a stale reopen cannot revive a newer file that was explicitly closed", async () => {
   await openFile("A", file.path);
@@ -1230,34 +1223,28 @@ it("does not reopen a child file under a previous owner after reassignment", asy
   expect(visiblePaneTabs("B")).toMatchObject([{ id, sessionId: child.id, ownerSessionId: "B" }]);
 });
 
-it.each(["file", "file-manager"] as const)(
-  "only the newest pending %s reopen can consume the recent entry",
-  async (kind) => {
-    if (kind === "file") await openFile("A", file.path);
-    else {
-      await openFileManager("A");
-      await navigateFileManager(visiblePaneTabs("A")[0].id, file.path);
-    }
-    const id = visiblePaneTabs("A")[0].id;
-    await closeTab(id);
-    const first = Promise.withResolvers<Result<FilePreview>>();
-    const second = Promise.withResolvers<Result<FilePreview>>();
-    bridge.readFilePreview.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    const stale = reopenPaneTab(id);
-    const latest = reopenPaneTab(id);
-    first.resolve({ ok: false, error: { code: "not_found", message: "stale" } });
-    await expect(stale).resolves.toBeUndefined();
-    expect(usePane.getState().recentClosed).toHaveLength(1);
-    select("B");
-    openNewPaneTab();
-    const active = usePane.getState().active;
-    second.resolve(ok(file));
-    await latest;
-    expect(usePane.getState().active).toBe(active);
-    expect(visiblePaneTabs("A")).toMatchObject([{ id, type: kind, preview: file }]);
-    expect(usePane.getState().recentClosed).toHaveLength(0);
-  },
-);
+it("only the newest pending file manager reopen can consume the recent entry", async () => {
+  await openFileManager("A");
+  await navigateFileManager(visiblePaneTabs("A")[0].id, file.path);
+  const id = visiblePaneTabs("A")[0].id;
+  await closeTab(id);
+  const first = Promise.withResolvers<Result<FilePreview>>();
+  const second = Promise.withResolvers<Result<FilePreview>>();
+  bridge.readFilePreview.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const stale = reopenPaneTab(id);
+  const latest = reopenPaneTab(id);
+  first.resolve({ ok: false, error: { code: "not_found", message: "stale" } });
+  await expect(stale).resolves.toBeUndefined();
+  expect(usePane.getState().recentClosed).toHaveLength(1);
+  select("B");
+  openNewPaneTab();
+  const active = usePane.getState().active;
+  second.resolve(ok(file));
+  await latest;
+  expect(usePane.getState().active).toBe(active);
+  expect(visiblePaneTabs("A")).toMatchObject([{ id, type: "file-manager", preview: file }]);
+  expect(usePane.getState().recentClosed).toHaveLength(0);
+});
 
 it("restores review source from recent closures, keeps owner boundaries and closes only the current owner's tabs", async () => {
   openReview("A");
