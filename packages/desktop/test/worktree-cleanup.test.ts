@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -322,3 +323,39 @@ it.each(["moved", "occupied"])(
     await expect(lstat(f.tree.path)).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it("preserves new files created while persisting a confirmed archive", async () => {
+  const f = await fixture();
+  const reviewed = join(f.tree.path, "reviewed");
+  const added = join(f.tree.path, "late");
+  await writeFile(reviewed, "listed");
+  const review = await checkWorktreeArchive(f.tree, f.root).catch((error) => {
+    if (error instanceof WorktreeChangesError) return error.review;
+    throw error;
+  });
+  if (!("confirmation" in review)) throw new Error("expected a dirty worktree");
+  expect(review.files).toEqual(["reviewed"]);
+  await expect(
+    removeWorktree(f.tree, f.root, () => writeFileSync(added, "new work"), review.confirmation),
+  ).rejects.toMatchObject({ review: { files: ["late", "reviewed"] } });
+  expect(await readFile(added, "utf8")).toBe("new work");
+  expect(await readFile(reviewed, "utf8")).toBe("listed");
+  expect(await git(f.repository, "worktree", "list", "--porcelain")).toContain(f.tree.path);
+  await expect(
+    git(f.repository, "rev-parse", "--verify", `refs/zpi/archived-worktrees/${f.tree.id}`),
+  ).rejects.toThrow();
+});
+
+it("keeps the checkout if the branch changes while recording the recovery ref", async () => {
+  const f = await fixture();
+  await expect(
+    removeWorktree(f.tree, f.root, () => {
+      execFileSync("git", ["-C", f.tree.path, "switch", "-q", "-c", "new-owner"]);
+    }),
+  ).rejects.toThrow("工作树已变化");
+  expect(await git(f.tree.path, "branch", "--show-current")).toBe("new-owner");
+  expect(await git(f.repository, "worktree", "list", "--porcelain")).toContain(f.tree.path);
+  await expect(
+    git(f.repository, "rev-parse", "--verify", `refs/zpi/archived-worktrees/${f.tree.id}`),
+  ).rejects.toThrow();
+});

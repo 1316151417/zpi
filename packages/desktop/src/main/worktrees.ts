@@ -268,11 +268,7 @@ export async function removeWorktree(
   onRemove?: (head: string, branch?: string) => void,
   confirmation?: string,
 ): Promise<void> {
-  const { location, exists, head, branch, discard } = await checkWorktreeArchive(
-    worktree,
-    root,
-    confirmation,
-  );
+  const { location, exists, head, branch } = await checkWorktreeArchive(worktree, root, confirmation);
   if (!exists) {
     // 重试不能只报告目录已清理；调用者仍须持久化可重建的提交，避免恢复时只有归档标志。
     onRemove?.(head);
@@ -285,10 +281,21 @@ export async function removeWorktree(
   if (!previous)
     await git(location.repository, ["update-ref", location.archiveRef, head, "0".repeat(head.length)]);
   try {
+    // Persisting recovery metadata and updating the ref can take time. Never force-remove
+    // a checkout based solely on the review that preceded those writes.
+    const current = await checkWorktreeArchive(worktree, root, confirmation);
+    if (
+      !current.exists ||
+      current.location.expected !== location.expected ||
+      current.location.repository !== location.repository ||
+      current.head !== head ||
+      current.branch !== branch
+    )
+      throw new Error("busy: 工作树已变化，请重新检查后再归档");
     await git(location.repository, [
       "worktree",
       "remove",
-      ...(discard ? ["--force"] : []),
+      ...(current.discard ? ["--force"] : []),
       "--",
       location.path,
     ]);
