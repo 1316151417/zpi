@@ -116,6 +116,15 @@ it.each(["missing", "incomplete"])(
     f.settings.state.setQueue(task.id, {
       autoDrain: false,
       items: [
+        // An edit persists its recovery item before truncating the original run.
+        {
+          id: "editing",
+          text: "edited",
+          attachments: [sent],
+          fileReferences: [],
+          selection: { provider: "custom", modelId: "fake", reasoning: "none" },
+          state: "queued",
+        },
         {
           id: "queued",
           text: "next",
@@ -133,13 +142,18 @@ it.each(["missing", "incomplete"])(
       const rows: { id: string }[] = JSON.parse(await readFile(index, "utf8"));
       await writeFile(
         index,
-        JSON.stringify(rows.filter((item) => item.id === intact.id || item.id === unused.id)),
+        JSON.stringify(
+          rows
+            .filter((item) => item.id !== queued.id)
+            .map((item) => (item.id === sent.id ? { ...item, used: false } : item)),
+        ),
       );
     }
     const restarted = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
     cleanup.push(() => restarted.close());
     await restarted.init();
     expect(f.server.requests).toHaveLength(1);
+    await restarted.inputQueue.remove(task.id, "editing");
     for (const item of [sent, intact, queued]) {
       await restarted.attachments.remove(task.id, item.id);
       expect((await restarted.readAttachment(task.id, item.id)).metadata).toEqual(item);

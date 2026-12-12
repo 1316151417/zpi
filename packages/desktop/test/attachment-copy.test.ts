@@ -26,6 +26,10 @@ it("restores a queued image from its local bytes without searching history or re
     expect((await stat(index)).mtimeMs).toBe(10_000);
     expect(used).not.toHaveBeenCalled();
     expect(report).not.toHaveBeenCalled();
+    await store.markQueued("task", [image.id], false);
+    await store.remove("task", image.id);
+    await expect(store.read("task", image.id)).rejects.toThrow("附件不存在");
+    expect(used).toHaveBeenCalledOnce();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

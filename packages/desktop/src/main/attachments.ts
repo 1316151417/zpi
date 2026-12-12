@@ -140,6 +140,7 @@ export class AttachmentStore {
     }
   }
   private operations = new Map<string, Promise<unknown>>();
+  private restoredQueues = new Map<string, () => ReadonlyMap<string, unknown> | undefined>();
   private serial<T>(id: string, action: () => Promise<T>): Promise<T> {
     const result = (this.operations.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
     this.operations.set(id, result);
@@ -174,10 +175,15 @@ export class AttachmentStore {
           });
           const missing = new Set(payloads.map(({ id }) => id).filter((id) => !indexed.has(id)));
           const queued = queuedAttachments?.(sessionId);
-          const candidates = [
-            ...entries.filter((item) => !item.used).map((item) => item.id),
-            ...missing,
-          ].filter((id) => !queued?.has(id));
+          const pending = [...entries.filter((item) => !item.used).map((item) => item.id), ...missing];
+          const candidates = pending.filter((id) => !queued?.has(id));
+          // An interrupted edit can leave the same attachment in history and in
+          // the recovery queue. Defer the history check until the queue lets go.
+          if (queued?.size && recoverUsed) {
+            const unverified = pending.filter((id) => queued.has(id));
+            if (unverified.length)
+              this.restoredQueues.set(sessionId, () => recoverUsed(sessionId, unverified));
+          }
           const accepted =
             candidates.length && recoverUsed
               ? recoverUsed(sessionId, candidates)
@@ -399,10 +405,16 @@ export class AttachmentStore {
     const selected = new Set(ids);
     await this.serial(sessionId, async () => {
       const entries = await this.list(sessionId);
-      atomicJson(
-        join(this.directory(sessionId), "index.json"),
-        entries.map((item) => (selected.has(item.id) ? { ...item, ...flags } : item)),
-      );
+      const verify = flags.queued === false && !flags.used && this.restoredQueues.get(sessionId);
+      if (verify) {
+        const accepted = verify();
+        if (!accepted) throw new Error("storage: 无法确认附件缓存归属，已保留文件");
+        for (const item of entries) if (accepted.has(item.id)) item.used = true;
+      }
+      const next = entries.map((item) => (selected.has(item.id) ? { ...item, ...flags } : item));
+      atomicJson(join(this.directory(sessionId), "index.json"), next);
+      if (this.restoredQueues.has(sessionId) && (verify || !next.some((item) => item.queued && !item.used)))
+        this.restoredQueues.delete(sessionId);
     });
   }
   markUsed(sessionId: string, ids: string[]) {
@@ -454,5 +466,6 @@ export class AttachmentStore {
   async deleteSession(id: string) {
     await this.operations.get(id)?.catch(() => {});
     await rm(this.directory(id), { recursive: true, force: true });
+    this.restoredQueues.delete(id);
   }
 }
