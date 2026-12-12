@@ -33,12 +33,24 @@ async function readCheckpoint(path: string): Promise<Buffer> {
 }
 
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+interface FileIdentity {
+  dev: number;
+  ino: number;
+  mode: number;
+}
+function identity({ dev, ino, mode }: FileIdentity): FileIdentity {
+  return { dev, ino, mode };
+}
+function matchesIdentity(a: FileIdentity, b: FileIdentity) {
+  return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode;
+}
 interface RestoreFile {
   path: string;
   before: Buffer | null;
   current: Buffer;
   mode: number;
   parent?: { dev: number; ino: number };
+  leaf?: FileIdentity;
 }
 export interface FileRewindPlan {
   files: RestoreFile[];
@@ -77,7 +89,14 @@ export async function planFileRewind(
         before = await (options.readCheckpoint ?? readCheckpoint)(first.beforeFile);
         if (hash(before) !== first.beforeHash) throw new Error("无法读取文件 checkpoint");
       }
-      plan.files.push({ path: actual, before, current, mode: info.mode, parent: { dev, ino } });
+      plan.files.push({
+        path: actual,
+        before,
+        current,
+        mode: info.mode,
+        parent: { dev, ino },
+        leaf: identity(info),
+      });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       plan.conflicts.push({ path, reason: code ? "无法读取当前文件" : (error as Error).message });
@@ -103,24 +122,26 @@ function matchesContents(fd: number, expected: Buffer): boolean {
     offset += n;
   }
 }
-function sameFile(path: string, expected: { dev: number; ino: number }, singleLink = true) {
+function sameFile(path: string, expected: FileIdentity, strict = true) {
   const current = lstatSync(path, { throwIfNoEntry: false });
-  return (
-    current?.dev === expected.dev && current.ino === expected.ino && (!singleLink || current.nlink === 1)
-  );
+  if (!current) return false;
+  // Cleanup owns the original name even if the staging file gained an extra link.
+  if (!strict) return current.dev === expected.dev && current.ino === expected.ino;
+  return current.nlink === 1 && matchesIdentity(current, expected);
 }
 function matchesFile(file: RestoreFile, expected: Buffer | null): boolean {
   if (!matchesParent(file)) return false;
   const leaf = lstatSync(file.path, { throwIfNoEntry: false });
   if (!leaf) return expected === null;
   if (!expected || !leaf.isFile() || leaf.nlink !== 1 || leaf.size !== expected.length) return false;
+  if (file.leaf && !matchesIdentity(file.leaf, leaf)) return false;
   const fd = openSync(
     file.path,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
   );
   try {
     const info = fstatSync(fd);
-    if (info.dev !== leaf.dev || info.ino !== leaf.ino || info.nlink !== 1) return false;
+    if (!matchesIdentity(info, leaf) || info.nlink !== 1) return false;
     return matchesContents(fd, expected) && sameFile(file.path, info);
   } finally {
     closeSync(fd);
@@ -138,11 +159,12 @@ function replaceFile(file: RestoreFile, expected: Buffer | null, content: Buffer
   const temporary = join(dirname(file.path), `.zpi-rewind-${randomUUID()}`);
   const fd = openSync(temporary, "wx+", 0o600);
   try {
-    const staged = fstatSync(fd);
+    let staged = fstatSync(fd);
     let renamed = false;
     try {
       writeFileSync(fd, content);
       fchmodSync(fd, file.mode & 0o777);
+      staged = fstatSync(fd);
       if (!matchesContents(fd, content) || !matchesFile(file, expected) || !sameFile(temporary, staged))
         return false;
       if (expected === null) {
@@ -152,6 +174,8 @@ function replaceFile(file: RestoreFile, expected: Buffer | null, content: Buffer
         renameSync(temporary, file.path);
         renamed = true;
       }
+      // Rollback and any later retry must match the file we actually installed.
+      file.leaf = identity(staged);
       return true;
     } finally {
       if (!renamed && sameFile(temporary, staged, false)) rmSync(temporary, { force: true });
@@ -178,11 +202,13 @@ export async function applyFileRewind(
   const applied: RestoreFile[] = [];
   try {
     for (const file of plan.files) {
-      if (!replaceFile(file, file.current, file.before)) {
+      const unchanged = file.before?.equals(file.current);
+      const safe = unchanged ? matchesFile(file, file.current) : replaceFile(file, file.current, file.before);
+      if (!safe) {
         conflicts.push({ path: file.path, reason: "当前文件已被外部修改" });
         throw new Error(`${file.path}: 当前文件已被外部修改`);
       }
-      applied.push(file);
+      if (!unchanged) applied.push(file);
     }
     await commit();
   } catch (error) {

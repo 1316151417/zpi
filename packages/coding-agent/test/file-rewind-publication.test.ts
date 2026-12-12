@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,12 +15,12 @@ afterEach(() => {
   vi.mocked(writeFileSync).mockReset();
 });
 
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 async function prepare(created = false, mode?: number) {
   const dir = await realpath(await directory());
   const first = join(dir, "first");
   const second = join(dir, "second");
   const beforeFile = join(dir, "checkpoint");
-  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
   await writeFile(first, "agent");
   if (mode !== undefined) await chmod(first, mode);
   await writeFile(second, "agent");
@@ -40,6 +40,95 @@ async function prepare(created = false, mode?: number) {
   const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
   return { dir, first, second, plan, commit, fs };
 }
+
+const sameContentChanges = process.platform === "win32" ? ["replacement"] : ["replacement", "chmod"];
+function fileState(path: string) {
+  const { ino, mode } = statSync(path);
+  return { ino, mode };
+}
+function changeWithoutEditing(fs: typeof import("node:fs"), path: string, change: string) {
+  const previous = fileState(path);
+  if (change === "replacement") {
+    const replacement = `${path}.new`;
+    fs.writeFileSync(replacement, fs.readFileSync(path));
+    fs.chmodSync(replacement, previous.mode & 0o777);
+    fs.renameSync(replacement, path);
+  } else fs.chmodSync(path, 0o400);
+  const saved = fileState(path);
+  expect(saved.ino === previous.ino).toBe(change === "chmod");
+  expect(saved.mode === previous.mode).toBe(change === "replacement");
+  return saved;
+}
+
+it.each(sameContentChanges)("checks a created file for %s before starting any rewind", async (change) => {
+  const { first, second, plan, commit, fs } = await prepare(true);
+  const saved = changeWithoutEditing(fs, second, change);
+  expect(await applyFileRewind(plan, commit)).toEqual([{ path: second, reason: "当前文件已被外部修改" }]);
+  expect(commit).not.toHaveBeenCalled();
+  expect(renameSync).not.toHaveBeenCalled();
+  expect(await readFile(first, "utf8")).toBe("agent");
+  expect(await readFile(second, "utf8")).toBe("agent");
+  expect(fileState(second)).toEqual(saved);
+});
+
+it.each(sameContentChanges)("preserves a same-content %s during multi-file rewind", async (change) => {
+  const { first, second, plan, commit, fs } = await prepare();
+  let saved: ReturnType<typeof changeWithoutEditing> | undefined;
+  vi.mocked(renameSync).mockImplementationOnce((from, to) => {
+    fs.renameSync(from, to);
+    saved = changeWithoutEditing(fs, second, change);
+  });
+  expect(await applyFileRewind(plan, commit)).toEqual([{ path: second, reason: "当前文件已被外部修改" }]);
+  expect(commit).not.toHaveBeenCalled();
+  expect(await readFile(first, "utf8")).toBe("agent");
+  expect(await readFile(second, "utf8")).toBe("agent");
+  expect(fileState(second)).toEqual(saved);
+});
+
+it.each(sameContentChanges)("protects a same-content %s while compensating failed commit", async (change) => {
+  const { first, second, plan, fs } = await prepare();
+  let saved: ReturnType<typeof changeWithoutEditing> | undefined;
+  await expect(
+    applyFileRewind(plan, async () => {
+      saved = changeWithoutEditing(fs, second, change);
+      throw new Error("commit failed");
+    }),
+  ).rejects.toThrow(`部分文件未回滚：${second}`);
+  expect(await readFile(first, "utf8")).toBe("agent");
+  expect(await readFile(second, "utf8")).toBe("before");
+  expect(fileState(second)).toEqual(saved);
+});
+
+it("refreshes both restored identities for a retry after failed publication", async () => {
+  const { first, second, plan, commit, fs } = await prepare(true);
+  const before = fs.statSync(second).mode;
+  await expect(
+    applyFileRewind(plan, () => {
+      throw new Error("commit failed");
+    }),
+  ).rejects.toThrow("commit failed");
+  expect(await readFile(first, "utf8")).toBe("agent");
+  expect(await readFile(second, "utf8")).toBe("agent");
+  expect(fs.statSync(second).mode).toBe(before);
+  expect(await applyFileRewind(plan, commit)).toEqual([]);
+  expect(commit).toHaveBeenCalledOnce();
+  expect(await readFile(first, "utf8")).toBe("before");
+  await expect(readFile(second)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps the original file when consecutive edits cancel each other out", async () => {
+  const { first, second, commit, fs } = await prepare();
+  const edit = { path: first, operation: "modified" as const, beforeFile: second };
+  const plan = await planFileRewind([
+    { ...edit, toolCallId: "one", beforeHash: hash("agent"), afterHash: hash("draft") },
+    { ...edit, toolCallId: "two", beforeHash: hash("draft"), afterHash: hash("agent") },
+  ]);
+  const original = fs.statSync(first).ino;
+  expect(await applyFileRewind(plan, commit)).toEqual([]);
+  expect(commit).toHaveBeenCalledOnce();
+  expect(renameSync).not.toHaveBeenCalled();
+  expect(fs.statSync(first).ino).toBe(original);
+});
 
 it.each([false, true])(
   "preserves a later file saved while rewinding the first (created=%s)",
