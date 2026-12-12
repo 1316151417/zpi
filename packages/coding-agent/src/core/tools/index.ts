@@ -10,7 +10,7 @@ import { FileReadState } from "./pi/file-read-state.ts";
 import { createReadToolDefinition, type ReadToolOptions } from "./pi/read.ts";
 import { wrapToolDefinition } from "./pi/tool-definition-wrapper.ts";
 import type { RegularFileSnapshot } from "./pi/utils/read-file.ts";
-import { type WriteObservation, writeRegularFile } from "./pi/utils/write-file.ts";
+import { throwIfAborted, type WriteObservation, writeRegularFile } from "./pi/utils/write-file.ts";
 import { buildWriteToolDefinition, createWriteToolDefinition, type WriteToolOptions } from "./pi/write.ts";
 
 export { createBashToolDefinition, createLocalBashOperations } from "./pi/bash.ts";
@@ -51,14 +51,16 @@ function observeMutation(
     tool === "write"
       ? createWriteToolDefinition(cwd, options as WriteToolOptions)
       : createEditToolDefinition(cwd, options as EditToolOptions);
-  const wrapped = wrapToolDefinition(
-    base as ToolDefinition<typeof base.parameters, unknown, Partial<ToolContext> | undefined>,
-    context ?? (() => undefined),
-  );
+  const wrap = (definition: typeof base): AgentTool =>
+    wrapToolDefinition(
+      definition as ToolDefinition<typeof base.parameters, unknown, Partial<ToolContext> | undefined>,
+      context ?? (() => undefined),
+    );
+  const wrapped = wrap(base);
+  if (options?.operations) return wrapped;
   return {
     ...wrapped,
     execute: async (id, params, signal, update) => {
-      if (options?.operations) return wrapped.execute(id, params as never, signal, update);
       let change: FileChange | undefined;
       let diagnostic = "";
       const observeWrite = async (
@@ -66,7 +68,7 @@ function observeMutation(
         content: string,
         snapshot: RegularFileSnapshot | null,
       ) => {
-        if (signal?.aborted) throw new Error("Operation aborted");
+        throwIfAborted(signal);
         const { path } = target;
         const before = snapshot?.bytes ?? null;
         const bytes = Buffer.from(content, "utf8");
@@ -117,14 +119,7 @@ function observeMutation(
           : buildEditToolDefinition(cwd, options as EditToolOptions, observeWrite);
       let result: AgentToolResult;
       try {
-        result = await wrapToolDefinition(
-          definition as ToolDefinition<
-            typeof definition.parameters,
-            unknown,
-            Partial<ToolContext> | undefined
-          >,
-          context ?? (() => undefined),
-        ).execute(id, params as never, signal, update);
+        result = await wrap(definition).execute(id, params, signal, update);
       } catch (error) {
         if (!change && !diagnostic) throw error;
         result = {

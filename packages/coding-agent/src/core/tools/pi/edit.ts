@@ -6,19 +6,13 @@ import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { type Static, Type } from "typebox";
 import type { ToolContext, ToolDefinition } from "../../types.ts";
-import {
-  applyEditsToNormalizedContent,
-  type Edit,
-  generateDiffString,
-  generateUnifiedPatch,
-  normalizeToLF,
-} from "./edit-diff.ts";
+import { applyEdits, type Edit, generateDiffString, generateUnifiedPatch } from "./edit-diff.ts";
 import { type MutationTarget, withFileMutationQueue } from "./file-mutation-queue.ts";
 import type { FileReadState } from "./file-read-state.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { type RegularFileSnapshot, readRegularFile } from "./utils/read-file.ts";
 import { splitBom } from "./utils/text.ts";
-import { writeRegularFile } from "./utils/write-file.ts";
+import { throwIfAborted, writeRegularFile } from "./utils/write-file.ts";
 
 const MAX_EDIT_DETAIL_BYTES = 64 * 1024;
 const OMITTED_EDIT_DIFF = "[Diff omitted: exceeds the inline display or computation limit.]";
@@ -162,52 +156,38 @@ export function buildEditToolDefinition(
       return withFileMutationQueue(absolutePath, async (target) => {
         const read = async () =>
           ops ? { bytes: await ops.readFile(absolutePath), ops } : readRegularFile(target.path);
-        // Do not reject from an abort event listener here: that would release the
-        // mutation queue while an in-flight filesystem operation may still finish.
-        // Check cancellation before writing, and keep the queue locked until the
-        // write settles. A successful write must still be reported as successful.
-        const throwIfAborted = (): void => {
-          if (signal?.aborted) throw new Error("Operation aborted");
-        };
-
-        throwIfAborted();
+        throwIfAborted(signal);
 
         // Check if file exists.
         try {
           if (ops) await ops.access(absolutePath);
           else await fsAccess(target.path, constants.R_OK | constants.W_OK);
         } catch (error: unknown) {
-          throwIfAborted();
+          throwIfAborted(signal);
           const errorMessage =
             error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
           throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
         }
-        throwIfAborted();
+        throwIfAborted(signal);
 
         // Read the file.
         const original = await read();
         const buffer = original.bytes;
-        throwIfAborted();
+        throwIfAborted(signal);
         // Lossy decoding would rewrite invalid bytes outside the requested replacements.
         if (!isUtf8(buffer)) throw new Error(`Cannot edit ${path}: file is not valid UTF-8.`);
         const rawContent = buffer.toString("utf-8");
 
         // Strip BOM before matching. The model will not include an invisible BOM in oldText.
         const { bom, text: content } = splitBom(rawContent);
-        const normalizedContent = normalizeToLF(content);
-        const { baseContent, newContent } = applyEditsToNormalizedContent(
-          normalizedContent,
-          edits,
-          path,
-          content,
-        );
-        throwIfAborted();
+        const newContent = applyEdits(content, edits, path);
+        throwIfAborted(signal);
 
         const finalContent = bom + newContent;
         // The queue covers ZPI writers only. Reject changes observed during edit preparation
         // rather than overwrite them; this is not an atomic lock against external writers.
         const current = await read();
-        throwIfAborted();
+        throwIfAborted(signal);
         if (!current.bytes.equals(buffer))
           throw new Error(`File changed while preparing edits: ${path}. Read it again before retrying.`);
         if ("ops" in original) await original.ops.writeFile(absolutePath, finalContent);
@@ -218,9 +198,9 @@ export function buildEditToolDefinition(
         }
         options?.fileReadState?.recordEdit(absolutePath, rawContent, finalContent);
 
-        const diffResult = generateDiffString(baseContent, newContent);
+        const diffResult = generateDiffString(content, newContent);
         const patch =
-          diffResult.diff === undefined ? undefined : generateUnifiedPatch(path, baseContent, newContent);
+          diffResult.diff === undefined ? undefined : generateUnifiedPatch(path, content, newContent);
         // Long changed lines appear in both display formats. Bound only these
         // previews, not the independent fileChange snapshots used for rewind.
         const diffTooLarge =

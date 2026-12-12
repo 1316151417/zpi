@@ -6,16 +6,16 @@
 
 import * as Diff from "diff";
 
-export function detectLineEnding(content: string): "\r\n" | "\r" | "\n" {
+function detectLineEnding(content: string): "\r\n" | "\r" | "\n" {
   const ending = content.match(/\r\n|\r|\n/)?.[0];
   return ending === "\r\n" || ending === "\r" ? ending : "\n";
 }
 
-export function normalizeToLF(text: string): string {
-  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+function normalizeToLF(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
 }
 
-export function restoreLineEndings(text: string, ending: "\r\n" | "\r" | "\n"): string {
+function restoreLineEndings(text: string, ending: "\r\n" | "\r" | "\n"): string {
   return ending === "\n" ? text : text.replace(/\n/g, ending);
 }
 
@@ -26,7 +26,7 @@ export function restoreLineEndings(text: string, ending: "\r\n" | "\r" | "\n"): 
  * - Normalize Unicode dashes/hyphens to ASCII hyphen
  * - Normalize special Unicode spaces to regular space
  */
-export function normalizeForFuzzyMatch(text: string): string {
+function normalizeForFuzzyMatch(text: string): string {
   return (
     text
       .normalize("NFKC")
@@ -65,8 +65,6 @@ interface MatchedEdit {
   newText: string;
 }
 
-type TextReplacement = Pick<MatchedEdit, "matchIndex" | "matchLength" | "newText">;
-
 function getLineSpans(content: string): LineSpan[] {
   let offset = 0;
   return splitLinesWithEndings(content).map((line) => {
@@ -76,60 +74,21 @@ function getLineSpans(content: string): LineSpan[] {
   });
 }
 
-function getReplacementLineRange(lines: LineSpan[], replacement: TextReplacement) {
-  const replacementStart = replacement.matchIndex;
-  const replacementEnd = replacement.matchIndex + replacement.matchLength;
-
-  let startLine = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (replacementStart >= line.start && replacementStart < line.end) {
-      startLine = i;
-      break;
-    }
+// applyEdits has already sorted and checked these ranges. Copy each unchanged span once.
+function applyReplacements(content: string, edits: MatchedEdit[], start = 0, end = content.length): string {
+  let result = "";
+  for (const { matchIndex, matchLength, newText } of edits) {
+    result += content.slice(start, matchIndex) + newText;
+    start = matchIndex + matchLength;
   }
-  if (startLine === -1) {
-    throw new Error("Replacement range is outside the base content.");
-  }
-
-  let endLine = startLine;
-  while (endLine < lines.length && lines[endLine].end < replacementEnd) {
-    endLine++;
-  }
-  if (endLine >= lines.length) {
-    throw new Error("Replacement range is outside the base content.");
-  }
-
-  return { startLine, endLine: endLine + 1 };
+  return result + content.slice(start, end);
 }
 
-function applyReplacements(content: string, replacements: TextReplacement[], offset = 0): string {
-  let result = content;
-  for (let i = replacements.length - 1; i >= 0; i--) {
-    const replacement = replacements[i];
-    const matchIndex = replacement.matchIndex - offset;
-    result =
-      result.substring(0, matchIndex) +
-      replacement.newText +
-      result.substring(matchIndex + replacement.matchLength);
-  }
-  return result;
-}
-
-/**
- * Apply replacements matched against `baseContent` to `originalContent` while
- * preserving unchanged line blocks from the original.
- *
- * This is useful when `baseContent` is a normalized view of the original. Each
- * replacement is widened to the lines it actually touches, those touched lines
- * are rewritten from the normalized base, and all other lines are copied back
- * from `originalContent`. The actual replacement ranges drive preservation so
- * duplicate normalized lines cannot be aligned to the wrong occurrence.
- */
-export function applyReplacementsPreservingUnchangedLines(
+/** Rewrite only touched lines from the normalized base. Copy all other lines verbatim. */
+function applyReplacementsPreservingUnchangedLines(
   originalContent: string,
   baseContent: string,
-  replacements: TextReplacement[],
+  edits: MatchedEdit[],
 ): string {
   const originalLines = splitLinesWithEndings(originalContent);
   const baseLines = getLineSpans(baseContent);
@@ -137,17 +96,21 @@ export function applyReplacementsPreservingUnchangedLines(
     throw new Error("Cannot preserve unchanged lines because the base content has a different line count.");
   }
 
-  const groups: Array<{ startLine: number; endLine: number; replacements: TextReplacement[] }> = [];
-  const sortedReplacements = [...replacements].sort((a, b) => a.matchIndex - b.matchIndex);
-  for (const replacement of sortedReplacements) {
-    const range = getReplacementLineRange(baseLines, replacement);
-    const current = groups[groups.length - 1];
-    if (current && range.startLine < current.endLine) {
-      current.endLine = Math.max(current.endLine, range.endLine);
-      current.replacements.push(replacement);
-      continue;
-    }
-    groups.push({ ...range, replacements: [replacement] });
+  // Edits touching the same line must be rewritten together, even when their ranges are disjoint.
+  const groups: Array<{ startLine: number; endLine: number; edits: MatchedEdit[] }> = [];
+  let line = 0;
+  for (const edit of edits) {
+    while (line < baseLines.length && baseLines[line].end <= edit.matchIndex) line++;
+    const startLine = line;
+    const end = edit.matchIndex + edit.matchLength;
+    while (line < baseLines.length && baseLines[line].end < end) line++;
+    if (line === baseLines.length) throw new Error("Replacement range is outside the base content.");
+
+    const current = groups.at(-1);
+    if (current && startLine < current.endLine) {
+      current.endLine = line + 1;
+      current.edits.push(edit);
+    } else groups.push({ startLine, endLine: line + 1, edits: [edit] });
   }
 
   let originalLineIndex = 0;
@@ -155,40 +118,23 @@ export function applyReplacementsPreservingUnchangedLines(
   for (const group of groups) {
     result += originalLines.slice(originalLineIndex, group.startLine).join("");
 
-    const groupStartOffset = baseLines[group.startLine].start;
-    const groupEndOffset = baseLines[group.endLine - 1].end;
     const rewritten = applyReplacements(
-      baseContent.slice(groupStartOffset, groupEndOffset),
-      group.replacements,
-      groupStartOffset,
+      baseContent,
+      group.edits,
+      baseLines[group.startLine].start,
+      baseLines[group.endLine - 1].end,
     );
     const lines = group.endLine - group.startLine;
     const breaks = lines - (/[\r\n]$/.test(originalLines[group.endLine - 1]) ? 0 : 1);
     if (lines > 1 && (rewritten.match(/\n/g)?.length ?? 0) === breaks) {
-      let line = group.startLine;
-      result += rewritten.replace(/\n/g, () => detectLineEnding(originalLines[line++]));
+      let originalLine = group.startLine;
+      result += rewritten.replace(/\n/g, () => detectLineEnding(originalLines[originalLine++]));
     } else result += restoreLineEndings(rewritten, detectLineEnding(originalLines[group.startLine]));
     originalLineIndex = group.endLine;
   }
   result += originalLines.slice(originalLineIndex).join("");
 
   return result;
-}
-
-export interface FuzzyMatchResult {
-  /** Whether a match was found */
-  found: boolean;
-  /** The index where the match starts (in the content that should be used for replacement) */
-  index: number;
-  /** Length of the matched text */
-  matchLength: number;
-  /** Whether fuzzy matching was used (false = exact match) */
-  usedFuzzyMatch: boolean;
-  /**
-   * The content to use for replacement operations.
-   * When exact match: original content. When fuzzy match: normalized content.
-   */
-  contentForReplacement: string;
 }
 
 export interface Edit {
@@ -204,55 +150,20 @@ export function replaceAllEdit(oldText: string, newText: string): Edit {
   return edit;
 }
 
-export interface AppliedEditsResult {
-  baseContent: string;
-  newContent: string;
-}
-
-/**
- * Find oldText in content, trying exact match first, then fuzzy match.
- * When fuzzy matching is used, the returned contentForReplacement is the
- * fuzzy-normalized version of the content (trailing whitespace stripped,
- * Unicode quotes/dashes normalized to ASCII).
- */
-export function fuzzyFindText(content: string, oldText: string): FuzzyMatchResult {
-  // Try exact match first
-  const exactIndex = content.indexOf(oldText);
-  if (exactIndex !== -1) {
-    return {
-      found: true,
-      index: exactIndex,
-      matchLength: oldText.length,
-      usedFuzzyMatch: false,
-      contentForReplacement: content,
-    };
-  }
-
-  // Try fuzzy match - work entirely in normalized space
-  const fuzzyContent = normalizeForFuzzyMatch(content);
-  const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-  const fuzzyIndex = fuzzyOldText.length ? fuzzyContent.indexOf(fuzzyOldText) : -1;
-
-  if (fuzzyIndex === -1) {
-    return {
-      found: false,
-      index: -1,
-      matchLength: 0,
-      usedFuzzyMatch: false,
-      contentForReplacement: content,
-    };
-  }
-
-  // When fuzzy matching, return offsets in normalized space. Callers can use
-  // the normalized content to compute replacements, then decide how much of
-  // that normalized output should be written back.
-  return {
-    found: true,
-    index: fuzzyIndex,
-    matchLength: fuzzyOldText.length,
-    usedFuzzyMatch: true,
-    contentForReplacement: fuzzyContent,
-  };
+// All edits in one pass share a coordinate space. Only normalize the file on the first miss.
+function findMatches(content: string, edits: Edit[]) {
+  let normalized: string | undefined;
+  let fuzzyContent: string | undefined;
+  const matches = edits.map(({ oldText }) => {
+    const index = content.indexOf(oldText);
+    if (index >= 0) return { index, length: oldText.length };
+    const text = normalizeForFuzzyMatch(oldText);
+    normalized ??= normalizeForFuzzyMatch(content);
+    const fuzzyIndex = text ? normalized.indexOf(text) : -1;
+    if (fuzzyIndex >= 0) fuzzyContent = normalized;
+    return { index: fuzzyIndex, length: text.length };
+  });
+  return { matches, fuzzyContent };
 }
 
 function getNotFoundError(path: string, editIndex: number, totalEdits: number): Error {
@@ -293,30 +204,17 @@ function getNoChangeError(path: string, totalEdits: number): Error {
   return new Error(`No changes made to ${path}. The replacements produced identical content.`);
 }
 
-/**
- * Apply one or more exact-text replacements to LF-normalized content.
- *
- * All edits are matched against the same original content. Replacements are
- * then applied in reverse order so offsets remain stable. If any edit needs
- * fuzzy matching, the operation runs in fuzzy-normalized content space and then
- * overlays those line-level changes onto the original content so unchanged line
- * blocks keep their original bytes. Supply originalContent to also preserve its
- * line endings. Resized blocks inherit the ending of their first original line.
- */
-export function applyEditsToNormalizedContent(
-  normalizedContent: string,
-  edits: Edit[],
-  path: string,
-  originalContent = normalizedContent,
-): AppliedEditsResult {
+/** Match every edit against the same text before applying non-overlapping ranges. */
+export function applyEdits(originalContent: string, edits: Edit[], path: string): string {
   if (edits.length === 1 && replaceAllMarker in edits[0]) {
     const { oldText, newText } = edits[0];
     if (!oldText) throw getEmptyOldTextError(path, 0, 1);
-    if (!originalContent.includes(oldText)) throw new Error("old_string was not found");
     const newContent = originalContent.replaceAll(oldText, () => newText);
-    if (newContent === originalContent) throw getNoChangeError(path, 1);
-    return { baseContent: originalContent, newContent };
+    if (newContent !== originalContent) return newContent;
+    if (!originalContent.includes(oldText)) throw new Error("old_string was not found");
+    throw getNoChangeError(path, 1);
   }
+  const normalizedContent = normalizeToLF(originalContent);
   const normalizedEdits = edits.map((edit) => ({
     oldText: normalizeToLF(edit.oldText),
     newText: normalizeToLF(edit.newText),
@@ -328,35 +226,20 @@ export function applyEditsToNormalizedContent(
     }
   }
 
-  const initialMatches = normalizedEdits.map((edit) => fuzzyFindText(normalizedContent, edit.oldText));
-  const usedFuzzyMatch = initialMatches.some((match) => match.usedFuzzyMatch);
-  const replacementBaseContent = usedFuzzyMatch
-    ? normalizeForFuzzyMatch(normalizedContent)
-    : normalizedContent;
-
-  const matchedEdits: MatchedEdit[] = [];
-  for (let i = 0; i < normalizedEdits.length; i++) {
-    const edit = normalizedEdits[i];
-    const matchResult = fuzzyFindText(replacementBaseContent, edit.oldText);
-    if (!matchResult.found) {
-      throw getNotFoundError(path, i, normalizedEdits.length);
-    }
-
-    const matchedText = replacementBaseContent.slice(
-      matchResult.index,
-      matchResult.index + matchResult.matchLength,
-    );
-    if (replacementBaseContent.indexOf(matchedText, matchResult.index + 1) !== -1) {
-      throw getDuplicateError(path, i, normalizedEdits.length);
-    }
-
-    matchedEdits.push({
-      editIndex: i,
-      matchIndex: matchResult.index,
-      matchLength: matchResult.matchLength,
-      newText: edit.newText,
-    });
-  }
+  const initial = findMatches(normalizedContent, normalizedEdits);
+  // A fuzzy hit changes the offsets for every edit, including earlier exact hits.
+  const replacementBaseContent = initial.fuzzyContent ?? normalizedContent;
+  const matches =
+    initial.fuzzyContent === undefined
+      ? initial.matches
+      : findMatches(replacementBaseContent, normalizedEdits).matches;
+  const matchedEdits = matches.map(({ index, length }, i): MatchedEdit => {
+    if (index < 0) throw getNotFoundError(path, i, edits.length);
+    const matchedText = replacementBaseContent.slice(index, index + length);
+    if (replacementBaseContent.indexOf(matchedText, index + 1) !== -1)
+      throw getDuplicateError(path, i, edits.length);
+    return { editIndex: i, matchIndex: index, matchLength: length, newText: normalizedEdits[i].newText };
+  });
 
   matchedEdits.sort((a, b) => a.matchIndex - b.matchIndex);
   for (let i = 1; i < matchedEdits.length; i++) {
@@ -369,17 +252,13 @@ export function applyEditsToNormalizedContent(
     }
   }
 
-  const baseContent = originalContent;
   const newContent =
-    usedFuzzyMatch || originalContent !== normalizedContent
+    initial.fuzzyContent !== undefined || originalContent !== normalizedContent
       ? applyReplacementsPreservingUnchangedLines(originalContent, replacementBaseContent, matchedEdits)
       : applyReplacements(replacementBaseContent, matchedEdits);
 
-  if (baseContent === newContent) {
-    throw getNoChangeError(path, normalizedEdits.length);
-  }
-
-  return { baseContent, newContent };
+  if (originalContent === newContent) throw getNoChangeError(path, edits.length);
+  return newContent;
 }
 
 const diffBudget = { timeout: 50, maxEditLength: 1024 };

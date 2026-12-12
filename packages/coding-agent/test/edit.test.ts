@@ -61,6 +61,19 @@ it.each([
   expect(file.content()).toBe(after);
 });
 
+it("applies out-of-order edits when a fuzzy match shifts later offsets", async () => {
+  const file = editable("\uFB01rst middle\r\nuntouched “quote”  \nlast");
+  await file.edit.execute("edit", {
+    path: "example.txt",
+    edits: [
+      { oldText: "last", newText: "end" },
+      { oldText: "middle", newText: "B" },
+      { oldText: "first", newText: "A" },
+    ],
+  });
+  expect(file.content()).toBe("A B\r\nuntouched “quote”  \nend");
+});
+
 it("whitespace edits require a real match and reject multiple exact matches", async () => {
   const file = editable("x");
   await expect(

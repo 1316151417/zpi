@@ -2,6 +2,11 @@ import { type BigIntStats, constants } from "node:fs";
 import { type FileHandle, open, writeFile } from "node:fs/promises";
 import type { MutationTarget } from "../file-mutation-queue.ts";
 
+// Check at safe boundaries. An abort listener must never release the queue mid-write.
+export function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw new Error("Operation aborted");
+}
+
 export interface WriteObservation {
   started?: boolean;
   after?: Buffer;
@@ -39,7 +44,7 @@ export async function writeRegularFile(
   const openFile = async () => {
     await target.check(expected);
     if (expected && !expected.isFile()) throw new Error("File mutation requires a regular file");
-    if (signal?.aborted) throw new Error("Operation aborted");
+    throwIfAborted(signal);
     const file = await open(path, expected ? flags : flags | constants.O_CREAT | constants.O_EXCL).catch(
       (error) => {
         if (error.code === "ELOOP" || error.code === "ENXIO")
@@ -63,7 +68,7 @@ export async function writeRegularFile(
         actual.size !== expected.size
       )
         throw new Error(`File target changed while opening: ${path}. Read it again before retrying.`);
-      if (signal?.aborted) throw new Error("Operation aborted");
+      throwIfAborted(signal);
       await file.truncate(0);
       if (observation) observation.started = true;
     }

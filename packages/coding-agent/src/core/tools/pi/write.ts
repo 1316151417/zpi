@@ -8,7 +8,7 @@ import type { ToolContext, ToolDefinition } from "../../types.ts";
 import { type MutationTarget, withFileMutationQueue } from "./file-mutation-queue.ts";
 import type { FileReadState } from "./file-read-state.ts";
 import { resolveToCwd } from "./path-utils.ts";
-import { writeRegularFile } from "./utils/write-file.ts";
+import { throwIfAborted, writeRegularFile } from "./utils/write-file.ts";
 
 const writeSchema = Type.Object({
   path: Type.String({ description: "Path to the file to write (relative or absolute)" }),
@@ -66,23 +66,15 @@ export function buildWriteToolDefinition(
       const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
       const dir = dirname(absolutePath);
       return withFileMutationQueue(absolutePath, async (target) => {
-        // Do not reject from an abort event listener here: that would release the
-        // mutation queue while an in-flight filesystem operation may still finish.
-        // Check cancellation before writing, and keep the queue locked until the
-        // write settles. A successful write must still be reported as successful.
-        const throwIfAborted = (): void => {
-          if (signal?.aborted) throw new Error("Operation aborted");
-        };
-
-        throwIfAborted();
+        throwIfAborted(signal);
         // Create parent directories if needed.
         if (ops) await ops.mkdir(dir);
         else {
           await target.check();
-          throwIfAborted();
+          throwIfAborted(signal);
           await fsMkdir(dir, { recursive: true });
         }
-        throwIfAborted();
+        throwIfAborted(signal);
 
         // Write the file contents.
         if (observeWrite) await observeWrite(target, content);
