@@ -1,8 +1,11 @@
-import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { JsonObject } from "@zpi-dev/ai";
 import { matchMarkdownFrontmatter, parseMarkdownFrontmatter } from "./markdown.ts";
+import { readFileBounded } from "./read-file-bounded.ts";
+import { maxSessionEntryBytes } from "./record-validation.ts";
 import type { ResourceDiagnostic, ResourceLoader } from "./types.ts";
 
 export interface SkillMetadata {
@@ -32,16 +35,24 @@ export interface LoadedSkill extends SkillMetadata {
 function missing(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
+/** Live resource bodies share the size ceiling of a persisted session entry. */
+export async function readResourceText(path: string): Promise<string> {
+  if (!(await stat(path)).isFile()) throw new Error(`${basename(path)} must be a regular file`);
+  return (await readFileBounded(path, maxSessionEntryBytes)).toString("utf8");
+}
 async function metadataText(path: string): Promise<string> {
   // Skip devices and pipes before opening: a FIFO without a writer blocks discovery indefinitely.
   if (!(await stat(path)).isFile()) throw new Error("SKILL.md must be a regular file");
-  const file = await open(path, "r");
+  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
+    if (!(await file.stat()).isFile()) throw new Error("SKILL.md must be a regular file");
     let text = "";
     const decoder = new TextDecoder("utf-8", { fatal: true });
-    for (let offset = 0; offset < 65536; offset += 1024) {
-      const buffer = Buffer.alloc(1024);
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
+    const buffer = Buffer.alloc(1024);
+    let offset = 0;
+    while (offset < 65536) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, 65536 - offset), offset);
+      offset += bytesRead;
       text += decoder.decode(buffer.subarray(0, bytesRead), { stream: bytesRead !== 0 });
       if (matchMarkdownFrontmatter(text)) return text;
       if (bytesRead === 0) break;
@@ -137,7 +148,7 @@ export class SkillCatalog {
 }
 /** Read only this catalog entry's current file; does not rediscover skills or refresh policy. */
 export async function loadSkillFile(skill: SkillMetadata): Promise<LoadedSkill> {
-  const text = await readFile(skill.path, "utf8");
+  const text = await readResourceText(skill.path);
   const parsed = skillMarkdown(text);
   const current = parseMetadata(skill.path, skill.source, parsed.fields);
   return { ...current, name: skill.name, body: parsed.body };
@@ -171,10 +182,10 @@ export class FileResourceLoader implements ResourceLoader {
     // At most four instruction files; keep their precedence and diagnostics in source order.
     const [instructions] = await Promise.all([
       Promise.allSettled(
-        files.map(async (file) => {
-          if (!(await stat(file)).isFile()) throw new Error("AGENTS.md must be a regular file");
-          return `<project_instructions path="${xml(file)}">\n${await readFile(file, "utf8")}\n</project_instructions>`;
-        }),
+        files.map(
+          async (file) =>
+            `<project_instructions path="${xml(file)}">\n${await readResourceText(file)}\n</project_instructions>`,
+        ),
       ),
       this.catalog.reload(),
     ]);

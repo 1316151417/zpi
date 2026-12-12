@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
@@ -66,6 +66,7 @@ import {
   sessionViewBytes,
 } from "@zpi-dev/ui/projection";
 import { parseSelectionPrompt, validSelections } from "@zpi-dev/ui/selections";
+import { readResourceText } from "../../../coding-agent/src/core/resources.ts";
 import type { AutoArchiveResult } from "../shared/auto-archive.ts";
 import type {
   CombinedSelection,
@@ -2283,7 +2284,7 @@ export class SessionHost {
   async readSkill(path: string) {
     const skills = await this.getSkillSettings();
     if (!skills.skills.some((s) => s.path === path)) throw new Error("invalid_input: 技能不属于全局目录");
-    return readFile(path, "utf8");
+    return readResourceText(path);
   }
   async setSkillEnabled(path: string, enabled: boolean) {
     const skills = await this.getSkillSettings();

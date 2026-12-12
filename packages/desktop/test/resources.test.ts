@@ -1,7 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { builtinPlugins } from "@zpi-dev/builtin-plugins";
-import { buildMentionMarkdown } from "@zpi-dev/coding-agent";
+import { buildMentionMarkdown, maxSessionEntryBytes } from "@zpi-dev/coding-agent";
 import { expect, test } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
@@ -140,6 +140,19 @@ test("desktop link instructions reach prompt previews, new runs and restored cus
     await restarted.activeRuns.get(f.session.id)?.done;
     assertLinks(requestPrompt(1));
   }
+});
+
+test("the skill preview returns raw Markdown and rejects an oversized current body", async () => {
+  const f = await fixture();
+  const root = join(f.resources, ".zpi", "skills", "preview");
+  await mkdir(root, { recursive: true });
+  const content = "---\ndescription: Preview\n---\nBODY";
+  await writeFile(join(root, "SKILL.md"), content);
+  const path = (await f.host.getSkillSettings()).skills[0].path;
+  expect(await f.host.readSkill(path)).toBe(content);
+  await truncate(path, maxSessionEntryBytes + 1);
+  const outcome = await f.host.readSkill(path).then(() => "accepted", String);
+  expect(outcome).toContain(String(maxSessionEntryBytes));
 });
 
 test("prompt snapshots survive live skill settings and restart; the read-only preview omits project context", async () => {

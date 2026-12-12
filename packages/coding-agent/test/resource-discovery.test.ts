@@ -1,14 +1,20 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, openSync, writeSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
-import { FileResourceLoader } from "../src/index.ts";
+import { afterEach, expect, test, vi } from "vitest";
+import { FileResourceLoader, maxSessionEntryBytes } from "../src/index.ts";
 import { skill } from "./helpers/resource-fixture.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 const directories: string[] = [];
 afterEach(async () => {
+  vi.mocked(open).mockReset();
   await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 async function fixture() {
@@ -110,6 +116,105 @@ test("missing fixed paths are optional and unreadable instructions are diagnosed
   expect(loader.getDiagnostics()).toEqual([{ path, message: expect.stringContaining("regular file") }]);
 });
 
+test("short metadata reads preserve split UTF-8 and do not skip the end of the header", async () => {
+  const f = await fixture();
+  await skill(join(f.projectDir, ".agents", "skills"), "review", "中文说明");
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const handle = await real.open(...args);
+    const read = handle.read.bind(handle);
+    Object.defineProperty(handle, "read", {
+      value: (buffer: Buffer, offset: number, length: number, position: number) =>
+        read(buffer, offset, Math.min(2, length), position),
+    });
+    return handle;
+  });
+  const loader = new FileResourceLoader(f);
+  await loader.reload();
+  expect(loader.listSkills().skills).toMatchObject([{ name: "review", description: "中文说明" }]);
+});
+
+test("oversized instruction and skill bodies are reported without truncating the metadata catalog", async () => {
+  const f = await fixture();
+  const root = join(f.projectDir, ".agents", "skills");
+  const instruction = join(f.projectDir, "AGENTS.md");
+  await skill(root, "review", "Check");
+  await writeFile(instruction, "Initial");
+  for (const path of [instruction, join(root, "review", "SKILL.md")])
+    await truncate(path, maxSessionEntryBytes + 1);
+  const loader = new FileResourceLoader(f);
+  await loader.reload();
+  expect(loader.getDiagnostics()).toContainEqual({
+    path: instruction,
+    message: expect.stringContaining(String(maxSessionEntryBytes)),
+  });
+  expect(loader.listSkills().skills).toMatchObject([{ name: "review" }]);
+  await expect(loader.loadSkill("review")).rejects.toThrow(String(maxSessionEntryBytes));
+});
+
+// Release any regressed blocking reader without letting the pipe data pass the assertions.
+function releasePipes(paths: string[]) {
+  return setInterval(() => {
+    for (const path of paths) {
+      let fd: number;
+      try {
+        fd = openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENXIO") continue;
+        throw error;
+      }
+      try {
+        writeSync(fd, "---\ndescription: pipe\n---\nPIPE BODY");
+      } finally {
+        closeSync(fd);
+      }
+    }
+  }, 50);
+}
+
+test.skipIf(process.platform === "win32").each(["body", "metadata", "instructions"])(
+  "rejects a pipe substituted after discovery or a path check (%s)",
+  async (mode) => {
+    const f = await fixture();
+    const root = join(f.projectDir, ".agents", "skills");
+    await skill(root, "review", "Check");
+    const path = mode === "instructions" ? join(f.projectDir, "AGENTS.md") : join(root, "review", "SKILL.md");
+    if (mode === "instructions") await writeFile(path, "original");
+    const loader = new FileResourceLoader(f);
+    await loader.reload();
+    expect((await loader.loadSkill("review")).body).toBe("BODY");
+    const pipes: string[] = [];
+    const substitute = async () => {
+      await unlink(path);
+      expect(spawnSync("mkfifo", [path]).status).toBe(0);
+      pipes.push(path);
+    };
+    if (mode === "body") await substitute();
+    else {
+      const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      vi.mocked(open).mockImplementation(async (...args) => {
+        if (!pipes.length && args[0] === path) await substitute();
+        return real.open(...args);
+      });
+    }
+    const release = releasePipes(pipes);
+    try {
+      if (mode === "body") await expect(loader.loadSkill("review")).rejects.toThrow("regular file");
+      else {
+        await loader.reload();
+        expect(pipes).toEqual([path]);
+        expect(loader.getDiagnostics()).toContainEqual({
+          path,
+          message: expect.stringContaining("regular file"),
+        });
+        expect(loader.getInstructions().join("")).not.toContain("PIPE BODY");
+      }
+    } finally {
+      clearInterval(release);
+    }
+  },
+);
+
 test.skipIf(process.platform === "win32")(
   "rejects non-regular resource files without blocking and still follows file symlinks",
   async () => {
@@ -126,27 +231,12 @@ test.skipIf(process.platform === "win32")(
     await writeFile(target, "---\ndescription: linked skill\n---\nBODY");
     await symlink(target, linked);
     expect(spawnSync("mkfifo", [pipe, instructions]).status).toBe(0);
-    // Unblock the reader if the guard regresses, so a failed assertion cannot leave a blocked fs handle.
-    const release = setInterval(() => {
-      for (const path of [pipe, instructions]) {
-        let fd: number;
-        try {
-          fd = openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENXIO") continue;
-          throw error;
-        }
-        try {
-          writeSync(fd, "---\ndescription: must not load a pipe\n---\n");
-        } finally {
-          closeSync(fd);
-        }
-      }
-    }, 50);
+    const release = releasePipes([pipe, instructions]);
     try {
       const loader = new FileResourceLoader(f);
       await loader.reload();
       expect(loader.listSkills().skills.map((skill) => skill.name)).toEqual(["linked"]);
+      expect((await loader.loadSkill("linked")).body).toBe("BODY");
       expect(loader.getDiagnostics()).toEqual(
         expect.arrayContaining(
           [pipe, directory, instructions].map((path) => ({
