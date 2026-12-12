@@ -260,14 +260,22 @@ it("editing only the latest user input stops its running reply, removes old cont
     f.host.editUserMessage(session.id, second.runId, { text: "new", attachments: ["missing"] }),
   ).rejects.toThrow();
   expect(f.host.activeRuns.get(session.id)?.runId).toBe(second.runId);
-  await f.host.editUserMessage(session.id, second.runId, {
+  let resetSeq: number | undefined;
+  const unsubscribe = f.host.subscribe(({ event, seq }) => {
+    if (event.type === "history_reset") resetSeq = seq;
+  });
+  const edited = await f.host.editUserMessage(session.id, second.runId, {
     text: "replacement",
     attachments: [],
     fileReferences: [],
   });
+  unsubscribe();
+  expect(resetSeq).toBeDefined();
+  expect(edited).toMatchObject({ historyResetSeq: resetSeq });
   await f.host.activeRuns.get(session.id)?.done;
   release.resolve();
   const snapshot = f.host.getSessionSnapshot(session.id);
+  expect(snapshot.historyResetSeq).toBe(resetSeq);
   expect(snapshot.view.runs.map((run) => run.userMessage)).toEqual(["first", "replacement"]);
   expect(snapshot.view.queue?.items.map((item) => item.text)).toEqual(["queued"]);
   expect(JSON.stringify(f.server.requests.at(-1)?.messages)).not.toContain("old latest");

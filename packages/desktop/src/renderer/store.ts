@@ -25,6 +25,7 @@ import type {
   ProjectRecord,
   PublicSettings,
   SessionRecord,
+  SessionSnapshot,
 } from "../shared/bridge.ts";
 import {
   coalesceSessionEvents,
@@ -316,6 +317,7 @@ function reduceSessionRecord(
 function apply(events: DesktopEventEnvelope[]): void {
   const state = useStore.getState();
   let views = state.views,
+    historyCursors = state.historyCursors,
     historyLoading = state.historyLoading,
     records = state.sessions;
   for (const e of coalesceSessionEvents(events, (id) =>
@@ -335,7 +337,13 @@ function apply(events: DesktopEventEnvelope[]): void {
     if (view) {
       const next = reduceSession(view, e);
       if (next !== view) {
-        if (e.event.type === "history_reset") historyLoading = invalidateHistory(e.sessionId, historyLoading);
+        if (e.event.type === "history_reset") {
+          historyLoading = invalidateHistory(e.sessionId, historyLoading);
+          if (e.event.historyCursor !== undefined) {
+            if (historyCursors === state.historyCursors) historyCursors = new Map(historyCursors);
+            historyCursors.set(e.sessionId, e.event.historyCursor);
+          }
+        }
         if (views === state.views) views = new Map(views);
         views.set(e.sessionId, next);
       }
@@ -350,7 +358,7 @@ function apply(events: DesktopEventEnvelope[]): void {
     }
   }
   if (views !== state.views || records !== state.sessions)
-    useStore.setState({ views, sessions: records, historyLoading });
+    useStore.setState({ views, sessions: records, historyLoading, historyCursors });
 }
 export type ReportScope = "window" | { input: string; revision?: number };
 export function report(error: unknown, scope: ReportScope = "window"): void {
@@ -519,21 +527,32 @@ export async function refresh(): Promise<void> {
     settings,
   });
 }
-export function accept(snapshot: import("../shared/bridge.ts").SessionSnapshot): void {
-  if (deletedSessionIds.has(snapshot.session.id)) return;
+export function accept(snapshot: SessionSnapshot): void {
+  applySnapshot(snapshot, false);
+}
+export function resetSession(snapshot: SessionSnapshot): void {
+  applySnapshot(snapshot, true);
+}
+function applySnapshot(snapshot: SessionSnapshot, editReply: boolean): void {
+  const id = snapshot.session.id;
+  if (deletedSessionIds.has(id)) return;
   const state = useStore.getState();
-  const current = state.views.get(snapshot.session.id);
-  if (!current || current.seq <= snapshot.seq) {
-    retainQuestionDraft(snapshot.session.id, snapshot.view.question?.id);
-    const views = new Map(state.views),
-      sessions = new Map(state.sessions),
-      cursors = new Map(state.historyCursors);
-    views.set(snapshot.session.id, current ? mergeHistory(current, snapshot.view) : snapshot.view);
-    sessions.set(snapshot.session.id, snapshot.session);
-    if (!cursors.has(snapshot.session.id)) cursors.set(snapshot.session.id, snapshot.historyCursor ?? null);
-    useStore.setState({ views, sessions, historyCursors: cursors });
-    trimViews(snapshot.session.id);
-  }
+  const current = state.views.get(id);
+  if (current && current.seq > snapshot.seq) return;
+  // A model change can overtake the reset event. A delayed edit reply can follow new pages.
+  const reset =
+    snapshot.historyResetSeq === undefined ? editReply : !current || current.seq < snapshot.historyResetSeq;
+  if (reset) previewLoader.clear(id);
+  const historyLoading = reset ? invalidateHistory(id, state.historyLoading) : state.historyLoading;
+  retainQuestionDraft(id, snapshot.view.question?.id);
+  const views = new Map(state.views),
+    sessions = new Map(state.sessions),
+    cursors = new Map(state.historyCursors);
+  views.set(id, current && !reset ? mergeHistory(current, snapshot.view) : snapshot.view);
+  sessions.set(id, snapshot.session);
+  if (reset || !cursors.has(id)) cursors.set(id, snapshot.historyCursor ?? null);
+  useStore.setState({ views, sessions, historyCursors: cursors, historyLoading });
+  trimViews(id);
 }
 const readingSessions = new Set<string>();
 export async function markSessionRead(id: string): Promise<void> {
@@ -627,8 +646,12 @@ async function selectSessionForNavigation(id: string, generation: number): Promi
       queue = queue.filter((e) => e.sessionId !== id);
       queueChars = queue.reduce((chars, event) => chars + streamEventChars(event), 0);
       const buffered = [...(pendingSnapshots.get(id) ?? []), ...queued].sort((a, b) => a.seq - b.seq);
-      for (const event of coalesceSessionEvents(buffered, () => snapshot.seq))
-        if (event.seq > snapshot.seq) view = reduceSession(view, event);
+      for (const item of coalesceSessionEvents(buffered, () => snapshot.seq)) {
+        if (item.seq <= view.seq) continue;
+        view = reduceSession(view, item);
+        if (item.event.type === "history_reset" && item.event.historyCursor !== undefined)
+          cursor = item.event.historyCursor;
+      }
       pendingSnapshots.delete(id);
       loadedSessions.add(id);
       const state = useStore.getState();
@@ -867,24 +890,6 @@ export function addConversationSelection(
       drafts.set(sessionId, { ...draft, error: userErrorMessage(error) });
     }
   });
-}
-export function resetSession(snapshot: import("../shared/bridge.ts").SessionSnapshot): void {
-  if (deletedSessionIds.has(snapshot.session.id)) return;
-  previewLoader.clear(snapshot.session.id);
-  const state = useStore.getState();
-  const historyLoading = invalidateHistory(snapshot.session.id, state.historyLoading);
-  const views = new Map(state.views),
-    sessions = new Map(state.sessions),
-    cursors = new Map(state.historyCursors);
-  const current = views.get(snapshot.session.id);
-  // Newer events already passed history_reset in sequence; keep their streamed content.
-  if (!current || current.seq <= snapshot.seq) {
-    retainQuestionDraft(snapshot.session.id, snapshot.view.question?.id);
-    views.set(snapshot.session.id, snapshot.view);
-    sessions.set(snapshot.session.id, snapshot.session);
-  }
-  cursors.set(snapshot.session.id, snapshot.historyCursor ?? null);
-  useStore.setState({ views, sessions, historyCursors: cursors, historyLoading });
 }
 
 export async function prepareDiscardDraft(id: string): Promise<void> {

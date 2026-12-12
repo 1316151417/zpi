@@ -176,7 +176,7 @@ export type DesktopEvent =
   | { type: "model_retry"; status: ModelRetryStatus | null }
   | { type: "model_wait"; status: ModelWaitStatus | null }
   | { type: "message_reset"; messageId: string }
-  | { type: "history_reset"; view: SessionView }
+  | { type: "history_reset"; view: SessionView; historyCursor?: number | null }
   | { type: "queue_changed"; queue: InputQueue }
   | { type: "session_changed"; title: string }
   | { type: "session_read"; unreadAt: number }

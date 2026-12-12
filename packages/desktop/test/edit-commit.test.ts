@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
-import { reduceSession } from "@zpi-dev/ui";
+import { type DesktopEventEnvelope, reduceSession } from "@zpi-dev/ui";
 import { expect, test, vi } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
 import type { HistoryStorage } from "../src/main/history-storage.ts";
@@ -46,7 +46,9 @@ test.each(["source", "task", "projection", "reply", "exit", "close"])(
     const before = readHistory(index.path);
     const generation = source.generation();
     let projected = f.host.getSessionSnapshot(id).view;
+    let reset: DesktopEventEnvelope["event"] | undefined;
     const unsubscribe = f.host.subscribe((event) => {
+      if (event.event.type === "history_reset") reset = event.event;
       projected = reduceSession(projected, event);
     });
     const save = f.settings.state.upsertTask.bind(f.settings.state);
@@ -133,6 +135,7 @@ test.each(["source", "task", "projection", "reply", "exit", "close"])(
     if (failure === "exit") {
       await expect(f.host.close()).rejects.toThrow("History worker exited");
     } else {
+      if (committed) expect(reset).toMatchObject({ historyCursor: null });
       expect(projected.runs.map((run) => run.userMessage)).toEqual(expected);
       expect(projected.queue).toMatchObject(queue);
       if (failure !== "close")

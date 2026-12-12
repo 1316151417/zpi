@@ -182,6 +182,7 @@ export class SessionHost {
   private readonly historyStorage: HistoryStorage;
   private readonly settlements = new WeakMap<ActiveRun, Promise<void>>();
   private sequences = new Map<string, number>();
+  private historyResets = new Map<string, number>();
   private cursors = new Map<string, number | null>();
   readonly drafts: DraftStore;
   private records = new Map<string, SessionRecord>();
@@ -1974,6 +1975,7 @@ export class SessionHost {
       seq: view.seq,
       controls,
       historyCursor: this.cursors.get(id) ?? null,
+      historyResetSeq: this.historyResets.get(id),
     };
   }
   getHistoryPage(id: string, before: number) {
@@ -2564,6 +2566,7 @@ export class SessionHost {
       this.indexes.delete(id);
       this.cursors.delete(id);
       this.sequences.delete(id);
+      this.historyResets.delete(id);
       this.blocked.delete(id);
       await this.retryCleanup(id);
     } finally {
@@ -2582,6 +2585,7 @@ export class SessionHost {
       throw new Error("Missing session view");
     const seq = (this.sequences.get(id) ?? view?.seq ?? 0) + 1;
     this.sequences.set(id, seq);
+    if (event.type === "history_reset") this.historyResets.set(id, seq);
     const record = this.record(id);
     const activityAt = sessionActivityAt(event, record.updatedAt, Date.now());
     if (activityAt !== undefined) {
@@ -3011,7 +3015,11 @@ export class SessionHost {
       }
       this.rewinds.delete(id);
       const restored = this.getSessionSnapshot(id);
-      this.emit(id, runId, { type: "history_reset", view: restored.view });
+      this.emit(id, runId, {
+        type: "history_reset",
+        view: restored.view,
+        historyCursor: restored.historyCursor,
+      });
       if (publicationError) throw publicationError;
       this.updating.delete(id);
       ownsUpdate = false;

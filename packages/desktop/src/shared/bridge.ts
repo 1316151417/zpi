@@ -166,6 +166,8 @@ export interface SessionSnapshot {
   seq: number;
   controls: SessionControls;
   historyCursor?: number | null;
+  /** Last edit reset included in this snapshot, independent of IPC delivery order. */
+  historyResetSeq?: number;
 }
 export interface RunInput {
   /** Internal plugin delivery; renderer IPC does not accept this field. */

@@ -4,7 +4,7 @@ import { shallow } from "zustand/shallow";
 import { deferred } from "../../../tests/fake-server.ts";
 import { sessionActivityAt } from "../src/main/session-activity.ts";
 import { selectAppState, selectTaskRecords } from "../src/renderer/app-state.ts";
-import type { SessionRecord } from "../src/shared/bridge.ts";
+import type { SessionRecord, SessionSnapshot } from "../src/shared/bridge.ts";
 import { eventBatchMaxEvents } from "../src/shared/event-batches.ts";
 
 afterEach(() => {
@@ -115,6 +115,17 @@ async function setup() {
   return {
     store,
     bridge,
+    controls: {
+      selection: null,
+      presets: [],
+      selectionValid: false,
+      model: null,
+      thinkingLevel: "off",
+      lastThinkingLevel: "off",
+      thinkingLevels: [],
+      diagnostics: [],
+      usage: { contextWindow: 0, inputTokens: null, percent: null, timestamp: null, source: "unknown" },
+    } satisfies SessionSnapshot["controls"],
     snapshot,
     session,
     window,
@@ -1057,17 +1068,7 @@ it.each(["response", "event"])(
         seq: 6,
         view,
         historyCursor: 3,
-        controls: {
-          selection: null,
-          presets: [],
-          selectionValid: false,
-          model: null,
-          thinkingLevel: "off",
-          lastThinkingLevel: "off",
-          thinkingLevels: [],
-          diagnostics: [],
-          usage: { contextWindow: 0, inputTokens: null, percent: null, timestamp: null, source: "unknown" },
-        },
+        controls: f.controls,
       });
     else {
       f.emit({ sessionId: f.session.id, runId: "reset", seq: 6, event: { type: "history_reset", view } });
@@ -1084,6 +1085,76 @@ it.each(["response", "event"])(
     f.unsubscribe();
   },
 );
+
+it.each(["loading", "open"])(
+  "paginates the reset history without waiting for an edit reply (%s)",
+  async (when) => {
+    const f = await setup();
+    const id = f.session.id;
+    const selecting = f.store.selectSession(id);
+    if (when === "open") await selecting;
+    const earlier = reduceSession(f.snapshot.view, {
+      sessionId: id,
+      seq: 1,
+      runId: "earlier",
+      event: { type: "started", text: "earlier", startedAt: 1, modelLabel: "fake" },
+    });
+    const page = vi.fn(async () => ({ ok: true, value: { view: earlier, cursor: null } }));
+    Object.assign(f.bridge, { getHistoryPage: page });
+    const event = { type: "history_reset", view: f.snapshot.view, historyCursor: 20 } as const;
+    f.emit({ sessionId: id, runId: "edit", seq: 2, event });
+    f.frame();
+    await selecting;
+    await f.store.loadEarlier(id);
+    expect(page).toHaveBeenCalledExactlyOnceWith(id, 20);
+    const reply = {
+      ...f.snapshot,
+      controls: f.controls,
+      seq: 3,
+      historyResetSeq: 2,
+      historyCursor: 20,
+      view: { ...f.snapshot.view, seq: 3 },
+    };
+    f.store.resetSession(reply);
+    expect(f.store.useStore.getState().views.get(id)?.runs[0]?.runId).toBe("earlier");
+    f.emit({ sessionId: id, runId: "edit", seq: 2, event });
+    f.frame();
+    expect(f.store.useStore.getState().historyCursors.get(id)).toBeNull();
+    f.unsubscribe();
+  },
+);
+
+it("replaces discarded runs when a model selection snapshot overtakes the queued reset", async () => {
+  const f = await setup();
+  const id = f.session.id;
+  await f.store.selectSession(id);
+  f.emit({
+    sessionId: id,
+    runId: "obsolete",
+    seq: 1,
+    event: { type: "started", startedAt: 1, text: "discard", modelLabel: "fake" },
+  });
+  f.frame();
+  f.emit({
+    sessionId: id,
+    runId: "obsolete",
+    seq: 2,
+    event: { type: "history_reset", view: f.snapshot.view, historyCursor: 20 },
+  });
+  f.store.accept({
+    ...f.snapshot,
+    controls: f.controls,
+    seq: 3,
+    historyResetSeq: 2,
+    historyCursor: 20,
+    view: { ...f.snapshot.view, seq: 3 },
+  });
+  f.frame();
+  const state = f.store.useStore.getState();
+  expect(state.views.get(id)?.runs).toEqual([]);
+  expect(state.historyCursors.get(id)).toBe(20);
+  f.unsubscribe();
+});
 
 it("history pages still merge while newer streaming events arrive", async () => {
   const f = await setup();
