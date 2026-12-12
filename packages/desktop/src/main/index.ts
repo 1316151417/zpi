@@ -438,13 +438,17 @@ async function launch(): Promise<void> {
   window.on("closed", () => directoryWatchers.close());
   window.webContents.on("render-process-gone", () => directoryWatchers.close());
   const fileSearchOwner = window.webContents.id;
-  const clearFileSearches = () => void host.workspaceFileSearches.close(fileSearchOwner);
-  window.on("closed", clearFileSearches);
-  window.webContents.on("render-process-gone", clearFileSearches);
+  let taskSearch = 0;
+  const clearSearches = () => {
+    taskSearch++;
+    void host.workspaceFileSearches.close(fileSearchOwner);
+  };
+  window.on("closed", clearSearches);
+  window.webContents.on("render-process-gone", clearSearches);
   window.webContents.on("did-start-navigation", (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
       directoryWatchers.close();
-      clearFileSearches();
+      clearSearches();
     }
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -1157,9 +1161,15 @@ async function launch(): Promise<void> {
         case "listSessions":
           value = host.listSessions(string(0));
           break;
-        case "searchTasks":
-          value = host.searchTasks(string(0), args[1] === null ? null : string(1));
+        case "searchTasks": {
+          const request = ++taskSearch;
+          value = await host.searchTasks(
+            string(0),
+            args[1] === null ? null : string(1),
+            () => request !== taskSearch,
+          );
           break;
+        }
         case "searchWorkspaceFiles":
           value = await host.searchWorkspaceFiles(
             sessionContext(),

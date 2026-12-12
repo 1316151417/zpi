@@ -17,6 +17,7 @@ export function seedHistory(
     perRun?: number;
     interrupted?: boolean;
     outputBytes?: number;
+    answer?: (index: number) => string;
     projectId?: string | null;
     createdAt?: number;
     updatedAt?: number;
@@ -138,7 +139,9 @@ export function seedHistory(
           type: "message",
           message: {
             ...assistant,
-            content: [{ type: "text", text: `最终回复 ${i}\n\n${"历史验证 ".repeat(30)}` }],
+            content: [
+              { type: "text", text: options.answer?.(i) ?? `最终回复 ${i}\n\n${"历史验证 ".repeat(30)}` },
+            ],
             stopReason: "stop",
             timestamp: base + i * 1000,
           },

@@ -6,6 +6,7 @@ import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai"
 import type { PromptSystemMessage, TranscriptSnapshot } from "@zpi-dev/coding-agent";
 import { type SessionEntry, type SessionHeader, sessionLocator } from "@zpi-dev/coding-agent";
 import type { CompactTrigger } from "../../../coding-agent/src/core/compact-active.ts";
+import type { TaskSearchSnippet } from "../shared/task-search.ts";
 import {
   type DesktopForkType,
   HistoryIndex,
@@ -133,6 +134,33 @@ export class HistoryStorage {
     } finally {
       port1.close();
     }
+  }
+  async searchLongHistory(
+    path: string,
+    query: string,
+    cancelled: () => boolean,
+  ): Promise<TaskSearchSnippet[]> {
+    const state = this.reader?.prepare("SELECT seq,generation FROM transcript_state WHERE path=?");
+    const start = state?.get(path);
+    if (!start) return [];
+    const snippets: TaskSearchSnippet[] = [];
+    const end = Number(start.seq);
+    let after = 0;
+    while (after < end && snippets.length < 4 && !cancelled()) {
+      const page = await this.request<{ snippets: TaskSearchSnippet[]; next?: number }>({
+        type: "search",
+        path,
+        query,
+        after,
+        end,
+      });
+      snippets.push(...page.snippets);
+      if (page.next === undefined) break;
+      after = page.next;
+    }
+    // An append leaves the prefix intact. A rewind or replacement invalidates every page.
+    if (cancelled() || state?.get(path)?.generation !== start.generation) return [];
+    return snippets.slice(0, 4);
   }
   async forget(path: string): Promise<void> {
     await this.request<void>({ type: "forget", path });

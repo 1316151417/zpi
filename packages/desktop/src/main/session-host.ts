@@ -1063,12 +1063,16 @@ export class SessionHost {
         }),
     );
   }
-  searchTasks(query: string, workspaceKey: string | null = null): TaskSearchResult[] {
+  async searchTasks(
+    query: string,
+    workspaceKey: string | null = null,
+    cancelled: () => boolean = () => false,
+  ): Promise<TaskSearchResult[]> {
     if (typeof query !== "string" || query.length > 500) throw new Error("invalid_input: 任务查询无效");
     const needle = query.trim().toLocaleLowerCase();
     if (needle)
       for (const { id, path, missing } of this.settings.state.taskIndex.pendingSearchProjections()) {
-        const record = this.records.get(id);
+        const record = this.findRecord(id);
         if (!record || record.diagnostic) continue;
         if (missing && !this.indexes.has(id)) {
           try {
@@ -1080,17 +1084,29 @@ export class SessionHost {
         const index = this.indexes.get(id) ?? this.historyStorage.searchProjection(path);
         this.settings.state.taskIndex.indexTranscript(record, index);
       }
-    return this.settings.state.taskIndex.search(needle, workspaceKey).map((id) => ({
-      ...structuredClone(this.record(id)),
-      snippets: needle
-        ? buildTaskSearchSnippets(
-            (
-              this.indexes.get(id) ?? this.historyStorage.searchProjection(this.path(this.record(id)))
-            ).searchTextFor(needle),
-            needle,
-          )
-        : [],
-    }));
+    const results: Pick<TaskSearchResult, "id" | "snippets">[] = [];
+    const stale = () => this.closing || cancelled();
+    for (const { id, full, title } of this.settings.state.taskIndex.search(needle, workspaceKey)) {
+      if (stale()) return [];
+      const record = this.findRecord(id);
+      if (!record || record.archivedAt != null) continue;
+      let snippets: TaskSearchResult["snippets"] = [];
+      if (full) {
+        snippets = await this.historyStorage.searchLongHistory(this.path(record), needle, stale);
+        if (stale()) return [];
+        if (!title && !snippets.length) continue;
+      } else if (needle) {
+        const index = this.indexes.get(id) ?? this.historyStorage.searchProjection(this.path(record));
+        snippets = buildTaskSearchSnippets(index.searchTextFor(needle), needle);
+      }
+      results.push({ id, snippets });
+      if (results.length === 80) break;
+    }
+    // A later worker page can finish after an earlier match has been archived or deleted.
+    return results.flatMap(({ id, snippets }) => {
+      const current = this.records.get(id);
+      return current && current.archivedAt == null ? [{ ...structuredClone(current), snippets }] : [];
+    });
   }
   searchWorkspaceFiles(id: string | null, input: WorkspaceFileSearchInput, owner = 0) {
     if (this.closing) throw new Error("busy: 应用正在关闭");

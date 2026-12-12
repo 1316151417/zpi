@@ -150,3 +150,34 @@ test("task search shows all matching tasks, handles literal prefixes and dismiss
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }
 });
+
+test("searching beyond a long task's index prefix opens and highlights the matching turn", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-long-task-search-"));
+  const cwd = join(dir, "workspace");
+  await mkdir(cwd);
+  const marker = "晚于索引上限的独立段落";
+  seedHistory(dir, cwd, 64, {
+    answer: (i) => (i === 63 ? marker : "Earlier paragraph. ".repeat(180)),
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, url: "" });
+    const page = await app.firstWindow();
+    await page.getByLabel("消息", { exact: true }).press(searchShortcut);
+    await input(page).fill(marker);
+    const result = search(page).getByRole("option");
+    await expect(result).toHaveCount(1);
+    await expect(result.locator("mark")).toHaveText(marker);
+    await result.click();
+    await expect(page.locator('[data-run-id="run-63"]').getByText(marker, { exact: true })).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...(CSS.highlights.get("zpi-conversation-find-active") ?? [])].map((range) => range.toString()),
+        ),
+      )
+      .toEqual([marker]);
+  } finally {
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
+  }
+});

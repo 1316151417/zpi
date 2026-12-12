@@ -73,6 +73,32 @@ it.each(["direct", "worker"])("records the actual compaction boundary through th
   }
 });
 
+it("stops long history searches at four snippets and rejects results across a replacement", async () => {
+  const { storage, index, dir } = await fixture();
+  for (let i = 0; i < 4; i++) {
+    await index.appendAsync({
+      ...entry(`m${i}`, i ? `m${i - 1}` : null),
+      type: "message",
+      message: {
+        ...emptyAssistant(fakeModel("")),
+        content: [{ type: "text", text: `match-${i} ${".".repeat(525_000)}` }],
+      },
+    });
+  }
+  const request = vi.spyOn(storage, "request");
+  const find = () => storage.searchLongHistory(index.path, "match", () => false);
+  expect((await find()).map((item) => item.matchAfter?.trim())).toEqual(
+    [0, 1, 2, 3].map((i) => `-${i} ${".".repeat(69)}`),
+  );
+  expect(request.mock.calls.filter(([command]) => command.type === "search")).toHaveLength(2);
+  // Simulate a replacement committed between reading the version and receiving the results.
+  const db = new DatabaseSync(join(dir, "history.sqlite"));
+  cleanup.push(() => db.close());
+  const pending = find();
+  db.prepare("UPDATE transcript_state SET generation='new' WHERE path=?").run(index.key);
+  expect(await pending).toEqual([]);
+});
+
 it("keeps main metadata and timers responsive while durable history acknowledgement is blocked", async () => {
   const { dir, index, manager } = await fixture();
   const lock = new DatabaseSync(join(dir, "history.sqlite"));

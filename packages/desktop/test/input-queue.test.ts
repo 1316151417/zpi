@@ -258,7 +258,7 @@ it("delivers waiting guides in order after the running tool, ahead of separate q
   ]);
   expect(runs[0].guides?.[0].fileReferences).toEqual(["notes.md"]);
   for (const query of ["revise this", "notes.md"])
-    expect(f.host.searchTasks(query)).toMatchObject([{ id, snippets: [{ runId: runs[0].runId }] }]);
+    expect(await f.host.searchTasks(query)).toMatchObject([{ id, snippets: [{ runId: runs[0].runId }] }]);
   expect(f.server.requests).toHaveLength(3);
   const nextInput = JSON.stringify(f.server.requests[1].messages);
   const guideStart = nextInput.indexOf("/src/example.ts revise this");

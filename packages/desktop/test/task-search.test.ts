@@ -25,7 +25,9 @@ it("finds non-ASCII body text with the same case conversion as titles and snippe
   await f.host.activeRuns.get(session.id)?.done;
   f.host.renameSession(session.id, "Fruit glossary");
   for (const query of ["pfel", "Äpfel", "äpfel", "école", "ΟΣ", "ος", "x"]) {
-    expect(f.host.searchTasks(query)).toMatchObject([{ id: session.id, snippets: [{ runId: run.runId }] }]);
+    expect(await f.host.searchTasks(query)).toMatchObject([
+      { id: session.id, snippets: [{ runId: run.runId }] },
+    ]);
   }
 });
 
@@ -81,6 +83,60 @@ it("keeps original Unicode match context beyond the old index limit without cros
   ]);
 });
 
+it("finds late matches across long unopened tasks without widening the task index or scanning on main", async () => {
+  const f = await setup();
+  const first = seedHistory(f.settings.state, f.dir, f.cwd, 1, { updatedAt: 1 });
+  const second = seedHistory(f.settings.state, f.dir, f.cwd, 1, { updatedAt: 2 });
+  await f.host.close();
+  for (const [task, text] of [
+    [first, "第一个任务的 ÄPFEL"],
+    [second, "第二个任务的 ÄPFEL"],
+  ] as const) {
+    const store = sessionStoreAt(task.file);
+    for (const [n, body] of ["🙂".repeat(110_000), "A".repeat(1_100_000), text].entries()) {
+      store.append({
+        type: "message",
+        id: `long-${n}`,
+        parentId: store.getTail(store.snapshot())?.entry.id ?? null,
+        timestamp: new Date().toISOString(),
+        message: { ...emptyAssistant(fakeModel("")), content: [{ type: "text", text: body }] },
+      });
+    }
+  }
+  const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
+  cleanup.push(() => host.close());
+  await host.init();
+  const scan = vi.spyOn(HistoryIndex.prototype, "searchTextFor");
+  const found = await host.searchTasks("äpfel");
+  expect(found.map((task) => task.id)).toEqual([second.id, first.id]);
+  expect(found.map((task) => task.snippets[0]?.text)).toEqual(["第二个任务的 ÄPFEL", "第一个任务的 ÄPFEL"]);
+  expect(await host.searchTasks("第一个任务的")).toMatchObject([{ id: first.id }]);
+  expect(await host.searchTasks("not-in-either-history")).toEqual([]);
+  expect(await host.searchTasks("äpfel", join(f.cwd, "elsewhere"))).toEqual([]);
+  expect(await host.searchTasks("历史标题")).toMatchObject([{ id: second.id }, { id: first.id }]);
+  expect(scan).not.toHaveBeenCalled();
+  const storage = host["historyStorage"];
+  const batches = vi.spyOn(storage, "request");
+  let cancelled = false;
+  const stale = host.searchTasks("äpfel", null, () => cancelled);
+  cancelled = true;
+  expect(await stale).toEqual([]);
+  expect(batches.mock.calls.filter(([command]) => command.type === "search")).toHaveLength(1);
+  const read = storage.searchLongHistory.bind(storage);
+  const page = vi.spyOn(storage, "searchLongHistory");
+  page.mockImplementationOnce(read).mockImplementationOnce(async (...args) => {
+    await host.archiveSession(second.id);
+    return read(...args);
+  });
+  expect((await host.searchTasks("äpfel")).map((task) => task.id)).toEqual([first.id]);
+  const rows = f.settings.state.db.prepare("select searchable_text from task_index.tasks").all();
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(String(row.searchable_text).length).toBeLessThanOrEqual(200_000);
+    expect(String(row.searchable_text)).not.toContain("ÄPFEL");
+  }
+});
+
 describe("task list search", () => {
   it("finds unopened history, rebuilds old indexes, excludes drafts/children/archives and ignores tools/thinking", async () => {
     const f = await setup();
@@ -92,31 +148,31 @@ describe("task list search", () => {
     const cache = new DatabaseSync(join(f.dir, "history.sqlite"));
     cleanup.push(async () => cache.close());
     expect(cache.prepare("SELECT count(*) AS n FROM transcript_search").get()?.n).toBeGreaterThan(0);
-    expect(host.searchTasks("完整第一条用户上下文")).toEqual([]); // The visible run input owns user text.
-    expect(host.searchTasks("用户上下文 0")[0]).toMatchObject({
+    expect(await host.searchTasks("完整第一条用户上下文")).toEqual([]); // The visible run input owns user text.
+    expect((await host.searchTasks("用户上下文 0"))[0]).toMatchObject({
       id: seed.id,
       snippets: [{ runId: "run-0" }],
     });
-    expect(host.searchTasks("最终回复 0")[0].snippets[0].runId).toBe("run-0");
-    expect(host.searchTasks("工具结果")).toEqual([]);
-    expect(host.searchTasks("思考")).toEqual([]);
+    expect((await host.searchTasks("最终回复 0"))[0].snippets[0].runId).toBe("run-0");
+    expect(await host.searchTasks("工具结果")).toEqual([]);
+    expect(await host.searchTasks("思考")).toEqual([]);
     await host.createSession(null);
     const searchText = vi.spyOn(HistoryIndex.prototype, "searchTextFor");
-    expect(host.searchTasks("  ")).toMatchObject([{ id: seed.id, snippets: [] }]);
+    expect(await host.searchTasks("  ")).toMatchObject([{ id: seed.id, snippets: [] }]);
     expect(searchText).not.toHaveBeenCalled();
     host.renameSession(seed.id, "Needle task");
-    expect(host.searchTasks("  NEEDLE  ")[0]).toMatchObject({ id: seed.id, title: "Needle task" });
+    expect((await host.searchTasks("  NEEDLE  "))[0]).toMatchObject({ id: seed.id, title: "Needle task" });
     await host.archiveSession(seed.id);
-    expect(host.searchTasks("needle")).toEqual([]);
+    expect(await host.searchTasks("needle")).toEqual([]);
     await host.restoreSession(seed.id);
-    expect(host.searchTasks("needle")[0].id).toBe(seed.id);
+    expect((await host.searchTasks("needle"))[0].id).toBe(seed.id);
     await host.close();
     cache.exec("DELETE FROM transcript_state");
     const reopened = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
     await reopened.init();
     cleanup.push(() => reopened.close());
-    expect(reopened.searchTasks("最终回复 0")[0].id).toBe(seed.id);
-    expect(() => reopened.searchTasks("x".repeat(501))).toThrow("任务查询无效");
+    expect((await reopened.searchTasks("最终回复 0"))[0].id).toBe(seed.id);
+    await expect(reopened.searchTasks("x".repeat(501))).rejects.toThrow("任务查询无效");
   });
 
   it("stops searching history after the 80 most recent matches", async () => {
@@ -134,19 +190,28 @@ describe("task list search", () => {
       updatedAt: 0,
     });
     // A newer nonmatch must not consume a result slot.
-    seedHistory(f.settings.state, f.dir, f.cwd, 0, { projectId: project.id, updatedAt: 100 });
+    const newer = seedHistory(f.settings.state, f.dir, f.cwd, 0, { projectId: project.id, updatedAt: 100 });
+    sessionStoreAt(newer.file).append({
+      type: "message",
+      id: "long-nonmatch",
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      message: { ...emptyAssistant(fakeModel("")), content: [{ type: "text", text: "x".repeat(199_999) }] },
+    });
     await f.host.close();
     const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
     await host.init();
     cleanup.push(() => host.close());
     const searchIndex = vi.spyOn(f.settings.state.taskIndex, "search");
     const searchText = vi.spyOn(HistoryIndex.prototype, "searchTextFor");
-    const results = host.searchTasks("最终回复");
+    const results = await host.searchTasks("最终回复");
     expect(results.map((task) => task.id)).toEqual(ids.reverse().slice(0, 80));
     expect(results.every((task) => task.snippets[0]?.runId === "run-0")).toBe(true);
     expect(searchIndex).toHaveBeenCalledTimes(1);
     expect(searchText).toHaveBeenCalledTimes(80);
-    expect(host.searchTasks("", unassignedTaskWorkspace).map((task) => task.id)).toEqual([unassigned.id]);
+    expect((await host.searchTasks("", unassignedTaskWorkspace)).map((task) => task.id)).toEqual([
+      unassigned.id,
+    ]);
   });
 
   it("searches tasks across projects and sorts by activity", async () => {
@@ -160,8 +225,8 @@ describe("task list search", () => {
     const host = new SessionHost(f.dir, f.settings, join(f.dir, "resources"), f.cwd);
     await host.init();
     cleanup.push(() => host.close());
-    expect(host.searchTasks("最终回复").map((task) => task.id)).toEqual([second.id, first.id]);
-    expect(host.searchTasks("", f.cwd).map((task) => task.id)).toEqual([first.id]);
+    expect((await host.searchTasks("最终回复")).map((task) => task.id)).toEqual([second.id, first.id]);
+    expect((await host.searchTasks("", f.cwd)).map((task) => task.id)).toEqual([first.id]);
   });
 
   it("keeps four distinct context windows, deduplicates rows", () => {
@@ -198,5 +263,5 @@ it("finds a native write committed while the desktop was closed", async () => {
   cleanup.push(() => restored.close());
   await restored.init();
   expect(restored["indexes"].size).toBe(0);
-  expect(restored.searchTasks("offline unique answer")).toMatchObject([{ id: task.id }]);
+  expect(await restored.searchTasks("offline unique answer")).toMatchObject([{ id: task.id }]);
 });

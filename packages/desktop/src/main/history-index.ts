@@ -27,6 +27,7 @@ import {
 } from "@zpi-dev/coding-agent";
 import type { CompactTrigger } from "../../../coding-agent/src/core/compact-active.ts";
 import { hasActiveWriter } from "../../../coding-agent/src/core/session-sqlite/entries.ts";
+import { taskSearchTextLimit } from "../shared/task-search.ts";
 import { entryFileChange } from "./file-changes.ts";
 import { HistoryPerformance } from "./history-performance.ts";
 import { readTranscriptRecords } from "./transcript-copy.ts";
@@ -1102,11 +1103,11 @@ export class HistoryIndex implements TranscriptStore {
       .iterate(this.key)) {
       const text = String(row.text).trim();
       if (!text) continue;
-      parts.push(text.slice(0, 200_000 - length));
+      parts.push(text.slice(0, taskSearchTextLimit - length));
       length += text.length + 1;
-      if (length >= 200_000) break;
+      if (length >= taskSearchTextLimit) break;
     }
-    return parts.join("\n").slice(0, 200_000);
+    return parts.join("\n").slice(0, taskSearchTextLimit);
   }
   *searchTextFor(query: string, limit = 80): Iterable<{ runId: string; text: string }> {
     // Consume one bounded transcript record at a time; the snippet builder can stop early.

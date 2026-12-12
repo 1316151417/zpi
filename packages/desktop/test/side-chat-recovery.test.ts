@@ -181,8 +181,8 @@ it("lists summaries, shares a concurrent resume, and leaves closed side historie
   );
   expect(restored.listRecentSessions().some((record) => record.id === child.id)).toBe(false);
   expect(restored["records"].has(child.id)).toBe(false);
-  expect(restored.searchTasks("parent history marker")[0]?.snippets).toHaveLength(1);
-  expect(restored.searchTasks("private child marker")).toEqual([]);
+  expect((await restored.searchTasks("parent history marker"))[0]?.snippets).toHaveLength(1);
+  expect(await restored.searchTasks("private child marker")).toEqual([]);
   expect(restored["indexes"].size).toBe(0);
   await Promise.all([restored.prepareHistory(parent.id), restored.prepareHistory(parent.id)]);
   expect(load).toHaveBeenCalledTimes(1);

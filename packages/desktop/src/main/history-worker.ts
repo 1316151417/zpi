@@ -23,6 +23,7 @@ import {
 } from "@zpi-dev/coding-agent";
 import type { CompactTrigger } from "../../../coding-agent/src/core/compact-active.ts";
 import { remapSessionEntries } from "../../../coding-agent/src/core/session-manager.ts";
+import { buildTaskSearchSnippets } from "../shared/task-search.ts";
 import { type DesktopForkType, HistoryIndex, recordSideChatBoundary } from "./history-index.ts";
 import { readTranscriptEntries } from "./transcript-copy.ts";
 import {
@@ -58,6 +59,7 @@ export type HistoryCommand =
       expectedId?: string;
       hiddenEndSeq?: number;
     }
+  | { type: "search"; path: string; query: string; after: number; end: number }
   | { type: "forget-task"; taskId: string }
   | {
       type: "create";
@@ -100,6 +102,29 @@ async function execute(command: HistoryCommand): Promise<unknown> {
   switch (command.type) {
     case "init":
       return;
+    case "search": {
+      // Yield the writer between batches. Never keep a SQLite cursor or send full messages across requests.
+      const { path, query, after, end } = command;
+      let next: number | undefined;
+      function* matches() {
+        const rows = db.prepare(
+          "SELECT seq,run_id,text FROM transcript_search WHERE path=? AND seq>? AND seq<=? ORDER BY seq",
+        );
+        let chars = 0;
+        let count = 0;
+        for (const row of rows.iterate(path, after, end)) {
+          const text = String(row.text);
+          if (text.toLocaleLowerCase().includes(query)) yield { runId: String(row.run_id), text };
+          chars += text.length;
+          if (chars >= 1024 * 1024 || ++count >= 512) {
+            next = Number(row.seq);
+            return;
+          }
+        }
+      }
+      const snippets = buildTaskSearchSnippets(matches(), query);
+      return { snippets, next };
+    }
     case "prepare-fork":
       return (await indexAt(command.path)).prepareFork(command.snapshot, command.taskType);
     case "create": {

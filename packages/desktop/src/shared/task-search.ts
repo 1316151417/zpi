@@ -1,5 +1,6 @@
 // Adapted from ZCode taskIndexRepo search snippets (Apache-2.0).
 // Projectless tasks have individual draft directories but share one recent-task list.
+export const taskSearchTextLimit = 200_000;
 export const unassignedTaskWorkspace = "ZPI";
 
 export interface TaskSearchText {

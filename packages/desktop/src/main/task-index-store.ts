@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { withTransaction } from "@zpi-dev/coding-agent";
 import type { ProjectRecord } from "../shared/bridge.ts";
-import { unassignedTaskWorkspace } from "../shared/task-search.ts";
+import { taskSearchTextLimit, unassignedTaskWorkspace } from "../shared/task-search.ts";
 import type { HistoryIndex } from "./history-index.ts";
 import type { TaskState } from "./state-store.ts";
 import { attachTaskIndex } from "./task-index-schema.ts";
@@ -117,16 +117,35 @@ export class TaskIndexStore {
         )
         .run(t.unreadAt ?? null, t.unreadAt ?? 0, workspace, t.id);
   }
-  search(query: string, workspace: string | null): string[] {
-    return this.db
-      .prepare(`SELECT i.task_id FROM task_index.tasks i JOIN main.tasks s ON s.id=i.task_id
+  search(query: string, workspace: string | null) {
+    // A prefix can end one character short because the last separator is not stored.
+    // Byte length is a conservative bound on UTF-16 length, including for old projections.
+    const candidates = this.db
+      .prepare(`SELECT i.task_id,
+      instr(zpi_task_lower(CASE WHEN i.title_overridden=1 THEN i.title ELSE i.cli_title END),:query)>0 AS title_match,
+      :query<>'' AND length(CAST(i.searchable_text AS BLOB))>=:threshold AS long_history
+      FROM task_index.tasks i JOIN main.tasks s ON s.id=i.task_id
       WHERE i.host_id='local' AND i.deleted=0 AND coalesce(i.cli_deleted,0)=0 AND i.archived=0 AND i.cli_created_at IS NOT NULL
       AND s.deleted_at IS NULL AND s.parent_task_id IS NULL AND NOT coalesce(json_extract(s.data,'$.draft'),0)
       AND (:workspace IS NULL OR CASE WHEN :unassigned THEN i.project_id IS NULL ELSE i.root_path=:workspace END)
-      AND (instr(zpi_task_lower(CASE WHEN i.title_overridden=1 THEN i.title ELSE i.cli_title END),:query)>0 OR instr(zpi_task_lower(i.searchable_text),:query)>0)
-      ORDER BY i.cli_updated_at DESC,i.cli_created_at DESC,i.task_id DESC LIMIT 80`)
-      .all({ workspace, unassigned: Number(workspace === unassignedTaskWorkspace), query })
-      .map((row) => String(row.task_id));
+      AND (:query='' OR title_match OR long_history OR instr(zpi_task_lower(i.searchable_text),:query)>0)
+      ORDER BY i.cli_updated_at DESC,i.cli_created_at DESC,i.task_id DESC LIMIT CASE WHEN :query='' THEN 80 ELSE -1 END`)
+      .iterate({
+        workspace,
+        unassigned: Number(workspace === unassignedTaskWorkspace),
+        query,
+        threshold: taskSearchTextLimit - 1,
+      });
+    const results = [];
+    let confirmed = 0;
+    for (const row of candidates) {
+      const full = row.long_history === 1;
+      const title = row.title_match === 1;
+      results.push({ id: String(row.task_id), full, title });
+      // Long nonmatches must not displace older real matches.
+      if ((!full || title) && ++confirmed === 80) break;
+    }
+    return results;
   }
   /** Repair only unpublished search projections, including after a crash between the two commits. */
   pendingSearchProjections(): { id: string; path: string; missing: boolean }[] {
