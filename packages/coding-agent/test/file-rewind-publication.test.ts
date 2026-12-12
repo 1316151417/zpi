@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,9 +8,15 @@ import { directory } from "./helpers/session-fixture.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, renameSync: vi.fn(fs.renameSync), writeFileSync: vi.fn(fs.writeFileSync) };
+  return {
+    ...fs,
+    closeSync: vi.fn(fs.closeSync),
+    renameSync: vi.fn(fs.renameSync),
+    writeFileSync: vi.fn(fs.writeFileSync),
+  };
 });
 afterEach(() => {
+  vi.mocked(closeSync).mockReset();
   vi.mocked(renameSync).mockReset();
   vi.mocked(writeFileSync).mockReset();
 });
@@ -167,6 +173,27 @@ it.each(["destination", "temporary"] as const)(
     else await expect(readFile(stage)).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it("rolls back earlier files when closing a staged checkpoint fails", async () => {
+  const { first, second, dir, fs, plan, commit } = await prepare();
+  let staging: number | undefined;
+  vi.mocked(writeFileSync).mockImplementation((fd, data, options) => {
+    fs.writeFileSync(fd, data, options);
+    if (typeof fd === "number" && vi.mocked(writeFileSync).mock.calls.length === 2) staging = fd;
+  });
+  vi.mocked(closeSync).mockImplementation((fd) => {
+    fs.closeSync(fd);
+    if (fd === staging) {
+      staging = undefined;
+      throw new Error("delayed write error");
+    }
+  });
+  await expect(applyFileRewind(plan, commit)).rejects.toThrow("delayed write error");
+  expect(commit).not.toHaveBeenCalled();
+  expect(await readFile(first, "utf8")).toBe("agent");
+  expect(await readFile(second, "utf8")).toBe("agent");
+  expect(readdirSync(dir).sort()).toEqual(["checkpoint", "first", "second"]);
+});
 
 it("does not remove a new occupant of a staging path after a successful rename", async () => {
   const { first, plan, commit, fs } = await prepare();

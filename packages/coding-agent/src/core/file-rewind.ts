@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
@@ -122,12 +123,17 @@ function matchesContents(fd: number, expected: Buffer): boolean {
     offset += n;
   }
 }
-function sameFile(path: string, expected: FileIdentity, strict = true) {
+function sameFile(path: string, expected: Stats, strict = true) {
   const current = lstatSync(path, { throwIfNoEntry: false });
   if (!current) return false;
   // Cleanup owns the original name even if the staging file gained an extra link.
   if (!strict) return current.dev === expected.dev && current.ino === expected.ino;
-  return current.nlink === 1 && matchesIdentity(current, expected);
+  return (
+    current.nlink === 1 &&
+    matchesIdentity(current, expected) &&
+    current.size === expected.size &&
+    current.ctimeMs === expected.ctimeMs
+  );
 }
 function matchesFile(file: RestoreFile, expected: Buffer | null): boolean {
   if (!matchesParent(file)) return false;
@@ -158,30 +164,32 @@ function replaceFile(file: RestoreFile, expected: Buffer | null, content: Buffer
   if (!matchesParent(file)) return false;
   const temporary = join(dirname(file.path), `.zpi-rewind-${randomUUID()}`);
   const fd = openSync(temporary, "wx+", 0o600);
+  let staged: Stats | undefined;
+  let renamed = false;
   try {
-    let staged = fstatSync(fd);
-    let renamed = false;
     try {
+      staged = fstatSync(fd);
       writeFileSync(fd, content);
       fchmodSync(fd, file.mode & 0o777);
       staged = fstatSync(fd);
-      if (!matchesContents(fd, content) || !matchesFile(file, expected) || !sameFile(temporary, staged))
-        return false;
-      if (expected === null) {
-        // Restoring a removed file on rollback must not replace a newly created one.
-        linkSync(temporary, file.path);
-      } else {
-        renameSync(temporary, file.path);
-        renamed = true;
-      }
-      // Rollback and any later retry must match the file we actually installed.
-      file.leaf = identity(staged);
-      return true;
+      if (!matchesContents(fd, content)) return false;
     } finally {
-      if (!renamed && sameFile(temporary, staged, false)) rmSync(temporary, { force: true });
+      // A late write error must surface before the destination changes.
+      closeSync(fd);
     }
+    if (!matchesFile(file, expected) || !sameFile(temporary, staged)) return false;
+    if (expected === null) {
+      // Restoring a removed file on rollback must not replace a newly created one.
+      linkSync(temporary, file.path);
+    } else {
+      renameSync(temporary, file.path);
+      renamed = true;
+    }
+    // Rollback and any later retry must match the file we actually installed.
+    file.leaf = identity(staged);
+    return true;
   } finally {
-    closeSync(fd);
+    if (staged && !renamed && sameFile(temporary, staged, false)) rmSync(temporary, { force: true });
   }
 }
 /** Keep workspace and transcript together; roll workspace back if the transcript cannot commit. */
