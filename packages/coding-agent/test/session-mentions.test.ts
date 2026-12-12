@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { expect, it } from "vitest";
 import {
   buildMentionMarkdown,
@@ -7,6 +8,38 @@ import {
 } from "../src/core/mentions.ts";
 
 const id = "d3bd8002-32ab-4fb9-b3a7-b8091f1f567a";
+
+it("finishes parsing incomplete links in a large pasted draft", () => {
+  // Isolate the synchronous parser so a regression cannot hang the test worker.
+  const source = new URL("../src/core/mentions.ts", import.meta.url).href;
+  const output = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import { parseMentions } from ${JSON.stringify(source)};
+    const prefix = "[first](/ok) #sess_second ";
+    for (const draft of ["[a](/" + "\\\\".repeat(64), "[".repeat(90000), "[x](/".repeat(18000)]) {
+      console.log(parseMentions(prefix + draft).map(m => m.path).join(","));
+    }
+  `,
+    ],
+    { timeout: 3000, encoding: "utf8" },
+  );
+  expect(output.trim().split(/\r?\n/)).toEqual(Array(3).fill("/ok,#sess_second"));
+});
+
+it("preserves escaped delimiters, offsets and later references after a broken label", () => {
+  const link = buildMentionMarkdown("@file []", "/work/a (b) > \\file");
+  const first = "text [broken] and ";
+  const raw = String.raw`[other](/work/a\)b)`;
+  const text = `${first}${link} ${raw}`;
+  expect(parseMentions(text)).toMatchObject([
+    { label: "file []", path: "/work/a (b) > \\file", start: first.length, end: first.length + link.length },
+    { label: "other", path: "/work/a)b", start: text.indexOf(raw), end: text.length },
+  ]);
+});
 
 it("keeps backticks inside link labels and destinations as part of the mention", () => {
   const path = "/workspace/file`name.ts";
