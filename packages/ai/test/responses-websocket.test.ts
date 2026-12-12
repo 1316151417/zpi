@@ -901,6 +901,112 @@ it("cancels queued requests without disconnecting or overtaking the active reque
   expect(f.requests).toHaveLength(2);
 });
 
+it.each(["fallback", "cooldown"])("disposes an HTTP %s without accepting a late response", async (phase) => {
+  const f = await fixture();
+  const diagnostics: ResponsesSessionDiagnostic[] = [];
+  const session = new ResponsesSession({
+    resolveProxy: async () => {
+      throw new Error("offline proxy");
+    },
+    onDiagnostic: (event) => diagnostics.push(event),
+  });
+  cleanups.push(() => session.dispose());
+  if (phase === "cooldown") {
+    expect((await f.run([user("first")], { responsesSession: session })).responseId).toBe("http");
+    diagnostics.length = 0;
+  }
+  const entered = deferred<AbortSignal | null | undefined>();
+  const late = deferred<Response>();
+  const observer = vi.fn();
+  const request = f.run([user("dispose")], {
+    responsesSession: session,
+    fetch: async (_, init) => {
+      entered.resolve(init?.signal);
+      return late.promise;
+    },
+    onResponse: observer,
+  });
+  const signal = await entered.promise;
+  session.dispose();
+  const cancelled = signal?.aborted;
+  const early = await Promise.race([request, setImmediate()]);
+  const cancel = vi.fn();
+  late.resolve(
+    new Response(new ReadableStream({ cancel }), { headers: { "content-type": "application/json" } }),
+  );
+  await request;
+  await setImmediate();
+  expect(cancelled).toBe(true);
+  expect(early).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("disposed") });
+  expect(observer).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: expect.stringContaining("disposed") }),
+  );
+  expect(diagnostics.at(-1)).toMatchObject({ event: "error", transport: "http", reason: "disposed" });
+});
+
+it("invalidates a pending HTTP body read on disposal even if the stream ignores abort", async () => {
+  const f = await fixture();
+  const session = new ResponsesSession({
+    resolveProxy: async () => {
+      throw new Error("offline proxy");
+    },
+  });
+  cleanups.push(() => session.dispose());
+  const reading = deferred<void>();
+  const release = deferred<void>();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        reading.resolve();
+        await release.promise;
+        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(completed("late"))}\n\n`));
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const request = f.run([user("dispose")], {
+    responsesSession: session,
+    fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  });
+  await reading.promise;
+  session.dispose();
+  const early = await Promise.race([request, setImmediate()]);
+  release.resolve();
+  await request;
+  expect(early).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("disposed") });
+});
+
+it("cancels HTTP fallback retry waits on session disposal", async () => {
+  const f = await fixture();
+  const session = new ResponsesSession({
+    resolveProxy: async () => {
+      throw new Error("offline proxy");
+    },
+  });
+  cleanups.push(() => session.dispose());
+  const fetcher = vi.fn(async () =>
+    Response.json(
+      { error: { message: "Busy" } },
+      {
+        status: 503,
+        headers: { "retry-after-ms": "1" },
+      },
+    ),
+  );
+  const result = await f.run([user("dispose")], {
+    responsesSession: session,
+    fetch: fetcher,
+    maxRetries: 1,
+    onRetry: (retry) => {
+      if (retry) session.dispose();
+    },
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("disposed") });
+});
+
 it("disposes both an unresolved proxy lookup and its queued requests", async () => {
   const f = await fixture();
   const entered = Promise.withResolvers<void>();

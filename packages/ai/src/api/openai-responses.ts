@@ -7,6 +7,7 @@ import type {
   ResponseStreamEvent,
 } from "openai/resources/responses/responses";
 import type { Model, SimpleStreamOptions, ThinkingContent, ToolCall, TranscriptContext } from "../types.ts";
+import { abortable } from "../utils/abort.ts";
 import { measureContextBreakdown } from "../utils/context-breakdown.ts";
 import { calculateCost } from "../utils/cost.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
@@ -271,7 +272,7 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       payload.store = false;
     }
     output.contextBreakdown = measureContextBreakdown(payload);
-    async function http() {
+    async function http(signal = options.signal) {
       const { data: chunks, response } = await retryProviderRequest<{
         data: readonly ResponseStreamEvent[] | AsyncIterable<ResponseStreamEvent>;
         response: Response;
@@ -284,26 +285,33 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
               stream: false as const,
             };
             return client.responses
-              .create(params, { signal: options.signal })
+              .create(params, { signal })
               .asResponse()
               .then((response) => ({ data: [], response }));
           }
           return client.responses
-            .create(payload as unknown as ResponseCreateParamsStreaming, { signal: options.signal })
+            .create(payload as unknown as ResponseCreateParamsStreaming, { signal })
             .withResponse();
         },
         {
           ...options,
+          signal,
           maxRetries: options.maxRetries ?? 2,
           // Subscription overload is handled by the session across both transports.
           shouldRetry: (failure) => model.auth !== "chatgpt" || failure.code !== "server_is_overloaded",
         },
       );
-      await options.onResponse?.(
-        { status: response.status, headers: Object.fromEntries(response.headers) },
-        model,
-      );
-      if (options.signal?.aborted) throw new Error("Request aborted");
+      if (!signal?.aborted)
+        await options.onResponse?.(
+          { status: response.status, headers: Object.fromEntries(response.headers) },
+          model,
+        );
+      if (signal?.aborted) {
+        // Release a late body without letting a custom ReadableStream stall cancellation.
+        if (response.body && !response.body.locked)
+          await abortable(response.body.cancel(signal.reason), signal);
+        signal.throwIfAborted();
+      }
       return responsesEvents(chunks, response);
     }
     const session = options.responsesSession;

@@ -8,6 +8,7 @@ import { SocksProxyAgent } from "socks-proxy-agent";
 import { WebSocket } from "ws";
 import type { Model, StreamOptions } from "../types.ts";
 import { abortable } from "../utils/abort.ts";
+import { closeStreamIterator } from "../utils/stream-idle-timeout.ts";
 import { isJsonObject } from "../utils/transcript.ts";
 
 type Payload = Record<string, unknown> & { input: unknown[] };
@@ -119,7 +120,7 @@ export class ResponsesSession {
     model: Model,
     payload: Payload,
     options: StreamOptions,
-    http: () => Promise<AsyncIterable<ResponseStreamEvent>>,
+    http: (signal: AbortSignal) => Promise<AsyncIterable<ResponseStreamEvent>>,
     start: () => void,
   ): AsyncGenerator<ResponseStreamEvent> {
     let release!: () => void;
@@ -148,15 +149,28 @@ export class ResponsesSession {
     const httpEvents = async function* (session: ResponsesSession) {
       session.stats.httpRequests++;
       report("request", "http");
+      let iterator: AsyncIterator<ResponseStreamEvent> | undefined;
       try {
-        for await (const event of await http()) {
+        signal.throwIfAborted();
+        // A custom fetch or response body may ignore abort. Discard any late generation.
+        const stream = await abortable(http(signal), signal);
+        iterator = stream[Symbol.asyncIterator]();
+        for (;;) {
+          signal.throwIfAborted();
+          const { done, value: event } = await abortable(iterator.next(), signal);
+          signal.throwIfAborted();
+          if (done) return;
           if (event.type === "response.completed" || event.type === "response.incomplete")
             report("complete", "http");
           yield event;
         }
       } catch (error) {
-        report("error", "http", "transport");
+        report("error", "http", session.disposed ? "disposed" : signal.aborted ? "aborted" : "transport");
+        signal.throwIfAborted();
         throw error;
+      } finally {
+        if (signal.aborted) void closeStreamIterator(iterator);
+        else await iterator?.return?.();
       }
     };
     const abort = () => this.disconnect();
