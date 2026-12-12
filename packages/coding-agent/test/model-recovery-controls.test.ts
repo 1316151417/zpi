@@ -19,6 +19,85 @@ import { directory } from "./helpers/session-fixture.ts";
 
 afterEach(() => vi.useRealTimers());
 
+it.each(["prepareRequest", "beforeModelRequest", "beginAssistantStep"])(
+  "stop during %s prevents later request hooks and preserves a usable transcript",
+  async (stage) => {
+    const cwd = await directory();
+    const manager = SessionManager.create(cwd, join(cwd, "sessions"));
+    const runtime = await ModelRuntime.create();
+    const requests: TranscriptContext[] = [];
+    runtime.registerProvider("fake", {
+      models: [fakeConfig("")],
+      streamSimple(model, context) {
+        requests.push(context);
+        const events = createAssistantMessageEventStream();
+        events.end({ ...emptyAssistant(model), content: [{ type: "text", text: "ready" }] });
+        return events;
+      },
+    });
+    const beforeModelRequest = vi.fn();
+    const modelRequestOptions = vi.fn(() => ({}));
+    const { session } = await createAgentSession({
+      cwd,
+      modelRuntime: runtime,
+      sessionManager: manager,
+      resourceLoader: new StaticResourceLoader(),
+      beforeModelRequest,
+      modelRequestOptions,
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const prepare = manager.prepareRequest.bind(manager);
+    const begin = manager.beginAssistantStep.bind(manager);
+    const steps = vi.spyOn(manager, "beginAssistantStep");
+    if (stage === "prepareRequest")
+      vi.spyOn(manager, "prepareRequest").mockImplementationOnce(async (...args) => {
+        const context = await prepare(...args);
+        entered.resolve();
+        await release.promise;
+        return context;
+      });
+    else if (stage === "beginAssistantStep")
+      steps.mockImplementationOnce(async (message) => {
+        await begin(message);
+        entered.resolve();
+        await release.promise;
+      });
+    else beforeModelRequest.mockImplementationOnce(() => void session.abort());
+    try {
+      const running = session.prompt("first");
+      if (stage !== "beforeModelRequest") {
+        await entered.promise;
+        const stop = session.abort();
+        release.resolve();
+        await stop;
+      }
+      await running;
+      expect(session.isIdle).toBe(true);
+      expect(requests).toHaveLength(0);
+      expect(beforeModelRequest).toHaveBeenCalledTimes(stage === "prepareRequest" ? 0 : 1);
+      expect(steps).toHaveBeenCalledTimes(stage === "beginAssistantStep" ? 1 : 0);
+      expect(modelRequestOptions).not.toHaveBeenCalled();
+      await session.prompt("next");
+      expect(requests).toHaveLength(1);
+      expect(modelRequestOptions).toHaveBeenCalledOnce();
+      const reopened = SessionManager.open(manager.getSessionFile() as string);
+      const assistants = reopened
+        .getEntries()
+        .flatMap((entry) =>
+          entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
+        );
+      expect(assistants).toMatchObject([
+        { stopReason: "aborted", content: [] },
+        { stopReason: "stop", content: [{ text: "ready" }] },
+      ]);
+    } finally {
+      release.resolve();
+      session.dispose();
+    }
+  },
+);
+
 it.each([false, true])("stop wins over a just-released retry backoff (pending guide=%s)", async (guide) => {
   const cwd = await directory();
   const runtime = await ModelRuntime.create();

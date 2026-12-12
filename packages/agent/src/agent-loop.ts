@@ -30,10 +30,12 @@ export async function runAgentLoopContinue(
   signal: AbortSignal | undefined,
   streamFn: StreamFn,
 ): Promise<AgentMessage[]> {
-  const converted = await config.convertToLlm(context.messages);
-  const last = converted.findLast((message) => message.role !== "system");
-  if (!last || (last.role !== "user" && last.role !== "toolResult"))
-    throw new Error("Cannot continue: last message must be user or toolResult");
+  if (!signal?.aborted) {
+    const converted = await config.convertToLlm(context.messages);
+    const last = converted.findLast((message) => message.role !== "system");
+    if (!last || (last.role !== "user" && last.role !== "toolResult"))
+      throw new Error("Cannot continue: last message must be user or toolResult");
+  }
   return run(declareTools(context), context, config, emit, signal, streamFn);
 }
 async function run(
@@ -66,8 +68,12 @@ async function run(
   try {
     for (const prompt of prompts) await add(prompt);
     while (true) {
-      for (const message of config.getPendingMessages?.() ?? []) await add(message);
-      const selection = config.getRequestSelection?.();
+      // The prompt or previous turn may have finished persisting after Stop.
+      // Leave unclaimed inbox messages with their owner for the next request.
+      if (!signal?.aborted) {
+        for (const message of config.getPendingMessages?.() ?? []) await add(message);
+      }
+      const selection = signal?.aborted ? undefined : config.getRequestSelection?.();
       const model = selection?.model ?? config.model;
       let assistant = emptyAssistant(model);
       let started = false;
@@ -79,7 +85,10 @@ async function run(
         const transformed = config.transformContext
           ? await config.transformContext([...context.messages], signal)
           : context.messages;
-        const transcript = normalizeContext({ messages: await config.convertToLlm(transformed) });
+        signal?.throwIfAborted();
+        const converted = await config.convertToLlm(transformed);
+        signal?.throwIfAborted();
+        const transcript = normalizeContext({ messages: converted });
         const {
           model: _,
           convertToLlm: __,
@@ -97,6 +106,7 @@ async function run(
           ...options
         } = config;
         const apiKey = (await getApiKey?.(model.provider)) ?? config.apiKey;
+        signal?.throwIfAborted();
         const events = await streamFn(model, transcript, {
           ...options,
           ...(selection ? { reasoning: selection.thinkingLevel } : {}),

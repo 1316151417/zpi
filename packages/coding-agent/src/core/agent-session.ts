@@ -231,8 +231,11 @@ export class AgentSession {
       },
       streamFn: async (m, c, o) => {
         c = await this.manager.prepareRequest(m, c);
+        o?.signal?.throwIfAborted();
         extensions.beforeModelRequest?.(m, c);
+        o?.signal?.throwIfAborted();
         await this.manager.beginAssistantStep(emptyAssistant(m));
+        o?.signal?.throwIfAborted();
         return this.streamWithRecovery(m, c, o);
       },
       transformContext: async (messages, signal) => {
