@@ -1,9 +1,10 @@
 // Local agent output and resultBudget behavior follow ZCode (Apache-2.0).
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { JsonValue } from "@zpi-dev/ai";
-import { openTaskOutput } from "../background/output.ts";
+import { isJsonObject, type JsonValue } from "@zpi-dev/ai";
+import { openTaskOutput, outputIdentity } from "../background/output.ts";
 import type { SubagentTask } from "../types.ts";
 import {
   completedAgentOutput,
@@ -15,30 +16,52 @@ import {
 
 async function openArtifact(path: string) {
   const artifact = await openTaskOutput(path);
-  if (artifact.links === 1n) return artifact;
+  if (artifact.stat.nlink === 1n) return artifact;
   await artifact.file.close();
   throw new Error("子智能体输出文件存在其他硬链接");
 }
 
-async function writeArtifact(path: string, text: string) {
-  const previous = await lstat(path).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  if (previous && (!previous.isFile() || previous.nlink !== 1))
+function allowMissing(error: NodeJS.ErrnoException) {
+  if (error.code === "ENOENT") return undefined;
+  throw error;
+}
+const version = (path: string) => lstat(path, { bigint: true }).catch(allowMissing);
+
+function unchanged(before: BigIntStats | undefined, after: BigIntStats | undefined) {
+  if (!before || !after) return before === after;
+  return (
+    after.isFile() &&
+    after.nlink === 1n &&
+    outputIdentity(before) === outputIdentity(after) &&
+    before.size === after.size &&
+    before.mtimeNs === after.mtimeNs &&
+    before.ctimeNs === after.ctimeNs
+  );
+}
+
+async function writeArtifact(path: string, text: string, previous: BigIntStats | undefined) {
+  if (previous && (!previous.isFile() || previous.nlink !== 1n))
     throw new Error("子智能体输出路径被其他文件占用");
   // Stage beside the destination so a late link replacement cannot redirect a truncating write.
   const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
   const staged = await open(temporary, "wx", 0o600);
   try {
-    try {
-      await staged.writeFile(text);
-    } finally {
-      await staged.close();
-    }
+    await staged.writeFile(text);
+    const [written, source, target] = await Promise.all([
+      staged.stat({ bigint: true }),
+      version(temporary),
+      version(path),
+    ]);
+    if (!unchanged(written, source) || !unchanged(previous, target))
+      throw new Error("写入期间子智能体输出文件已变化");
     await rename(temporary, path);
   } catch (error) {
-    await rm(temporary, { force: true });
+    const current = await version(temporary);
+    if (current && outputIdentity(current) === outputIdentity(await staged.stat({ bigint: true })))
+      await rm(temporary, { force: true });
     throw error;
+  } finally {
+    await staged.close();
   }
 }
 
@@ -65,15 +88,17 @@ export class SubagentArtifacts {
   async metadata(task: SubagentTask, profile?: unknown) {
     if (!task.metadataFile) return;
     await mkdir(dirname(task.metadataFile), { recursive: true });
-    let previous: { profileSnapshot?: unknown } = {};
-    try {
-      const { file } = await openArtifact(task.metadataFile);
+    const previous = await openArtifact(task.metadataFile).catch(allowMissing);
+    let profileSnapshot = profile;
+    if (previous) {
       try {
-        previous = JSON.parse(await file.readFile("utf8"));
+        const data: unknown = JSON.parse(await previous.file.readFile("utf8"));
+        if (!isJsonObject(data)) throw new Error("子智能体元数据无效");
+        profileSnapshot ??= data.profileSnapshot;
       } finally {
-        await file.close();
+        await previous.file.close();
       }
-    } catch {}
+    }
     await writeArtifact(
       task.metadataFile,
       `${JSON.stringify(
@@ -88,7 +113,7 @@ export class SubagentArtifacts {
           parentSessionId: task.parentSessionId,
           parentToolUseId: task.parentToolCallId,
           profileId: task.agentType,
-          profileSnapshot: profile ?? previous?.profileSnapshot,
+          profileSnapshot,
           prompt: task.prompt ?? "",
           status:
             task.status === "aborted" || task.status === "interrupted" ? "stopped" : providerTaskStatus(task),
@@ -113,6 +138,7 @@ export class SubagentArtifacts {
         null,
         2,
       )}\n`,
+      previous?.stat,
     );
   }
   async finish(task: SubagentTask) {
@@ -127,7 +153,7 @@ export class SubagentArtifacts {
     for (const path of [task.outputFile, task.taskOutputFile]) {
       if (!path) continue;
       await mkdir(dirname(path), { recursive: true });
-      await writeArtifact(path, content);
+      await writeArtifact(path, content, await version(path));
     }
     await this.metadata(task);
   }
