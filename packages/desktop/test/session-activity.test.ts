@@ -48,6 +48,7 @@ it("stamps streaming activity at the Host and does not promote metadata or stale
   const updatedAt = f.host.listRecentSessions()[0].updatedAt;
   f.host.renameSession(id, "metadata");
   expect(events.at(-1)?.activityAt).toBeUndefined();
+  expect(f.host.listRecentSessions()[0].activitySeq).toBe(events.at(-1)?.seq);
   expect(f.host.listRecentSessions()[0].updatedAt).toBe(updatedAt);
   await f.host.close();
 });

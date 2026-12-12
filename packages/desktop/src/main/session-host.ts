@@ -83,6 +83,7 @@ import type {
   TaskSearchResult,
 } from "../shared/bridge.ts";
 import { availablePresets, taskPinLimit, toPreset, toThinking } from "../shared/config.ts";
+import { updatesTaskRecord } from "../shared/event-batches.ts";
 import { supportsFastMode, withFastMode } from "../shared/fast-mode.ts";
 import type { HooksCatalog, HookTarget, SaveHookInput } from "../shared/hooks.ts";
 import { type ReviewDiffData, reviewPatchStats } from "../shared/review.ts";
@@ -2588,10 +2589,8 @@ export class SessionHost {
     if (event.type === "history_reset") this.historyResets.set(id, seq);
     const record = this.record(id);
     const activityAt = sessionActivityAt(event, record.updatedAt, Date.now());
-    if (activityAt !== undefined) {
-      record.updatedAt = activityAt;
-      record.activitySeq = seq;
-    }
+    if (activityAt !== undefined) record.updatedAt = activityAt;
+    if (updatesTaskRecord(event, activityAt)) record.activitySeq = seq;
     if (event.type === "started") record.running = true;
     if (event.type === "settled") record.running = false;
     const envelope = {

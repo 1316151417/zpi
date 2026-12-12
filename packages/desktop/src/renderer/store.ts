@@ -1,11 +1,5 @@
 import { buildMentionMarkdown } from "@zpi-dev/coding-agent/input";
-import type {
-  DesktopEvent,
-  DesktopEventEnvelope,
-  InputSuggestion,
-  InteractionBehavior,
-  SessionView,
-} from "@zpi-dev/ui";
+import type { DesktopEventEnvelope, InputSuggestion, InteractionBehavior, SessionView } from "@zpi-dev/ui";
 import {
   appendSelection,
   ComposerDraftStore,
@@ -32,6 +26,7 @@ import {
   eventBatchMaxChars,
   eventBatchMaxEvents,
   streamEventChars,
+  updatesTaskRecord,
 } from "../shared/event-batches.ts";
 import { workspaceShortcutBlocked } from "./app-shortcuts.ts";
 import { logRendererError } from "./error-log.ts";
@@ -277,12 +272,11 @@ let queueChars = 0;
 let frame = 0;
 function reduceSessionRecord(
   record: SessionRecord,
-  event: DesktopEvent,
-  envelope?: DesktopEventEnvelope,
+  { event, seq, activityAt }: DesktopEventEnvelope,
 ): SessionRecord {
-  if (envelope?.activityAt !== undefined) {
-    if ((record.activitySeq ?? 0) >= envelope.seq) return record;
-    record = { ...record, updatedAt: envelope.activityAt, activitySeq: envelope.seq };
+  if (updatesTaskRecord(event, activityAt)) {
+    if ((record.activitySeq ?? 0) >= seq) return record;
+    record = { ...record, updatedAt: activityAt ?? record.updatedAt, activitySeq: seq };
   }
   switch (event.type) {
     case "side_chat_activity_changed":
@@ -350,7 +344,7 @@ function apply(events: DesktopEventEnvelope[]): void {
     }
     const record = records.get(e.sessionId);
     if (record) {
-      const next = reduceSessionRecord(record, e.event, e);
+      const next = reduceSessionRecord(record, e);
       if (next !== record) {
         if (records === state.sessions) records = new Map(records);
         records.set(e.sessionId, next);
@@ -495,6 +489,7 @@ let requestedRefresh = 0;
 let appliedRefresh = 0;
 export async function refresh(): Promise<void> {
   const request = ++requestedRefresh;
+  const before = useStore.getState().sessions;
   const [projects, recent, settings] = await Promise.all([
     window.zpi.listProjects().then(unwrap),
     window.zpi.listRecentSessions().then(unwrap),
@@ -520,6 +515,10 @@ export async function refresh(): Promise<void> {
           current && (current.activitySeq ?? 0) > (record.activitySeq ?? 0)
             ? {
                 ...record,
+                title: current.title !== before.get(record.id)?.title ? current.title : record.title,
+                draft: current.draft,
+                unreadAt: current.unreadAt,
+                pendingQuestion: current.pendingQuestion,
                 updatedAt: current.updatedAt,
                 activitySeq: current.activitySeq,
                 status: current.status,
@@ -681,7 +680,7 @@ export async function selectSession(id: string, navigation = beginNavigation()):
           ? sessions.get(id)
           : snapshot.session;
       if (record) {
-        for (const e of buffered) if (e.seq > snapshot.seq) record = reduceSessionRecord(record, e.event, e);
+        for (const e of buffered) if (e.seq > snapshot.seq) record = reduceSessionRecord(record, e);
         sessions.set(id, record);
       }
       retainQuestionDraft(id, view.question?.id);

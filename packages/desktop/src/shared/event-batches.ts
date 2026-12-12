@@ -1,9 +1,19 @@
-import type { DesktopEventEnvelope } from "@zpi-dev/ui";
+import type { DesktopEvent, DesktopEventEnvelope } from "@zpi-dev/ui";
 
 export const eventBatchIntervalMs = 30;
 export const eventBatchMaxEvents = 256;
 /** UTF-16 content budget; envelopes and a single oversized event are counted separately. */
 export const eventBatchMaxChars = 128 * 1024;
+
+/** A rename, read or question changes the task row without moving it up the list. */
+export function updatesTaskRecord(event: DesktopEvent, activityAt: number | undefined): boolean {
+  return (
+    activityAt !== undefined ||
+    event.type === "session_changed" ||
+    event.type === "session_read" ||
+    event.type === "question_changed"
+  );
+}
 
 export function streamEventChars(envelope: DesktopEventEnvelope): number {
   return envelope.event.type === "block_delta" ? envelope.event.delta.length : 0;

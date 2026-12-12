@@ -555,6 +555,48 @@ it.each(["pin", "archive"])(
   },
 );
 
+it("does not reuse a running task as a draft when a pre-send list finishes late", async () => {
+  const f = await setup();
+  f.session.draft = true;
+  const draft = { ...f.session, id: "sending" };
+  f.store.useStore.setState({ sessions: new Map([[draft.id, draft]]) });
+  f.bridge.listRecentSessions.mockResolvedValueOnce({ ok: true, value: [draft] });
+  const loading = f.store.refresh();
+  f.emit({
+    sessionId: draft.id,
+    runId: "run",
+    seq: 1,
+    activityAt: 20,
+    event: { type: "started", text: "hello", startedAt: 20, modelLabel: "model" },
+  });
+  f.frame();
+  await loading;
+  expect(f.store.useStore.getState().sessions.get(draft.id)).toMatchObject({ running: true, draft: false });
+  f.bridge.createSession.mockResolvedValueOnce({ ok: true, value: { ...f.session, draft: true } });
+  expect(await f.store.newSession(null)).toBe(f.session.id);
+  f.unsubscribe();
+});
+
+it("keeps newer read, title and question events without reordering the task", async () => {
+  const f = await setup();
+  const old = { ...f.session, unreadAt: 9, updatedAt: 9 };
+  f.store.useStore.setState({ sessions: new Map([[old.id, old]]) });
+  f.bridge.listRecentSessions.mockResolvedValueOnce({ ok: true, value: [old] });
+  const loading = f.store.refresh();
+  const common = { sessionId: old.id, runId: "run" };
+  f.batch([
+    { ...common, seq: 1, event: { type: "session_read", unreadAt: 9 } },
+    { ...common, seq: 2, event: { type: "session_changed", title: "new" } },
+    { ...common, seq: 3, event: { type: "question_changed", question: { id: "q", questions: [] } } },
+  ]);
+  f.frame();
+  await loading;
+  const row = f.store.useStore.getState().sessions.get(old.id);
+  expect(row).toMatchObject({ title: "new", pendingQuestion: { id: "q" }, updatedAt: 9 });
+  expect(row?.unreadAt).toBeUndefined();
+  f.unsubscribe();
+});
+
 it("late list snapshots preserve newer activity and running facts while applying metadata", async () => {
   const f = await setup();
   const gate = deferred();
