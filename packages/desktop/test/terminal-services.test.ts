@@ -56,6 +56,93 @@ it("protects the worktree containing a terminal in a dot-prefixed directory unti
   expect(services.hasTerminalInDirectory("/workspace")).toBe(false);
 });
 
+it("keeps a terminal and its worktree protected if an explicit close fails, then allows a retry", async () => {
+  const services = new PaneServices({} as never, vi.fn());
+  const { id } = await services.createTerminal("/workspace");
+  pty.kill.mockImplementationOnce(() => {
+    throw new Error("kill failed");
+  });
+  expect(() => services.closeTerminal(id)).toThrow("kill failed");
+  expect(services.hasTerminalInDirectory("/workspace")).toBe(true);
+  services.closeTerminal(id);
+  expect(pty.kill).toHaveBeenCalledTimes(2);
+  expect(services.hasTerminalInDirectory("/workspace")).toBe(false);
+});
+
+it("does not publish output or exit synchronously triggered by an explicit PTY close", async () => {
+  const emit = vi.fn();
+  const services = new PaneServices({} as never, emit);
+  const { id } = await services.createTerminal("/workspace");
+  const data = pty.onData.mock.calls[0][0] as (text: string) => void;
+  const exit = pty.onExit.mock.calls[0][0] as (event: { exitCode: number }) => void;
+  pty.kill.mockImplementationOnce(() => {
+    data("closing");
+    exit({ exitCode: 0 });
+  });
+  services.closeTerminal(id);
+  expect(emit).not.toHaveBeenCalled();
+  expect(services.hasTerminalInDirectory("/workspace")).toBe(false);
+});
+
+it("resets every PTY, isolating failed handles from the next renderer until cleanup succeeds", async () => {
+  const emit = vi.fn();
+  const report = vi.fn();
+  const failed = new Error("cannot terminate shell");
+  const kill = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      throw failed;
+    })
+    .mockImplementationOnce(() => {
+      throw failed;
+    });
+  const data = { dispose: vi.fn() };
+  const exit = { dispose: vi.fn() };
+  pty.onData.mockReturnValueOnce(data);
+  pty.onExit.mockReturnValueOnce(exit);
+  vi.mocked(spawn).mockReturnValueOnce({ ...pty, kill } as unknown as ReturnType<typeof spawn>);
+  const services = new PaneServices({} as never, emit, undefined, undefined, report);
+  const first = await services.createTerminal("/first");
+  await services.createTerminal("/second");
+  const lateOutput = pty.onData.mock.calls[0][0] as (text: string) => void;
+  expect(() => services.reset()).not.toThrow();
+  expect(report).toHaveBeenCalledExactlyOnceWith(failed);
+  expect(pty.kill).toHaveBeenCalledOnce();
+  expect(services.hasTerminalInDirectory("/second")).toBe(false);
+  expect(services.hasTerminalInDirectory("/first")).toBe(true);
+  expect(() => services.terminalInput(first.id, "x")).toThrow("not_found");
+  services.resizeTerminal(first.id, 80, 24);
+  expect(pty.resize).not.toHaveBeenCalled();
+  lateOutput("previous window");
+  expect(emit).not.toHaveBeenCalled();
+  expect(data.dispose).toHaveBeenCalledOnce();
+  services.reset();
+  expect(report).toHaveBeenCalledTimes(2);
+  expect(data.dispose).toHaveBeenCalledOnce();
+  services.close();
+  services.close();
+  expect(kill).toHaveBeenCalledTimes(3);
+  expect(pty.kill).toHaveBeenCalledOnce();
+  expect(exit.dispose).toHaveBeenCalledOnce();
+  expect(services.hasTerminalInDirectory("/first")).toBe(false);
+});
+
+it("releases a failed PTY on natural exit without emitting into the replacement renderer", async () => {
+  const emit = vi.fn();
+  const services = new PaneServices({} as never, emit, undefined, undefined, vi.fn());
+  await services.createTerminal("/workspace");
+  pty.kill.mockImplementationOnce(() => {
+    throw new Error("kill failed");
+  });
+  services.reset();
+  const exit = pty.onExit.mock.calls[0][0] as (event: { exitCode: number }) => void;
+  exit({ exitCode: 0 });
+  expect(services.hasTerminalInDirectory("/workspace")).toBe(false);
+  expect(emit).not.toHaveBeenCalled();
+  services.close();
+  expect(pty.kill).toHaveBeenCalledOnce();
+});
+
 it("waits for profile detection before starting a PTY and preserves the terminal limit across concurrent opens", async () => {
   const pending = Promise.withResolvers<TerminalProfile | undefined>();
   vi.mocked(readTerminalProfile).mockReturnValue(pending.promise);

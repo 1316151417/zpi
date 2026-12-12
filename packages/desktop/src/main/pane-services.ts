@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { type BrowserWindow, session, type WebContents, type WebPreferences, webContents } from "electron";
-import type { IPty } from "node-pty";
+import {
+  type BrowserWindow,
+  type Event as ElectronEvent,
+  type Input,
+  session,
+  type WebContents,
+  type WebPreferences,
+  webContents,
+} from "electron";
+import type { IDisposable, IPty } from "node-pty";
 import type { BrowserState, PaneEvent } from "../shared/bridge.ts";
 import type { ShortcutKeyEvent } from "../shared/shortcuts.ts";
 import { browserUrl } from "./browser-url.ts";
@@ -9,29 +17,60 @@ import { isPathInside } from "./path-bounds.ts";
 import type { ShortcutModifier } from "./shortcut-modifier.ts";
 import { readTerminalProfile } from "./terminal-profile.ts";
 import { terminalShell } from "./terminal-shell.ts";
+
+interface TerminalEntry {
+  pty: IPty;
+  cwd: string;
+  epoch: number;
+  data?: IDisposable;
+  exit?: IDisposable;
+}
+interface BrowserEntry {
+  epoch: number;
+  content?: WebContents;
+  url: string;
+  visible: boolean;
+  error?: string;
+  detach?: () => void;
+}
+
+// Native close can synchronously emit events. Suppress them, but keep a failed
+// handle under the original ID so explicit close and window teardown can retry.
+function closeNative<T>(entries: Map<string, T>, id: string, close: (entry: T) => void) {
+  const entry = entries.get(id);
+  if (!entry) return;
+  entries.delete(id);
+  try {
+    close(entry);
+    return entry;
+  } catch (error) {
+    entries.set(id, entry);
+    throw error;
+  }
+}
+
 export class PaneServices {
   private disposed = false;
   private epoch = 0;
-  private terminals = new Map<string, IPty>();
-  private terminalDirectories = new Map<string, string>();
-  private browsers = new Map<
-    string,
-    { content?: WebContents; url: string; visible: boolean; error?: string }
-  >();
+  private terminals = new Map<string, TerminalEntry>();
+  private browsers = new Map<string, BrowserEntry>();
   private window: BrowserWindow;
   private emit: (event: PaneEvent) => void;
   private shortcut: (event: ShortcutKeyEvent) => boolean;
   private modifier?: ShortcutModifier;
+  private report: (error: unknown) => void;
   constructor(
     window: BrowserWindow,
     emit: (event: PaneEvent) => void,
     shortcut: (event: ShortcutKeyEvent) => boolean = () => false,
     modifier?: ShortcutModifier,
+    report: (error: unknown) => void = console.error,
   ) {
     this.window = window;
     this.emit = emit;
     this.shortcut = shortcut;
     this.modifier = modifier;
+    this.report = report;
   }
   async createTerminal(cwd: string) {
     const epoch = this.epoch;
@@ -53,14 +92,15 @@ export class PaneServices {
       env: { ...env, TERM: "xterm-256color" },
     });
     const id = randomUUID();
-    this.terminals.set(id, pty);
-    this.terminalDirectories.set(id, cwd);
-    pty.onData((data) => {
-      if (this.terminals.has(id)) this.emit({ type: "terminal", id, data });
+    const entry: TerminalEntry = { pty, cwd, epoch };
+    this.terminals.set(id, entry);
+    entry.data = pty.onData((data) => {
+      if (epoch === this.epoch && this.terminals.has(id)) this.emit({ type: "terminal", id, data });
     });
-    pty.onExit(({ exitCode }) => {
+    entry.exit = pty.onExit(({ exitCode }) => {
       if (!this.terminals.delete(id)) return;
-      this.terminalDirectories.delete(id);
+      this.releaseTerminal(entry);
+      if (epoch !== this.epoch) return;
       this.emit({ type: "terminal", id, data: `\r\n[终端已退出 ${exitCode}]\r\n`, exited: true });
     });
     return { id, shell: basename(shell), profile };
@@ -68,9 +108,9 @@ export class PaneServices {
   terminalInput(id: string, data: string) {
     if (typeof data !== "string" || Buffer.byteLength(data) > 1024 * 1024)
       throw new Error("invalid_input: 终端输入超限");
-    const pty = this.terminals.get(id);
-    if (!pty) throw new Error("not_found: 终端已关闭");
-    pty.write(data);
+    const entry = this.terminals.get(id);
+    if (!entry || entry.epoch !== this.epoch) throw new Error("not_found: 终端已关闭");
+    entry.pty.write(data);
   }
   resizeTerminal(id: string, cols: number, rows: number) {
     if (
@@ -82,23 +122,26 @@ export class PaneServices {
       rows > 1000
     )
       throw new Error("invalid_input: 终端尺寸无效");
-    this.terminals.get(id)?.resize(cols, rows);
+    const entry = this.terminals.get(id);
+    if (entry?.epoch === this.epoch) entry.pty.resize(cols, rows);
   }
   closeTerminal(id: string) {
-    const pty = this.terminals.get(id);
-    this.terminals.delete(id);
-    this.terminalDirectories.delete(id);
-    pty?.kill();
+    const entry = closeNative(this.terminals, id, ({ pty }) => pty.kill());
+    if (entry) this.releaseTerminal(entry);
+  }
+  private releaseTerminal(entry: TerminalEntry) {
+    this.cleanup(() => entry.data?.dispose());
+    this.cleanup(() => entry.exit?.dispose());
   }
   hasTerminalInDirectory(directory: string): boolean {
-    return [...this.terminalDirectories.values()].some((cwd) => isPathInside(directory, cwd));
+    return [...this.terminals.values()].some(({ cwd }) => isPathInside(directory, cwd));
   }
   createBrowser(input: string): BrowserState {
     if (this.disposed) throw new Error("not_found: 窗口已关闭");
     const url = input === "" ? "" : browserUrl(input);
     if (this.browsers.size >= 12) throw new Error("busy: 请先关闭部分浏览器标签");
     const id = randomUUID();
-    this.browsers.set(id, { url, visible: false });
+    this.browsers.set(id, { url, visible: false, epoch: this.epoch });
     return this.browserState(id);
   }
   prepareBrowserGuest(preferences: WebPreferences, params: Record<string, string>): boolean {
@@ -155,8 +198,8 @@ export class PaneServices {
     // dom-ready 会随导航重复发生，只绑定一次，不能重复导航或丢失网页状态。
     if (entry.content === content) return;
     entry.content = content;
-    this.modifier?.observe(content);
-    content.on("before-input-event", (event, input) => {
+    const disposeModifier = this.modifier?.observe(content);
+    const beforeInput = (event: ElectronEvent, input: Input) => {
       if (input.type !== "keyDown") return;
       if (
         this.shortcut({
@@ -171,7 +214,8 @@ export class PaneServices {
         })
       )
         event.preventDefault();
-    });
+    };
+    content.on("before-input-event", beforeInput);
     content.on("will-navigate", (event, target) => {
       try {
         browserUrl(target);
@@ -187,6 +231,7 @@ export class PaneServices {
       }
     });
     content.setWindowOpenHandler(({ url }) => {
+      if (entry.epoch !== this.epoch || !this.browsers.has(id)) return { action: "deny" };
       try {
         const target = browserUrl(url);
         void this.navigate(id, target);
@@ -196,37 +241,47 @@ export class PaneServices {
       return { action: "deny" };
     });
     const update = () => {
-      if (this.browsers.has(id) && !content.isDestroyed())
+      if (entry.epoch === this.epoch && this.browsers.has(id) && !content.isDestroyed())
         this.emit({ type: "browser", state: this.browserState(id) });
     };
-    content.on("did-start-loading", () => {
-      const entry = this.browsers.get(id);
-      if (entry) entry.error = undefined;
+    const loading = () => {
+      entry.error = undefined;
       update();
-    });
+    };
+    const failed = (_: unknown, code: number, description: string, __: string, mainFrame: boolean) => {
+      if (mainFrame && code !== -3) {
+        entry.error = description;
+        update();
+      }
+    };
+    const gone = () => {
+      entry.error = "页面进程已退出，请刷新";
+      update();
+    };
+    content.on("did-start-loading", loading);
     content.on("did-stop-loading", update);
     content.on("did-navigate", update);
     content.on("did-navigate-in-page", update);
     content.on("page-title-updated", update);
-    content.on("did-fail-load", (_, code, description, __, mainFrame) => {
-      if (mainFrame && code !== -3) {
-        const entry = this.browsers.get(id);
-        if (entry) entry.error = description;
-        update();
-      }
-    });
-    content.on("render-process-gone", () => {
-      const entry = this.browsers.get(id);
-      if (entry) {
-        entry.error = "页面进程已退出，请刷新";
-        update();
-      }
-    });
+    content.on("did-fail-load", failed);
+    content.on("render-process-gone", gone);
+    entry.detach = () => {
+      // If native close fails, keep the navigation guards but stop forwarding into a new renderer.
+      content.removeListener("before-input-event", beforeInput);
+      content.removeListener("did-start-loading", loading);
+      content.removeListener("did-stop-loading", update);
+      content.removeListener("did-navigate", update);
+      content.removeListener("did-navigate-in-page", update);
+      content.removeListener("page-title-updated", update);
+      content.removeListener("did-fail-load", failed);
+      content.removeListener("render-process-gone", gone);
+      disposeModifier?.();
+    };
     if (entry.url) void this.navigate(id, entry.url);
   }
   private browser(id: string) {
     const entry = this.browsers.get(id);
-    if (!entry) throw new Error("not_found: 浏览器标签已关闭");
+    if (!entry || entry.epoch !== this.epoch) throw new Error("not_found: 浏览器标签已关闭");
     return entry;
   }
   private browserState(id: string): BrowserState {
@@ -258,7 +313,7 @@ export class PaneServices {
       await entry.content.loadURL(target);
     } catch (error) {
       if (String(error).includes("ERR_ABORTED")) return;
-      if (this.browsers.has(id) && !entry.content.isDestroyed()) {
+      if (entry.epoch === this.epoch && this.browsers.has(id) && !entry.content.isDestroyed()) {
         entry.error = String(error);
         this.emit({ type: "browser", state: this.browserState(id) });
       }
@@ -292,22 +347,37 @@ export class PaneServices {
   }
   hasFocusedBrowser(): boolean {
     return [...this.browsers.values()].some(
-      ({ content, visible }) => visible && content && !content.isDestroyed() && content.isFocused(),
+      ({ content, visible, epoch }) =>
+        epoch === this.epoch && visible && content && !content.isDestroyed() && content.isFocused(),
     );
   }
   closeBrowser(id: string) {
-    const entry = this.browsers.get(id);
-    if (!entry) return;
-    this.browsers.delete(id);
-    if (entry.content && !entry.content.isDestroyed()) {
-      this.modifier?.resetFor(entry.content);
-      entry.content.close({ waitForBeforeUnload: false });
+    const entry = closeNative(this.browsers, id, ({ content }) => {
+      if (content && !content.isDestroyed()) content.close({ waitForBeforeUnload: false });
+    });
+    if (entry?.detach) this.cleanup(entry.detach);
+  }
+  private cleanup(release: () => void) {
+    try {
+      release();
+    } catch (error) {
+      this.report(error);
     }
   }
   reset() {
     this.epoch++;
-    for (const id of this.terminals.keys()) this.closeTerminal(id);
-    for (const id of this.browsers.keys()) this.closeBrowser(id);
+    // Keep failed handles within the existing limits for a later close/reset.
+    // A surviving PTY must still protect its worktree until it actually exits.
+    for (const [id, entry] of [...this.terminals]) {
+      this.cleanup(() => entry.data?.dispose());
+      entry.data = undefined;
+      this.cleanup(() => this.closeTerminal(id));
+    }
+    for (const [id, entry] of [...this.browsers]) {
+      if (entry.detach) this.cleanup(entry.detach);
+      entry.detach = undefined;
+      this.cleanup(() => this.closeBrowser(id));
+    }
   }
   close() {
     this.disposed = true;

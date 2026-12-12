@@ -25,7 +25,7 @@ export class ShortcutModifier {
   resetFor(content: WebContents): void {
     if (this.source === content) this.reset();
   }
-  observe(content: WebContents, isHost = false): void {
+  observe(content: WebContents, isHost = false) {
     // Reloading the host also replaces the IPC consumer, even when a guest owns input.
     const reset = () => (isHost ? this.reset() : this.resetFor(content));
     const input = (
@@ -58,6 +58,7 @@ export class ShortcutModifier {
     content.on("render-process-gone", reset);
     content.on("destroyed", dispose);
     this.observers.add(dispose);
+    return dispose;
   }
   dispose(): void {
     for (const dispose of this.observers) dispose();

@@ -149,6 +149,74 @@ describe("guest modifier hint wiring", () => {
 });
 
 describe("browser guest ownership and lifetime", () => {
+  it("allows an explicit close to be retried after a guest rejects it", () => {
+    const { content, services, id } = setup();
+    content.close.mockImplementationOnce(() => {
+      throw new Error("close failed");
+    });
+    expect(() => services.closeBrowser(id)).toThrow("close failed");
+    services.closeBrowser(id);
+    services.closeBrowser(id);
+    expect(content.close).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not report a synchronous guest shutdown as a crash of an open browser", () => {
+    const window = { webContents: {} };
+    const emit = vi.fn();
+    const services = new PaneServices(window as never, emit);
+    const { id } = services.createBrowser("");
+    const content = guest(window.webContents);
+    services.attachBrowserGuest(id, content.id, true);
+    content.close.mockImplementationOnce(() => content.emit("render-process-gone"));
+    services.closeBrowser(id);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("detaches failed guests on reset, closes other guests and retries only on a later cleanup", () => {
+    const window = { webContents: {} };
+    const report = vi.fn();
+    const emit = vi.fn();
+    const shortcut = vi.fn(() => false);
+    const hint = vi.fn();
+    const modifier = new ShortcutModifier("darwin", () => true, hint);
+    const services = new PaneServices(window as never, emit, shortcut, modifier, report);
+    const first = services.createBrowser("");
+    const second = services.createBrowser("");
+    const stale = guest(window.webContents);
+    const other = guest(window.webContents);
+    services.attachBrowserGuest(first.id, stale.id, true);
+    services.attachBrowserGuest(second.id, other.id, false);
+    stale.isFocused.mockReturnValue(true);
+    const failed = new Error("guest close failed");
+    stale.close
+      .mockImplementationOnce(() => {
+        throw failed;
+      })
+      .mockImplementationOnce(() => {
+        throw failed;
+      });
+    expect(() => services.reset()).not.toThrow();
+    expect(report).toHaveBeenCalledExactlyOnceWith(failed);
+    expect(other.close).toHaveBeenCalledOnce();
+    expect(services.hasFocusedBrowser()).toBe(false);
+    expect(() => services.action(first.id, "reload")).toThrow("not_found");
+    stale.emit("before-input-event", {}, { type: "keyDown", meta: true });
+    stale.emit("page-title-updated");
+    stale.emit("render-process-gone");
+    expect(hint).not.toHaveBeenCalled();
+    expect(shortcut).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(stale.listenerCount("before-input-event")).toBe(0);
+    expect(stale.listenerCount("page-title-updated")).toBe(0);
+    services.reset();
+    expect(report).toHaveBeenCalledTimes(2);
+    services.close();
+    services.close();
+    expect(stale.close).toHaveBeenCalledTimes(3);
+    expect(other.close).toHaveBeenCalledOnce();
+    modifier.dispose();
+  });
+
   it("hardens guests before attach and rejects unrecognized sources or partitions", () => {
     const { services } = setup();
     const preferences: Electron.WebPreferences = {

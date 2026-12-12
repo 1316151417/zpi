@@ -421,6 +421,7 @@ async function launch(): Promise<void> {
       );
     },
     shortcutModifier,
+    (error) => errors.write("panes.reset", error),
   );
   host.setWorkspaceInUse((cwd) => panes.hasTerminalInDirectory(cwd));
   window.webContents.on("will-attach-webview", (event, preferences, params) => {
