@@ -168,17 +168,31 @@ try {
       for (const size of [14, 20]) {
         const captures = [];
         const measurements = [];
+        let viewMenuSpace = 0;
         for (const name of ["ref", "zpi"]) {
           await page.goto(`http://127.0.0.1:${port}/?app=${name}&theme=${theme}&width=${width}&size=${size}`);
           await page.getByTestId("sidebar-list-title").waitFor();
           await page.mouse.move(600, 420);
           await page.evaluate(() => document.fonts.ready);
+          const menu = page.getByTestId("sidebar-view-menu");
+          if (name === "ref") {
+            // Only ZCode has a view switch. Measure its footprint without changing the screenshot.
+            viewMenuSpace = await menu.evaluate(
+              (item) =>
+                item.getBoundingClientRect().width +
+                parseFloat(getComputedStyle(item.parentElement).columnGap),
+            );
+          } else if (await menu.count()) {
+            throw new Error("Unexpected view menu in ZPI");
+          }
           const path = join(output, `${theme}-${width}-${size}-${name}.png`);
           await page.screenshot({
             path,
             clip: { x: 32, y: 32, width: width + 16, height: 250 },
             animations: "disabled",
           });
+          const errors = await page.pageErrors();
+          if (errors.length) throw new AggregateError(errors, `Unexpected error in ${name} fixture`);
           captures.push(path);
           measurements.push(
             await page
@@ -234,7 +248,14 @@ try {
           ])
           .png()
           .toFile(comparison);
-        const geometryMatches = measurements[0].every((item, index) =>
+        if (measurements.some((items) => items.length !== 2) || !(viewMenuSpace > 0))
+          throw new Error("Missing header controls or reference view menu");
+        const [title, search] = measurements[0];
+        const expected = [
+          { ...title, width: title.width + viewMenuSpace },
+          { ...search, x: search.x + viewMenuSpace },
+        ];
+        const geometryMatches = expected.every((item, index) =>
           ["x", "y", "width", "height", "font"].every((key) => item[key] === measurements[1][index]?.[key]),
         );
         const svgPaths = (item) =>
@@ -246,6 +267,7 @@ try {
         if (!geometryMatches || !iconPathsMatch)
           throw new Error(`Header parity mismatch: ${theme}/${width}/${size}`);
         evidence.push({
+          viewMenuSpace,
           geometryMatches,
           iconPathsMatch,
           theme,
