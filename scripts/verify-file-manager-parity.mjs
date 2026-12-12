@@ -78,7 +78,23 @@ for (const name of ["ref", "zpi"]) {
       build.onResolve({ filter: /pane-store\.ts$/ }, () => ({ path: "pane", namespace: "launcher-mock" }));
       build.onLoad({ filter: /.*/, namespace: "launcher-mock" }, () => ({
         contents:
-          "export const openBrowser=()=>{},openChanges=()=>{},openFileManager=()=>{},openSideChat=()=>{},openTerminal=()=>{},paneTask=()=>{};",
+          "export const openBrowser=()=>{},openReview=()=>{},openFileManager=()=>{},openSideChat=()=>{},openTerminal=()=>{},paneTask=()=>{};",
+        loader: "js",
+      }));
+      build.onResolve({ filter: /^@zcode\/session-control\/contracts$/ }, () => ({
+        path: join(reference, "packages/session-control/src/contract.ts"),
+      }));
+      // Rendering a static tree should not start a workspace service or enumerate installed applications.
+      build.onResolve(
+        { filter: /^@\/(hooks\/use(SettingService|WorkspaceServices)|file-menu\/index)\.js$/ },
+        () => ({
+          path: "workspace",
+          namespace: "tree-services",
+        }),
+      );
+      build.onLoad({ filter: /.*/, namespace: "tree-services" }, () => ({
+        contents: `export const useSettings=()=>({settings:{}}),useBaseWorkspaceServices=()=>({});
+          export const useFileApplications=()=>({apps:[],loading:false}),FileApplicationChoices=()=>null,FileSaveAsMenuItem=()=>null;`,
         loader: "js",
       }));
       build.onResolve({ filter: /^@\// }, (args) => {
@@ -255,6 +271,8 @@ try {
               clip: { x: 0, y: 0, width, height: 560 },
               animations: "disabled",
             });
+            const errors = await page.pageErrors();
+            if (errors.length) throw new AggregateError(errors, `Unexpected error in ${name} fixture`);
             captures.push(path);
             measurements.push(
               await page
@@ -314,6 +332,8 @@ try {
             ])
             .png()
             .toFile(comparison);
+          if (!measurements[0].length || measurements[0].length !== measurements[1].length)
+            throw new Error(`Missing controls in ${kind} fixture`);
           const geometryMatches = measurements[0].every((item, index) =>
             ["x", "y", "width", "height", "font"].every((key) => item[key] === measurements[1][index]?.[key]),
           );

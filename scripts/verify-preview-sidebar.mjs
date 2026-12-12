@@ -81,6 +81,10 @@ const actual = new Set([
   "components/ui/button",
   "components/ui/badge",
   "components/ui/dropdown-menu",
+  "components/ui/context-menu",
+  "file-menu/FileApplicationIcon",
+  "file-menu/DefaultFileApplicationLabel",
+  "workspace-file-tree/helpers",
   "components/lib/utils",
   "lib/fileDisplay",
   "lib/fileDisplayHelpers",
@@ -103,13 +107,16 @@ const exportsForStub = new Map();
 const special = {
   useWorkspaceServices: "()=>({fileService:globalThis.__fileService})",
   useZCodeIntl: "()=>({intl:globalThis.__intl})",
-  usePlatform: "()=>({getInstalledEditors:async()=>globalThis.__apps})",
+  usePlatform: "()=>({canOpenLocalFiles:true,getInstalledEditors:async()=>globalThis.__apps})",
+  useFileContextActions: "()=>({canRevealInFileManager:()=>false})",
+  useFileApplications: "()=>({apps:globalThis.__apps,loading:false,load:async()=>{}})",
   useWorkspaceOpenInEditorTarget: "()=>({isRemoteWorkspace:false})",
   useOptionalTabStore: "()=>false",
   useV4SplitPaneEntry: "()=>({enabled:false})",
   useWorkbenchGroupStore: "()=>false",
   getTaskListAttention: "()=>null",
   ControlHintTooltip: "({children})=>children",
+  TaskRowIdentityHoverCard: "({children})=>children",
   logger: "{warn:()=>{}}",
   runUserAction: "({operation})=>operation()",
   testId: '(...parts)=>parts.join(":")',
@@ -152,16 +159,18 @@ const plugin = {
     build.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({
       contents: [...(exportsForStub.get(args.path) ?? [])]
         .map((name) =>
-          [
-            "buildConversationPreviewArtifactCandidatesFromReferences",
-            "CONVERSATION_PREVIEW_CARD_CANDIDATE_LIMIT",
-            "CONVERSATION_PREVIEW_CARD_VISIBLE_LIMIT",
-            "extractConversationPreviewFileReferences",
-          ].includes(name)
-            ? `export {${name}} from ${JSON.stringify(join(reference, "packages/shared/src/conversation-preview-artifacts.ts"))};`
-            : name === "MEDIA_PREVIEW_FORMATS"
-              ? `export {MEDIA_PREVIEW_FORMATS} from ${JSON.stringify(join(reference, "packages/shared/src/media-preview.ts"))};`
-              : `export const ${name}=${special[name] ?? "()=>null"};`,
+          ["FileApplicationChoices", "FileSaveAsMenuItem", "DefaultFileApplicationLabel"].includes(name)
+            ? `export {${name}} from ${JSON.stringify(join(refUI, "file-menu", `${name}.tsx`))};`
+            : [
+                  "buildConversationPreviewArtifactCandidatesFromReferences",
+                  "CONVERSATION_PREVIEW_CARD_CANDIDATE_LIMIT",
+                  "CONVERSATION_PREVIEW_CARD_VISIBLE_LIMIT",
+                  "extractConversationPreviewFileReferences",
+                ].includes(name)
+              ? `export {${name}} from ${JSON.stringify(join(reference, "packages/shared/src/conversation-preview-artifacts.ts"))};`
+              : name === "MEDIA_PREVIEW_FORMATS"
+                ? `export {MEDIA_PREVIEW_FORMATS} from ${JSON.stringify(join(reference, "packages/shared/src/media-preview.ts"))};`
+                : `export const ${name}=${special[name] ?? "()=>null"};`,
         )
         .join("\n"),
       loader: "tsx",
@@ -178,6 +187,11 @@ const plugin = {
     build.onResolve({ filter: /^react(?:\/.*)?$|^react-dom(?:\/.*)?$/ }, (args) => ({
       path: createRequire(join(root, "package.json")).resolve(args.path),
     }));
+    // The task row reports failed actions through the desktop store. Keep this isolated fixture off IPC.
+    build.onLoad({ filter: /\/store\.ts$/ }, ({ path }) => {
+      if (path !== resolve("packages/desktop/src/renderer/store.ts")) return;
+      return { contents: "export function report(error) { throw error; }", loader: "js" };
+    });
     build.onResolve({ filter: /^@zpi-dev\/ui$/ }, () => ({ path: "zpi-minimal", namespace: "minimal" }));
     build.onLoad({ filter: /.*/, namespace: "minimal" }, () => ({
       contents: `export {TaskTitleOverflowText} from ${JSON.stringify(resolve("packages/ui/src/components/TaskTitleOverflowText.tsx"))};export {ActionHint} from ${JSON.stringify(resolve("packages/ui/src/components/MessageActions.tsx"))};`,
@@ -317,6 +331,13 @@ app.whenReady().then(()=>{
             .locator(name === "ref" ? "[data-zcode-stream-animate]" : ".assistant-preview-card")
             .first()
             .waitFor();
+        else {
+          const rows = await page.locator("[data-task-item-key]").count();
+          // The reference shell renders 20 tasks on the first page. ZPI intentionally pages by five.
+          if (rows !== (mode === "tasks-page" && name === "ref" ? 20 : 5)) {
+            throw new Error(`Unexpected row count in ${name}/${mode}: ${rows}`);
+          }
+        }
         if (mode === "open-menu") {
           await page
             .getByLabel(/选择打开/)
@@ -337,6 +358,8 @@ app.whenReady().then(()=>{
         if (mode === "tasks-focus") await page.locator("[data-task-item-key]").nth(1).focus();
         const path = join(output, `${mode}-${theme}-${name}.png`);
         await page.screenshot({ path, animations: "disabled" });
+        const errors = await page.pageErrors();
+        if (errors.length) throw new AggregateError(errors, `Unexpected error in ${name} fixture`);
         captures.push(path);
         const measurements = await page
           .locator(
@@ -378,6 +401,9 @@ app.whenReady().then(()=>{
             };
           }),
         );
+        if (!measurements.length || (mode === "cards" && measurements.length !== 5)) {
+          throw new Error(`Missing controls in ${name}/${mode}`);
+        }
         evidence.push({ mode, theme, app: name, measurements, parts });
       }
       const left = await sharp(captures[0]).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
@@ -429,5 +455,4 @@ app.whenReady().then(()=>{
     await new Promise((r) => server.close(r));
   }
 }
-execFileSync(resolve("node_modules/.bin/biome"), ["format", "--write", join(output, "evidence.json")]);
 console.log(output);
