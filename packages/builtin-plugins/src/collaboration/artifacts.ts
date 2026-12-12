@@ -1,8 +1,9 @@
 // Local agent output and resultBudget behavior follow ZCode (Apache-2.0).
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { JsonValue } from "@zpi-dev/ai";
+import { openTaskOutput } from "../background/output.ts";
 import type { SubagentTask } from "../types.ts";
 import {
   completedAgentOutput,
@@ -11,6 +12,35 @@ import {
   formatPersistedOutputEnvelope,
   providerTaskStatus,
 } from "./protocol.ts";
+
+async function openArtifact(path: string) {
+  const artifact = await openTaskOutput(path);
+  if (artifact.links === 1n) return artifact;
+  await artifact.file.close();
+  throw new Error("子智能体输出文件存在其他硬链接");
+}
+
+async function writeArtifact(path: string, text: string) {
+  const previous = await lstat(path).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (previous && (!previous.isFile() || previous.nlink !== 1))
+    throw new Error("子智能体输出路径被其他文件占用");
+  // Stage beside the destination so a late link replacement cannot redirect a truncating write.
+  const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+  const staged = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await staged.writeFile(text);
+    } finally {
+      await staged.close();
+    }
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
 
 export const textResult = (text: string, output?: unknown, isError = false) => ({
   content: [{ type: "text" as const, text }],
@@ -37,9 +67,14 @@ export class SubagentArtifacts {
     await mkdir(dirname(task.metadataFile), { recursive: true });
     let previous: { profileSnapshot?: unknown } = {};
     try {
-      previous = JSON.parse(await readFile(task.metadataFile, "utf8"));
+      const { file } = await openArtifact(task.metadataFile);
+      try {
+        previous = JSON.parse(await file.readFile("utf8"));
+      } finally {
+        await file.close();
+      }
     } catch {}
-    await writeFile(
+    await writeArtifact(
       task.metadataFile,
       `${JSON.stringify(
         {
@@ -53,7 +88,7 @@ export class SubagentArtifacts {
           parentSessionId: task.parentSessionId,
           parentToolUseId: task.parentToolCallId,
           profileId: task.agentType,
-          profileSnapshot: profile ?? previous.profileSnapshot,
+          profileSnapshot: profile ?? previous?.profileSnapshot,
           prompt: task.prompt ?? "",
           status:
             task.status === "aborted" || task.status === "interrupted" ? "stopped" : providerTaskStatus(task),
@@ -78,7 +113,6 @@ export class SubagentArtifacts {
         null,
         2,
       )}\n`,
-      { mode: 0o600 },
     );
   }
   async finish(task: SubagentTask) {
@@ -93,7 +127,7 @@ export class SubagentArtifacts {
     for (const path of [task.outputFile, task.taskOutputFile]) {
       if (!path) continue;
       await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, content, { mode: 0o600 });
+      await writeArtifact(path, content);
     }
     await this.metadata(task);
   }
@@ -101,9 +135,8 @@ export class SubagentArtifacts {
     if (!outputFile) return "";
     signal?.throwIfAborted();
     try {
-      const handle = await open(outputFile, "r");
+      const { file: handle, size } = await openArtifact(outputFile);
       try {
-        const size = (await handle.stat()).size;
         const buffer = Buffer.allocUnsafe(Math.min(size, 8 * 1024 * 1024));
         const start = size - buffer.length;
         let bytesRead = 0;

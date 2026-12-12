@@ -18,7 +18,7 @@ export async function openTaskOutput(path: string, expected?: string) {
     const actual = await file.stat({ bigint: true });
     if (!actual.isFile() || outputIdentity(actual) !== outputIdentity(before))
       throw new Error("任务输出文件已被替换或不是普通文件");
-    return { file, size: Number(actual.size) };
+    return { file, size: Number(actual.size), links: actual.nlink };
   } catch (error) {
     await file.close();
     throw error;
