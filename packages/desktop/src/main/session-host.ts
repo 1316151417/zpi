@@ -587,16 +587,15 @@ export class SessionHost {
         (error, sessionId) => this.errors.write("attachments.cleanup", error, { sessionId }),
         (sessionId, candidates) => {
           // Older releases could accept a run before retaining its cache, then accept more input.
-          // Only unmarked cache requires recovery; read run headers, never message bodies.
-          // An unreadable owned transcript needs explicit repair, not payload deletion.
-          if (!this.findRecord(sessionId)) return this.hasSnapshotReaders(sessionId) ? candidates : [];
+          // Check only unmarked or unindexed payloads. An unreadable owner needs explicit repair.
+          const retained = new Map<string, unknown>();
+          if (!this.findRecord(sessionId)) return this.hasSnapshotReaders(sessionId) ? undefined : retained;
           const pending = new Set(candidates);
-          const retained: string[] = [];
           let index: WorkerHistoryIndex;
           try {
             index = this.requiredIndex(sessionId);
           } catch {
-            return candidates;
+            return undefined;
           }
           for (const run of index.listRuns()) {
             if (!index.findAcceptedRun(run.runId)) continue;
@@ -609,7 +608,7 @@ export class SessionHost {
               continue;
             for (const item of start.data.attachments)
               if (isJsonObject(item) && typeof item.id === "string" && pending.delete(item.id))
-                retained.push(item.id);
+                retained.set(item.id, item);
             if (!pending.size) break;
           }
           if (pending.size) {
@@ -623,17 +622,19 @@ export class SessionHost {
                 entry.message.userGuide
               )
                 for (const attachment of entry.message.userGuide.attachments)
-                  if (pending.delete(attachment.id)) retained.push(attachment.id);
+                  if (pending.delete(attachment.id)) retained.set(attachment.id, attachment);
               if (!pending.size) break;
             }
           }
           return retained;
         },
         (sessionId) =>
-          new Set(
+          new Map(
             this.inputQueue
               .get(sessionId)
-              .items.flatMap((item) => item.attachments.map((attachment) => attachment.id)),
+              .items.flatMap((item) =>
+                item.attachments.map((attachment) => [attachment.id, attachment] as const),
+              ),
           ),
       );
     } catch (error) {

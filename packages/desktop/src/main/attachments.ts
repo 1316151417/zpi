@@ -1,7 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
-import { contentText } from "@zpi-dev/ai";
+import { contentText, isJsonObject } from "@zpi-dev/ai";
 import {
   type Attachment,
   createReadTool,
@@ -40,6 +51,12 @@ const mimeTypes: Record<string, string> = {
   mp3: "audio/mpeg",
   wav: "audio/wav",
 };
+function fileMimeType(name: string) {
+  return (
+    mimeTypes[extname(name).slice(1).toLowerCase()] ??
+    (textExtensions.test(name) ? "text/plain" : "application/octet-stream")
+  );
+}
 export class AttachmentStore {
   private root: string;
   constructor(root: string) {
@@ -98,9 +115,7 @@ export class AttachmentStore {
         name,
         path: path ?? this.filePath(sessionId, id),
         size,
-        mimeType:
-          mimeTypes[extname(name).slice(1).toLowerCase()] ??
-          (textExtensions.test(name) ? "text/plain" : "application/octet-stream"),
+        mimeType: fileMimeType(name),
       };
       await mkdir(this.directory(sessionId), { recursive: true });
       if (bytes) await writeFile(item.path, bytes, { mode: 0o600 });
@@ -137,51 +152,99 @@ export class AttachmentStore {
   }
   async cleanUnsent(
     onError: (error: unknown, sessionId: string) => void = () => {},
-    recoverUsed?: (sessionId: string, candidates: string[]) => string[],
-    queuedIds?: (sessionId: string) => ReadonlySet<string>,
+    recoverUsed?: (sessionId: string, candidates: string[]) => ReadonlyMap<string, unknown> | undefined,
+    queuedAttachments?: (sessionId: string) => ReadonlyMap<string, Attachment>,
   ): Promise<void> {
     await mkdir(this.root, { recursive: true });
+    if (!(await lstat(this.root)).isDirectory()) throw new Error("storage: 附件目录不可用");
     for (const dir of await readdir(this.root, { withFileTypes: true })) {
       if (!dir.isDirectory() || !/^[a-zA-Z0-9_-]+$/.test(dir.name)) continue;
       try {
-        // The durable queue is authoritative if the process exited between the two store writes.
-        const queued = queuedIds?.(dir.name);
-        const candidates = (await this.list(dir.name))
-          .filter((item) => !item.used && !queued?.has(item.id))
-          .map((item) => item.id);
-        if (candidates.length && recoverUsed)
-          await this.markConsumed(dir.name, recoverUsed(dir.name, candidates));
-        const recovered = await this.list(dir.name);
-        const retained = (item: Saved) => !item.used && (queued?.has(item.id) ?? item.queued);
-        const restore = recovered.filter((item) => !item.queued && retained(item));
-        const release = recovered.filter((item) => item.queued && !retained(item));
-        await this.markQueued(
-          dir.name,
-          restore.map((item) => item.id),
-          true,
-        );
-        await this.markQueued(
-          dir.name,
-          release.map((item) => item.id),
-          false,
-        );
-        for (const item of recovered) if (!item.used && !retained(item)) await this.remove(dir.name, item.id);
-        const keep = new Set(
-          (await this.list(dir.name)).map((item) =>
-            basename(
-              isImageAttachment(item)
-                ? this.imagePath(dir.name, item.id, item.mimeType)
-                : this.filePath(dir.name, item.id),
-            ),
-          ),
-        );
-        for (const file of await readdir(this.directory(dir.name)))
-          if (/\.(png|jpg|gif|webp|bmp|file)$/.test(file) && !keep.has(file))
-            await rm(join(this.directory(dir.name), file), { force: true });
+        const sessionId = dir.name;
+        await this.serial(sessionId, async () => {
+          const directory = this.directory(sessionId);
+          const files = await readdir(directory, { withFileTypes: true });
+          if (files.some((file) => file.name === "index.json" && !file.isFile()))
+            throw new Error("storage: 附件索引不可用");
+          const entries = await this.list(sessionId);
+          const indexed = new Set(entries.map((item) => item.id));
+          const payloads = files.flatMap(({ name }) => {
+            const id = /^([a-zA-Z0-9_-]+)\.(png|jpg|gif|webp|bmp|file)$/.exec(name)?.[1];
+            return id ? [{ id, name }] : [];
+          });
+          const missing = new Set(payloads.map(({ id }) => id).filter((id) => !indexed.has(id)));
+          const queued = queuedAttachments?.(sessionId);
+          const candidates = [
+            ...entries.filter((item) => !item.used).map((item) => item.id),
+            ...missing,
+          ].filter((id) => !queued?.has(id));
+          const accepted =
+            candidates.length && recoverUsed
+              ? recoverUsed(sessionId, candidates)
+              : new Map<string, unknown>();
+
+          // Undefined means ownership could not be checked. Preserve those bytes for repair.
+          const next: Saved[] = [];
+          for (const item of entries) {
+            const inQueue = queued?.has(item.id) ?? !!item.queued;
+            const used = item.used || (!inQueue && (!accepted || accepted.has(item.id)));
+            if (!used && !inQueue) continue;
+            const held = inQueue && !used;
+            next.push(used === item.used && held === !!item.queued ? item : { ...item, used, queued: held });
+          }
+          for (const id of missing) {
+            const held = !!queued?.has(id);
+            if (!held && !accepted?.has(id)) continue;
+            try {
+              next.push(
+                await this.recoverCached(sessionId, id, held ? queued?.get(id) : accepted?.get(id), held),
+              );
+            } catch (error) {
+              onError(error, sessionId);
+            }
+          }
+          // Publish the reconciled index before unlinking any unclaimed payload.
+          if (next.length !== entries.length || next.some((item, i) => item !== entries[i]))
+            atomicJson(join(directory, "index.json"), next);
+          const keep = new Set(next.map((item) => item.id));
+          for (const { id, name } of payloads) {
+            if (keep.has(id) || !accepted || accepted.has(id) || queued?.has(id)) continue;
+            await rm(join(directory, name), { force: true });
+          }
+        });
       } catch (error) {
         onError(error, dir.name);
       }
     }
+  }
+  private async recoverCached(sessionId: string, id: string, item: unknown, queued: boolean): Promise<Saved> {
+    const invalid = new Error("storage: 无法确认附件缓存归属，已保留文件");
+    if (
+      !isJsonObject(item) ||
+      item.id !== id ||
+      typeof item.name !== "string" ||
+      !item.name ||
+      item.name.length > 250 ||
+      basename(item.name) !== item.name ||
+      typeof item.mimeType !== "string"
+    )
+      throw invalid;
+    const { name, mimeType } = item;
+    // Never open a path supplied by the transcript or queue. Only the owning cache can be repaired.
+    const path = "path" in item ? this.filePath(sessionId, id) : this.imagePath(sessionId, id, mimeType);
+    const info = await lstat(path);
+    if (!info.isFile() || info.nlink !== 1 || info.size !== item.size) throw invalid;
+    const saved = { id, name, size: info.size, used: !queued, queued };
+    if ("path" in item) {
+      if (item.path !== path || mimeType !== fileMimeType(name) || info.size > 20 * 1024 * 1024)
+        throw invalid;
+      return { ...saved, path, mimeType, cached: true };
+    }
+    const bytes = await readFileBounded(path, imageLimits.sourceBytes, { noFollow: true });
+    const source = await validateImageSource(bytes);
+    if (source.mimeType !== mimeType || source.width !== item.width || source.height !== item.height)
+      throw invalid;
+    return { ...saved, ...source };
   }
   async import(sessionId: string, name: string, bytes: Uint8Array): Promise<ImageAttachment> {
     if (

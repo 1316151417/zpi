@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
@@ -94,6 +94,63 @@ it.each([false, true])(
       await expect(readFile(attachment.path)).rejects.toMatchObject({ code: "ENOENT" });
       expect(f.server.requests).toHaveLength(1);
     }
+  },
+);
+
+it.each(["missing", "incomplete"])(
+  "repairs the %s attachment index from the durable queue and accepted run without replay",
+  async (damage) => {
+    const f = await fixture((_, response) => done(response));
+    const task = await f.host.createSession(f.a.id);
+    const add = async (name: string) => {
+      const item = await f.host.importAttachment(task.id, `${name}.txt`, Buffer.from(`${name} payload`));
+      if (!("path" in item)) throw new Error("Expected cached attachment");
+      return item;
+    };
+    const sent = await add("accepted");
+    const intact = await add("intact");
+    await f.host.startRun({ sessionId: task.id, text: "first", attachments: [sent.id, intact.id] });
+    await f.host.activeRuns.get(task.id)?.done;
+    const queued = await add("queued");
+    const unused = await add("unused");
+    f.settings.state.setQueue(task.id, {
+      autoDrain: false,
+      items: [
+        {
+          id: "queued",
+          text: "next",
+          attachments: [queued],
+          fileReferences: [],
+          selection: { provider: "custom", modelId: "fake", reasoning: "none" },
+          state: "queued",
+        },
+      ],
+    });
+    await f.host.close();
+    const index = join(f.dir, "agent", "attachments", task.id, "index.json");
+    if (damage === "missing") await rm(index);
+    else {
+      const rows: { id: string }[] = JSON.parse(await readFile(index, "utf8"));
+      await writeFile(
+        index,
+        JSON.stringify(rows.filter((item) => item.id === intact.id || item.id === unused.id)),
+      );
+    }
+    const restarted = new SessionHost(f.dir, f.settings, join(f.dir, "agent"));
+    cleanup.push(() => restarted.close());
+    await restarted.init();
+    expect(f.server.requests).toHaveLength(1);
+    for (const item of [sent, intact, queued]) {
+      await restarted.attachments.remove(task.id, item.id);
+      expect((await restarted.readAttachment(task.id, item.id)).metadata).toEqual(item);
+      expect(await readFile(item.path, "utf8")).toBe(`${item.name.slice(0, -4)} payload`);
+    }
+    await expect(readFile(unused.path)).rejects.toMatchObject({ code: "ENOENT" });
+    await restarted.inputQueue.resume(task.id);
+    await restarted.activeRuns.get(task.id)?.done;
+    expect(f.server.requests).toHaveLength(2);
+    expect(JSON.stringify(f.server.requests[1])).toContain("queued payload");
+    expect(restarted.inputQueue.get(task.id).items).toEqual([]);
   },
 );
 
