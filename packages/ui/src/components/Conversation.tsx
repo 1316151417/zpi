@@ -1973,28 +1973,43 @@ export function ChatComposer({
   const textarea = useRef<MentionEditorHandle>(null);
   const root = useRef<HTMLFieldSetElement>(null);
   const currentSession = useRef(sessionId);
-  const restoreFocus = useCallback((id: string, selection?: [number, number]) => {
-    // A delayed mount or reply must not route the user's next keystroke to a different draft.
-    if (
-      currentSession.current !== id ||
-      !root.current ||
-      root.current.closest('[hidden], [inert], [aria-hidden="true"]') ||
-      document.activeElement?.matches('input, textarea, [contenteditable="true"]')
-    )
-      return;
-    textarea.current?.focus();
-    if (selection) textarea.current?.setSelectionRange(...selection);
-  }, []);
+  const editingMessage = Boolean(onCancel);
+  const restoreFocus = useCallback(
+    (id: string, selection?: [number, number], trigger?: Element | null) => {
+      // A delayed mount or reply must not reroute the next keystroke or overwrite a new selection.
+      const active = document.activeElement;
+      const hidden = '[hidden], [inert], [aria-hidden="true"]';
+      if (
+        currentSession.current !== id ||
+        !root.current ||
+        root.current.closest(hidden) ||
+        (active &&
+          active !== document.body &&
+          active !== document.documentElement &&
+          active !== trigger &&
+          !active.matches(":disabled") &&
+          !active.closest(hidden)) ||
+        Array.from(
+          document.querySelectorAll<HTMLElement>(
+            'dialog[open], [role="dialog"], [role="menu"], [role="listbox"], .settings-screen',
+          ),
+        ).some(
+          (element) =>
+            !element.closest(hidden) &&
+            element.getClientRects().length > 0 &&
+            !["hidden", "collapse"].includes(getComputedStyle(element).visibility),
+        )
+      )
+        return;
+      textarea.current?.focus({ preventScroll: editingMessage });
+      if (selection) textarea.current?.setSelectionRange(...selection);
+    },
+    [editingMessage],
+  );
   const commands = useRef(new Map<string, () => void>());
   const addButton = useRef<HTMLButtonElement>(null);
   const filePanel = useRef<HTMLDivElement>(null);
   const filePanelId = useId();
-  useEffect(() => {
-    if (onCancel) {
-      const frame = requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }));
-      return () => cancelAnimationFrame(frame);
-    }
-  }, [onCancel]);
   const [inputQuery, setInputQuery] = useState<{
     start: number;
     end: number;
@@ -2170,7 +2185,12 @@ export function ChatComposer({
     setFileQuery(undefined);
     setInputQuery(undefined);
     const id = sessionId;
-    if (context) void addAttachments(() => context.pickAttachments(id)).finally(() => restoreFocus(id));
+    if (context)
+      void addAttachments(() => context.pickAttachments(id)).finally(() => {
+        // A native picker can return focus to a button in the originating composer.
+        const button = document.activeElement?.closest("button");
+        restoreFocus(id, undefined, button && root.current?.contains(button) ? button : null);
+      });
   };
   const chooseFileOption = () => {
     const option = fileOptions[highlighted] ?? fileOptions[0];
@@ -2245,19 +2265,6 @@ export function ChatComposer({
   }, [sessionId, workspace]);
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      if (
-        Array.from(
-          document.querySelectorAll<HTMLElement>(
-            'dialog[open], [role="dialog"], [role="menu"], [role="listbox"], .settings-screen',
-          ),
-        ).some(
-          (element) =>
-            !element.closest('[hidden], [inert], [aria-hidden="true"]') &&
-            element.getClientRects().length > 0 &&
-            !["hidden", "collapse"].includes(getComputedStyle(element).visibility),
-        )
-      )
-        return;
       restoreFocus(sessionId, drafts.current.get(sessionId)?.selection);
     });
     return () => cancelAnimationFrame(frame);
@@ -2394,13 +2401,14 @@ export function ChatComposer({
         current.pending)
     )
       throw new Error("请先发送或清空当前草稿，再编辑队列消息。");
+    const trigger = document.activeElement?.closest("button");
     const action = drafts.current.beginAction(id, "edit");
     try {
       const restored = await queueActions.edit(itemId);
       if (drafts.current.submitting.get(id) !== action) return;
       drafts.current.set(id, restored);
       const end = restored.text.length;
-      if (currentSession.current === id) requestAnimationFrame(() => restoreFocus(id, [end, end]));
+      if (currentSession.current === id) requestAnimationFrame(() => restoreFocus(id, [end, end], trigger));
     } finally {
       drafts.current.finishAction(id, action);
     }

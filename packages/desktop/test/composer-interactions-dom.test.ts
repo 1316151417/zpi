@@ -133,33 +133,37 @@ it.each(["hidden", "inert", "aria-hidden", "visibility", "visible"])(
   },
 );
 
-it("keeps Enter on the active draft when an auxiliary composer mounts late", async () => {
-  const drafts = new ComposerDraftStore();
-  const sent: string[] = [];
-  const composer = (id: string) =>
-    createElement(ChatComposer, {
-      key: id,
-      sessionId: id,
-      busy: false,
-      draftStorage: drafts,
-      onStop() {},
-      onSubmit: async (text) => {
-        sent.push(`${id}: ${text}`);
-      },
+it.each(["auxiliary", "message edit"])(
+  "keeps Enter on the active draft when a %s composer mounts late",
+  async (mode) => {
+    const drafts = new ComposerDraftStore();
+    const sent: string[] = [];
+    const composer = (id: string) =>
+      createElement(ChatComposer, {
+        key: id,
+        sessionId: id,
+        busy: false,
+        draftStorage: drafts,
+        onCancel: mode === "message edit" && id === "side" ? () => {} : undefined,
+        onStop() {},
+        onSubmit: async (text) => {
+          sent.push(`${id}: ${text}`);
+        },
+      });
+    drafts.set("side", { text: "private", fileReferences: [], attachments: [], pending: 0 });
+    await act(async () => root.render(createElement("div", null, composer("main"))));
+    await frame();
+    const main = element(".mention-editor");
+    await act(async () => editText(main, "send this"));
+    await act(async () => root.render(createElement("div", null, composer("main"), composer("side"))));
+    await frame();
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-  drafts.set("side", { text: "private", fileReferences: [], attachments: [], pending: 0 });
-  await act(async () => root.render(createElement("div", null, composer("main"))));
-  await frame();
-  const main = element(".mention-editor");
-  await act(async () => editText(main, "send this"));
-  await act(async () => root.render(createElement("div", null, composer("main"), composer("side"))));
-  await frame();
-  await act(async () => {
-    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  });
-  expect(sent).toEqual(["main: send this"]);
-  expect(drafts.get("side")?.text).toBe("private");
-});
+    expect(sent).toEqual(["main: send this"]);
+    expect(drafts.get("side")?.text).toBe("private");
+  },
+);
 
 async function commentChip() {
   await act(async () =>
@@ -578,7 +582,7 @@ it("undo and redo after switching tasks only use the selected draft's edits", as
   expect(drafts.get("empty")?.text).toBe("");
 });
 
-it.each(["remount", "references", "files", "deleted", "failed"])(
+it.each(["remount", "references", "files", "deleted", "failed", "question"])(
   "keeps a queue withdrawal scoped to its draft through %s",
   async (mode) => {
     const store = await import("../src/renderer/store.ts");
@@ -659,6 +663,14 @@ it.each(["remount", "references", "files", "deleted", "failed"])(
           store.addConversationSelection({ text: "two" }, id, false);
         });
       }
+      const option = document.createElement("button");
+      if (mode === "question") {
+        const dialog = document.createElement("dialog");
+        dialog.open = true;
+        dialog.append(option);
+        document.body.append(dialog);
+        option.focus();
+      }
       if (mode === "deleted") {
         await act(async () => root.render(null));
         store.forgetDiscardedDraft(id);
@@ -689,6 +701,10 @@ it.each(["remount", "references", "files", "deleted", "failed"])(
       expect(drafts.get(id)).toMatchObject({ ...expected, attachments: mode === "failed" ? [] : [file] });
       expect(element(".mention-editor").getAttribute("contenteditable")).toBe("true");
       expect(saveDraft).toHaveBeenCalledExactlyOnceWith(id, expect.objectContaining(expected));
+      if (mode === "question") {
+        await frame();
+        expect(document.activeElement).toBe(option);
+      }
     } finally {
       await act(async () => {
         release.resolve();
