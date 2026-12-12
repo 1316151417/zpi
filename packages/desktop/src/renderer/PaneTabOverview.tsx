@@ -8,7 +8,7 @@ import { PaneTabIcon } from "./PaneTabIcon.tsx";
 import {
   activatePaneTab,
   closeTab,
-  type PaneTab,
+  type PaneTabSummary,
   paneTask,
   reopenPaneTab,
   usePane,
@@ -26,7 +26,7 @@ function formatTaskRelativeTime(timestamp: number, now: number) {
         : `${Math.floor(minutes / 1440)} 天前`;
 }
 
-function rank(tabs: PaneTab[], query: string) {
+function rank(tabs: PaneTabSummary[], query: string) {
   const parts = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!parts.length) return tabs;
   return tabs

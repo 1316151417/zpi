@@ -74,6 +74,7 @@ function select(selected: string | undefined) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  bridge.readFilePreview.mockReset();
   serial = 0;
   vi.stubGlobal("window", { zpi: bridge });
   usePane.setState({
@@ -988,6 +989,194 @@ it("a file-manager response for a background task cannot activate another task's
   expect(usePane.getState().active).toBe(active);
   expect(visiblePaneTabs("A")[0]).toMatchObject({ preview: file });
 });
+
+it("retains no document bytes across the eight recent closures", async () => {
+  for (let index = 0; index < 8; index++) {
+    const path = `/shared/${index}.pptx`;
+    bridge.readFilePreview.mockResolvedValueOnce(
+      ok({ kind: "pptx", path, bytes: new Uint8Array(512 * 1024) }),
+    );
+    await openFile("A", path);
+    await closeTab(visiblePaneTabs("A")[0].id);
+  }
+  const { tabs, recentClosed } = usePane.getState();
+  expect(tabs).toEqual([]);
+  expect(recentClosed).toHaveLength(8);
+  const bytes = recentClosed.reduce((total, { tab }) => {
+    const preview = tab.type === "file" ? tab.preview : undefined;
+    return (
+      total +
+      (preview && "bytes" in preview && preview.bytes instanceof Uint8Array ? preview.bytes.byteLength : 0)
+    );
+  }, 0);
+  expect(bytes).toBe(0);
+});
+
+it.each(["file", "file-manager"] as const)(
+  "reopens the current contents of a closed %s with its original workspace and location",
+  async (kind) => {
+    const location = { line: 12, column: 3, relative: true };
+    const sessions = useStore.getState().sessions;
+    const parent = sessions.get("A");
+    if (!parent) throw new Error("missing session");
+    const child = { ...parent, id: "child-a", parentSessionId: parent.id };
+    useStore.setState({ sessions: new Map(sessions).set(child.id, child) });
+    bridge.readFilePreview.mockResolvedValueOnce(ok({ ...file, location }));
+    if (kind === "file") await openFile(child.id, file.path, location);
+    else {
+      await openFileManager(child.id);
+      await navigateFileManager(visiblePaneTabs("A")[0].id, file.path);
+    }
+    const id = visiblePaneTabs("A")[0].id;
+    useStore.setState({ sessions });
+    await closeTab(id);
+    const closed = usePane.getState().recentClosed[0].tab;
+    expect.soft(closed).not.toHaveProperty("preview.text");
+    const current = { ...file, text: "edited since closing", location };
+    bridge.readFilePreview.mockResolvedValueOnce(ok(current));
+    await reopenPaneTab(id);
+    expect.soft(bridge.readFilePreview).toHaveBeenCalledTimes(2);
+    expect(bridge.readFilePreview).toHaveBeenLastCalledWith(child.id, file.path, location);
+    expect(visiblePaneTabs("A")).toMatchObject([
+      { id, type: kind, preview: current, cwd: "/shared", ownerSessionId: "A", sessionId: child.id },
+    ]);
+    expect(usePane.getState().recentClosed).toEqual([]);
+  },
+);
+
+it("reopens an empty file manager without reading a preview", async () => {
+  await openFileManager("A", "/shared/src");
+  const [tab] = visiblePaneTabs("A");
+  await closeTab(tab.id);
+  await reopenPaneTab(tab.id);
+  expect(bridge.readFilePreview).not.toHaveBeenCalled();
+  expect(visiblePaneTabs("A")).toMatchObject([
+    { id: tab.id, type: "file-manager", revealPath: "/shared/src" },
+  ]);
+});
+
+it("selects an already open file without replacing its newer preview", async () => {
+  await openFile("A", file.path);
+  const id = visiblePaneTabs("A")[0].id;
+  await closeTab(id);
+  const current = { ...file, text: "already up to date" };
+  bridge.readFilePreview.mockResolvedValueOnce(ok(current));
+  await openFile("A", file.path);
+  await openFileManager("A");
+  await reopenPaneTab(id);
+  expect(usePane.getState().active).toBe(id);
+  expect(visiblePaneTabs("A")[0]).toMatchObject({ preview: current });
+  expect(bridge.readFilePreview).toHaveBeenCalledTimes(2);
+});
+
+it("reopening a navigated tab cannot overwrite its former source after that ID was reused", async () => {
+  await openFile("A", file.path);
+  const [original] = visiblePaneTabs("A");
+  const other = { ...file, path: "/shared/next.md" };
+  bridge.readFilePreview.mockResolvedValueOnce(ok(other));
+  await navigateFileManager(original.id, other.path);
+  await closeTab(original.id);
+  await openFile("A", file.path);
+  bridge.readFilePreview.mockResolvedValueOnce(ok(other));
+  await reopenPaneTab(original.id);
+  expect(visiblePaneTabs("A")).toMatchObject([{ id: original.id, preview: file }, { preview: other }]);
+  expect(visiblePaneTabs("A")[1].id).not.toBe(original.id);
+});
+
+it.each(["file", "file-manager"] as const)(
+  "keeps a closed %s available for retry if its current preview is unavailable",
+  async (kind) => {
+    if (kind === "file") await openFile("A", file.path);
+    else {
+      await openFileManager("A");
+      await navigateFileManager(visiblePaneTabs("A")[0].id, file.path);
+    }
+    const id = visiblePaneTabs("A")[0].id;
+    await closeTab(id);
+    bridge.readFilePreview.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "not_found", message: "文件不存在" },
+    });
+    await expect(reopenPaneTab(id)).rejects.toThrow("文件不存在");
+    expect(visiblePaneTabs("A")).toHaveLength(0);
+    expect(usePane.getState().recentClosed).toHaveLength(1);
+    const pending = Promise.withResolvers<Result<FilePreview>>();
+    bridge.readFilePreview.mockReturnValueOnce(pending.promise);
+    const retry = reopenPaneTab(id);
+    await deleteSessionWithPanes("A");
+    pending.resolve(ok(file));
+    await retry;
+    expect(visiblePaneTabs("A")).toHaveLength(0);
+    expect(usePane.getState().recentClosed).toHaveLength(0);
+  },
+);
+
+it("a stale reopen cannot revive a newer file that was explicitly closed", async () => {
+  await openFile("A", file.path);
+  const id = visiblePaneTabs("A")[0].id;
+  await closeTab(id);
+  const pending = Promise.withResolvers<Result<FilePreview>>();
+  bridge.readFilePreview.mockReturnValueOnce(pending.promise);
+  const reopening = reopenPaneTab(id);
+  expect(bridge.readFilePreview).toHaveBeenCalledTimes(2);
+  await openFile("A", file.path);
+  await closeTab(id);
+  pending.resolve(ok({ ...file, text: "obsolete" }));
+  await reopening;
+  expect(visiblePaneTabs("A")).toHaveLength(0);
+  expect(usePane.getState().recentClosed).toHaveLength(1);
+});
+
+it("does not reopen a child file under a previous owner after reassignment", async () => {
+  const sessions = useStore.getState().sessions;
+  const parent = sessions.get("A");
+  if (!parent) throw new Error("missing session");
+  const child = { ...parent, id: "child-a", parentSessionId: parent.id };
+  useStore.setState({ sessions: new Map(sessions).set(child.id, child) });
+  await openFile(child.id, file.path);
+  const id = visiblePaneTabs("A")[0].id;
+  await closeTab(id);
+  const delayed = Promise.withResolvers<Result<FilePreview>>();
+  bridge.readFilePreview.mockReturnValueOnce(delayed.promise);
+  const opening = reopenPaneTab(id);
+  useStore.setState({ sessions: new Map(sessions).set(child.id, { ...child, parentSessionId: "B" }) });
+  delayed.resolve(ok(file));
+  await opening;
+  expect(visiblePaneTabs("A")).toEqual([]);
+  await openFile(child.id, file.path);
+  await reopenPaneTab(id);
+  expect(visiblePaneTabs("A")).toEqual([]);
+  expect(visiblePaneTabs("B")).toMatchObject([{ id, sessionId: child.id, ownerSessionId: "B" }]);
+});
+
+it.each(["file", "file-manager"] as const)(
+  "only the newest pending %s reopen can consume the recent entry",
+  async (kind) => {
+    if (kind === "file") await openFile("A", file.path);
+    else {
+      await openFileManager("A");
+      await navigateFileManager(visiblePaneTabs("A")[0].id, file.path);
+    }
+    const id = visiblePaneTabs("A")[0].id;
+    await closeTab(id);
+    const first = Promise.withResolvers<Result<FilePreview>>();
+    const second = Promise.withResolvers<Result<FilePreview>>();
+    bridge.readFilePreview.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const stale = reopenPaneTab(id);
+    const latest = reopenPaneTab(id);
+    first.resolve({ ok: false, error: { code: "not_found", message: "stale" } });
+    await expect(stale).resolves.toBeUndefined();
+    expect(usePane.getState().recentClosed).toHaveLength(1);
+    select("B");
+    openNewPaneTab();
+    const active = usePane.getState().active;
+    second.resolve(ok(file));
+    await latest;
+    expect(usePane.getState().active).toBe(active);
+    expect(visiblePaneTabs("A")).toMatchObject([{ id, type: kind, preview: file }]);
+    expect(usePane.getState().recentClosed).toHaveLength(0);
+  },
+);
 
 it("restores review source from recent closures, keeps owner boundaries and closes only the current owner's tabs", async () => {
   openReview("A");

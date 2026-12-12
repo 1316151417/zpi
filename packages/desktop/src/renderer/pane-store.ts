@@ -32,7 +32,8 @@ import {
 import { terminalTitle } from "./terminal-presentation.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
-export type PaneTab = (
+
+type PaneTabData<Preview> = (
   | { id: string; type: "background-task"; title: string; sessionId: string; taskId: string }
   | {
       id: string;
@@ -71,12 +72,15 @@ export type PaneTab = (
       sessionId: string;
       cwd: string;
       workspaceName: string;
-      preview?: FilePreview;
+      preview?: Preview;
       revealPath?: string;
     }
-  | { id: string; type: "file"; title: string; sessionId: string; preview: FilePreview; cwd?: string }
+  | { id: string; type: "file"; title: string; sessionId: string; preview: Preview; cwd?: string }
   | { id: string; type: "browser"; title: string; sessionId?: string; state: BrowserState; fileKey?: string }
 ) & { ownerSessionId?: string; openedAt?: number };
+export type PaneTab = PaneTabData<FilePreview>;
+export type PaneTabSummary = PaneTabData<Pick<FilePreview, "path" | "location">>;
+type ClosedFileTab = Extract<PaneTabSummary, { type: "file" | "file-manager" }>;
 export type FilePaneTab = Extract<PaneTab, { type: "file-manager" | "file" | "changes" }>;
 type PaneFullView = "side-pane" | "conversation";
 interface PanePreference {
@@ -87,7 +91,7 @@ interface PanePreference {
 interface PaneState {
   open: boolean;
   tabs: PaneTab[];
-  recentClosed: { tab: PaneTab; closedAt: number }[];
+  recentClosed: { tab: PaneTabSummary; closedAt: number }[];
   fullView: PaneFullView | null;
   active?: string;
   ratio: number;
@@ -141,7 +145,12 @@ export function canOpenSideChat(record: SessionRecord | undefined) {
     record && !record.draft && !record.parentSessionId && !(record.newWorktree && !record.worktree),
   );
 }
-export function visiblePaneTabs(sessionId: string | undefined, tabs = usePane.getState().tabs) {
+export function visiblePaneTabs(sessionId: string | undefined, tabs?: PaneTab[]): PaneTab[];
+export function visiblePaneTabs(sessionId: string | undefined, tabs: PaneTabSummary[]): PaneTabSummary[];
+export function visiblePaneTabs(
+  sessionId: string | undefined,
+  tabs: PaneTabSummary[] = usePane.getState().tabs,
+) {
   return tabs.filter((tab) => tabOwner(tab) === sessionId);
 }
 function paneOwner(id: string | undefined) {
@@ -154,7 +163,7 @@ function paneOwner(id: string | undefined) {
       ?.ownerSessionId ?? id
   );
 }
-function tabOwner(tab: PaneTab) {
+function tabOwner(tab: PaneTabSummary) {
   return tab.ownerSessionId ?? paneOwner(tab.sessionId);
 }
 function ownerDeleted(id: string | undefined) {
@@ -501,9 +510,10 @@ export async function navigateFileManager(tabId: string, path: string) {
     fileOpenVersions.set(`file:${tab.sessionId}:${tab.preview.path}`, ++fileOpenVersion);
   const version = ++fileManagerVersion;
   fileManagerRequests.set(tabId, version);
+  const owner = tabOwner(tab);
   try {
     const result = await window.zpi.readFilePreview(tab.sessionId, path);
-    if (fileManagerRequests.get(tabId) !== version || ownerDeleted(tabOwner(tab))) return;
+    if (fileManagerRequests.get(tabId) !== version || ownerDeleted(owner)) return;
     const preview = unwrap(result);
     // Navigation updates this instance without activating a tab or changing task ownership.
     usePane.setState((state) => ({
@@ -646,12 +656,42 @@ export async function openFile(
   location?: FileLocation,
   origin?: FileOpenOrigin,
 ) {
-  const ownerSessionId = paneOwner(sessionId);
+  await openFileTab(sessionId, path, location, origin);
+}
+function findOpenFile(sessionId: string, path: string) {
+  return usePane
+    .getState()
+    .tabs.find((tab) => tab.type === "file" && tab.sessionId === sessionId && tab.preview.path === path);
+}
+function isCurrentFileClosure(tab: ClosedFileTab) {
+  const record = useStore.getState().sessions.get(tab.sessionId);
+  return (
+    (!record || (record.parentSessionId ?? record.id) === tabOwner(tab)) &&
+    usePane.getState().recentClosed.some((entry) => entry.tab === tab)
+  );
+}
+async function openFileTab(
+  sessionId: string,
+  path: string,
+  location?: FileLocation,
+  origin?: FileOpenOrigin,
+  restoring?: ClosedFileTab,
+): Promise<boolean> {
+  const ownerSessionId = restoring?.ownerSessionId ?? paneOwner(sessionId);
+  if (restoring?.type === "file") {
+    const live = findOpenFile(sessionId, path);
+    if (live) {
+      if (tabOwner(live) !== ownerSessionId) return false;
+      showTab(live);
+      return true;
+    }
+  }
   const state = useStore.getState();
-  const cwd = state.sessions.get(sessionId)?.cwd;
+  const cwd = restoring?.cwd ?? state.sessions.get(sessionId)?.cwd;
   const target = resolveLinkTarget(path, { cwd });
   // Streamed write/edit parameters are a preview, not a file that already exists on disk.
-  for (const run of state.views.get(sessionId)?.runs ?? []) {
+  const runs = restoring?.type === "file-manager" ? [] : (state.views.get(sessionId)?.runs ?? []);
+  for (const run of runs) {
     if (run.status !== "running") continue;
     for (const block of run.orderedBlocks) {
       if (
@@ -668,25 +708,33 @@ export async function openFile(
           (target?.kind === "file" && pending?.kind === "file" && target.path === pending.path))
       ) {
         openChanges(sessionId, run.runId, file.path, block.toolCallId);
-        return;
+        return true;
       }
     }
   }
-  const requestKey = `file:${sessionId}:${target?.kind === "file" ? target.path : path}`;
+  const requestKey =
+    restoring?.type === "file-manager"
+      ? restoring.id
+      : `file:${sessionId}:${target?.kind === "file" ? target.path : path}`;
   const version = ++fileOpenVersion;
   fileOpenVersions.set(requestKey, version);
   pendingFileReads++;
   try {
     const result = await window.zpi.readFilePreview(sessionId, path, location);
-    if (ownerDeleted(ownerSessionId) || fileOpenVersions.get(requestKey) !== version) return;
+    if (ownerDeleted(ownerSessionId) || fileOpenVersions.get(requestKey) !== version) return false;
+    if (restoring && !isCurrentFileClosure(restoring)) return false;
     const preview = unwrap(result);
+    if (restoring?.type === "file-manager") {
+      showTab({ ...restoring, openedAt: Date.now(), preview });
+      return true;
+    }
     const id = `file:${sessionId}:${preview.path}`;
     // 相对路径和符号链接可能指向同一标签；较旧的读取或关闭前的刷新不得重新提交。
-    if ((fileOpenVersions.get(id) ?? 0) > version) return;
+    if ((fileOpenVersions.get(id) ?? 0) > version) return false;
     fileOpenVersions.set(id, version);
     if (preview.kind === "directory") {
       unwrap(await window.zpi.fileAction(sessionId, preview.path, "reveal"));
-      return;
+      return true;
     }
     const url = markdownHtmlBrowserUrl(
       preview.path,
@@ -702,7 +750,7 @@ export async function openFile(
         );
       if (existing) {
         showTab({ ...existing, fileKey: id });
-        return;
+        return true;
       }
       const created = unwrap(await window.zpi.createBrowser(url));
       if (
@@ -711,7 +759,7 @@ export async function openFile(
         fileOpenVersions.get(requestKey) !== version
       ) {
         unwrap(await window.zpi.closeBrowser(created.id));
-        return;
+        return false;
       }
       showTab({
         type: "browser",
@@ -722,16 +770,17 @@ export async function openFile(
         state: created,
         fileKey: id,
       });
-      return;
+      return true;
     }
-    const existing = usePane
-      .getState()
-      .tabs.find(
-        (tab) => tab.type === "file" && tab.sessionId === sessionId && tab.preview.path === preview.path,
-      );
+    const existing = findOpenFile(sessionId, preview.path);
+    if (existing && restoring) {
+      if (tabOwner(existing) !== ownerSessionId) return false;
+      showTab(existing);
+      return true;
+    }
     if (existing) fileManagerRequests.delete(existing.id);
     showTab({
-      id: existing?.id ?? availableTabId(id),
+      id: existing?.id ?? availableTabId(restoring?.id ?? id),
       type: "file",
       title: preview.path.split("/").at(-1) ?? preview.path,
       sessionId,
@@ -739,6 +788,7 @@ export async function openFile(
       preview,
       cwd,
     });
+    return true;
   } finally {
     // 仅在读取未结束时保留版本，避免已关闭文件永久占用状态。
     if (--pendingFileReads === 0) fileOpenVersions.clear();
@@ -771,6 +821,13 @@ export async function deleteSessionWithPanes(sessionId: string) {
 async function releaseSideChatTab(parent: string, child: string) {
   if (ownerDeleted(parent)) retainedSessionViews.delete(child);
   else await closeSideChat(child);
+}
+function summarizeTab(tab: PaneTab): PaneTabSummary {
+  if ((tab.type === "file" || tab.type === "file-manager") && tab.preview) {
+    const { path, location } = tab.preview;
+    return { ...tab, preview: { path, location } };
+  }
+  return tab;
 }
 export async function closeTab(id: string) {
   const state = usePane.getState(),
@@ -813,7 +870,7 @@ export async function closeTab(id: string) {
     ownerDeleted(owner) || ["new-tab", "side-chat", "side-chat-loading"].includes(tab.type)
       ? current.recentClosed
       : [
-          { tab, closedAt: Date.now() },
+          { tab: summarizeTab(tab), closedAt: Date.now() },
           ...current.recentClosed.filter((item) => item.tab.id !== tab.id),
         ].slice(0, 8);
   usePane.setState({ tabs, preferences, recentClosed });
@@ -859,7 +916,13 @@ export async function reopenPaneTab(id: string) {
   const tab = item.tab;
   if (tab.type === "browser") await openBrowser(tab.state.url, tab.sessionId, owner);
   else if (tab.type === "terminal") await openTerminal(tab.sessionId, owner);
-  else if (tab.type === "subagent") {
+  else if (tab.type === "file" || tab.type === "file-manager") {
+    if (!isCurrentFileClosure(tab)) return;
+    if (tab.preview) {
+      const { path, location } = tab.preview;
+      if (!(await openFileTab(tab.sessionId, path, location, undefined, tab))) return;
+    } else if (tab.type === "file-manager") showTab({ ...tab, openedAt: Date.now(), preview: undefined });
+  } else if (tab.type === "subagent") {
     if (!(await showSubagent({ ...tab, openedAt: Date.now() }))) return;
   } else showTab({ ...tab, openedAt: Date.now() });
   usePane.setState((state) => ({ recentClosed: state.recentClosed.filter((closed) => closed !== item) }));

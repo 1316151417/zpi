@@ -9,8 +9,8 @@ import {
   MessageSquareText,
   SquareTerminal,
 } from "lucide-react";
-import type { PaneTab } from "./pane-store.ts";
-export function PaneTabIcon({ tab }: { tab: PaneTab }) {
+import type { PaneTabSummary } from "./pane-store.ts";
+export function PaneTabIcon({ tab }: { tab: PaneTabSummary }) {
   if (tab.type === "new-tab") return <File size={14} />;
   if (tab.type === "file-manager") return <FolderOpen size={14} />;
   if (tab.type === "subagent") return <Bot size={14} />;
