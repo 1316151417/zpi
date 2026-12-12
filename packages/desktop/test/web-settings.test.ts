@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -223,6 +223,50 @@ test("never overwrites locked encrypted credentials and allows disabling without
   expect(() => f.open().getWebSearchApiKey()).toThrow("已停用");
   expect(f.open().getWebSearchCredentials()).toEqual({ apiKey: "locked-fake-key" });
   expect(f.open().get().webSearch.apiKeyLength).toBe("locked-fake-key".length);
+});
+
+test("a malformed web key cannot replace a working credential or change provider state", async () => {
+  const f = await fixture();
+  const store = f.open();
+  store.saveWebSearch({ provider: "deepseek", apiKey: "  fake-key  ", enabled: true });
+  const before = store.get();
+  const encrypted = await readFile(join(f.dir, "credentials.enc"));
+  for (const apiKey of ["bad key", "bad\tkey", "bad\u00a0key"]) {
+    expect(() => store.saveWebSearch({ provider: "deepseek", apiKey, enabled: false })).toThrow(
+      new Error("invalid_input: 联网搜索 API key 无效"),
+    );
+    expect(store.get()).toEqual(before);
+    expect(await readFile(join(f.dir, "credentials.enc"))).toEqual(encrypted);
+    expect(f.open().getWebSearchApiKey()).toBe("fake-key");
+  }
+});
+
+test("a legacy malformed key stays recoverable but cannot enable web tools", async () => {
+  const f = await fixture();
+  f.open().saveWebSearch({ provider: "deepseek", apiKey: "fake-key", enabled: true });
+  const path = join(f.dir, "credentials.enc");
+  const saved = JSON.parse(f.encryption.decryptString(await readFile(path)));
+  const apiKey = "legacy key";
+  saved.webSearch.apiKey = apiKey;
+  const encrypted = f.encryption.encryptString(JSON.stringify(saved));
+  await writeFile(path, encrypted);
+  const store = f.open();
+  expect(webSearchAvailable(store.get())).toBe(false);
+  expect(store.get().webSearch).toMatchObject({
+    enabled: true,
+    hasApiKey: false,
+    apiKeyLength: apiKey.length,
+  });
+  expect(store.getWebSearchCredentials()).toEqual({ apiKey });
+  expect(store.getWebSearchApiKey()).toBe("");
+  expect(JSON.stringify(store.get())).not.toContain(apiKey);
+  store.saveWebSearch({ provider: "deepseek", enabled: false });
+  expect(() => store.saveWebSearch({ provider: "deepseek", enabled: true })).toThrow("无效");
+  expect(await readFile(path)).toEqual(encrypted);
+  store.saveWebSearch({ provider: "deepseek", apiKey: "" });
+  expect(f.open().getWebSearchCredentials()).toEqual({ apiKey: "" });
+  store.saveWebSearch({ provider: "deepseek", apiKey: "valid-replacement", enabled: true });
+  expect(webSearchAvailable(f.open().get())).toBe(true);
 });
 
 test("rejects invalid persisted provider states", async () => {

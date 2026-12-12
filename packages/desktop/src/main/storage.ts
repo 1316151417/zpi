@@ -52,6 +52,7 @@ import {
   toThinking,
   uiFontSizeLimits,
 } from "../shared/config.ts";
+import { normalizeWebSearchApiKey } from "../shared/plugins.ts";
 import {
   defaultShortcuts,
   normalizeShortcuts,
@@ -216,7 +217,7 @@ export class SettingsStore {
       webSearch: {
         provider: "deepseek",
         enabled: this.data.webSearchEnabled,
-        hasApiKey: Boolean(this.webApiKey),
+        hasApiKey: Boolean(normalizeWebSearchApiKey(this.webApiKey)),
         apiKeyLength: this.unreadCredentials ? 0 : this.webApiKey.length,
         credentialsPersisted: this.persisted,
         credentialsLocked: this.unreadCredentials,
@@ -250,7 +251,7 @@ export class SettingsStore {
   getWebSearchApiKey(): string {
     if (this.unreadCredentials) throw new Error("configuration: 保存的联网搜索凭据尚未解锁");
     if (!this.data.webSearchEnabled) throw new Error("configuration: DeepSeek 联网搜索服务已停用");
-    return this.webApiKey;
+    return normalizeWebSearchApiKey(this.webApiKey) ?? "";
   }
   // Explicit settings reveal may read a saved key even when the service is disabled.
   getWebSearchCredentials(): { apiKey: string } {
@@ -263,12 +264,9 @@ export class SettingsStore {
     if (input.provider !== "deepseek") throw new Error("invalid_input: 不支持的联网搜索提供商");
     if (input.enabled !== undefined && typeof input.enabled !== "boolean")
       throw new Error("invalid_input: 联网搜索服务状态无效");
-    if (
-      input.apiKey !== undefined &&
-      (typeof input.apiKey !== "string" || input.apiKey.length > 8192 || /[\r\n\0]/.test(input.apiKey))
-    )
+    const webApiKey = normalizeWebSearchApiKey(input.apiKey === undefined ? this.webApiKey : input.apiKey);
+    if (webApiKey === undefined && (input.apiKey !== undefined || input.enabled === true))
       throw new Error("invalid_input: 联网搜索 API key 无效");
-    const webApiKey = input.apiKey === undefined ? this.webApiKey : input.apiKey.trim();
     if (input.enabled === true) {
       if (this.unreadCredentials) throw new Error("configuration: 保存的联网搜索凭据尚未解锁");
       if (!webApiKey) throw new Error("configuration: 请先配置 DeepSeek 联网搜索 API Key");

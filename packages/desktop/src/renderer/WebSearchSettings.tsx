@@ -4,6 +4,7 @@ import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
 import { ActionHint } from "@zpi-dev/ui";
 import { Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { normalizeWebSearchApiKey } from "../shared/plugins.ts";
 import { ProviderCredentialInput } from "./ProviderCredentialInput.tsx";
 import { ProviderHeadingActions } from "./ProviderHeadingActions.tsx";
 import { ProviderLogo } from "./ProviderLogo.tsx";
@@ -34,16 +35,22 @@ export function WebSearchSettings() {
   const keyInput = useRef<HTMLInputElement>(null);
   const shownKey =
     revealed?.settings === settings && !settings?.credentialsLocked ? revealed?.key : undefined;
-  const masked = Boolean(settings?.hasApiKey && !editing && shownKey === undefined);
+  // A legacy malformed key can still be revealed or removed, even when it cannot enable the service.
+  const hasSavedKey = Boolean(settings?.apiKeyLength);
+  const masked = hasSavedKey && !editing && shownKey === undefined;
+  const draft = normalizeWebSearchApiKey(apiKey);
+  const replacement = draft && !/^[*•●]+$/u.test(draft) ? draft : "";
+  const canEnable =
+    !settings?.credentialsLocked && draft !== undefined && Boolean(settings?.hasApiKey || replacement);
   const keyNote = settings?.credentialsLocked
     ? "保存的 API Key 尚未解锁，联网服务暂不可用。解锁系统密钥存储后重启应用。"
-    : !settings?.hasApiKey
-      ? "尚未配置可用的 API Key，联网服务不可用。"
-      : !settings.enabled
-        ? "DeepSeek 服务已停用，保存的 API Key 将保留。"
-        : undefined;
-  const trimmed = apiKey.trim();
-  const replacement = trimmed && !/^[*•●]+$/u.test(trimmed) ? trimmed : "";
+    : draft === undefined
+      ? "请检查 API Key 的格式和长度。"
+      : !settings?.hasApiKey
+        ? "尚未配置可用的 API Key，联网服务不可用。"
+        : !settings.enabled
+          ? "DeepSeek 服务已停用，保存的 API Key 将保留。"
+          : undefined;
   const clearReveal = useCallback(() => {
     revealRevision.current++;
     revealIntent.current = false;
@@ -93,7 +100,7 @@ export function WebSearchSettings() {
       return;
     }
     revealIntent.current = true;
-    if (editing || !settings?.hasApiKey) {
+    if (editing || !hasSavedKey) {
       setVisible(true);
       return;
     }
@@ -118,7 +125,7 @@ export function WebSearchSettings() {
       !settings ||
       (settings.credentialsLocked && enabled !== false) ||
       (!remove && enabled === undefined && !replacement) ||
-      (enabled === true && !settings.hasApiKey && !replacement)
+      (enabled === true && !canEnable)
     )
       return;
     inFlight.current = true;
@@ -229,15 +236,10 @@ export function WebSearchSettings() {
                 name="DeepSeek 联网服务"
                 enabled={settings?.enabled ?? false}
                 disabled={saving || removing}
-                switchDisabled={
-                  saving ||
-                  removing ||
-                  !settings ||
-                  (!settings.enabled && (settings.credentialsLocked || (!settings.hasApiKey && !replacement)))
-                }
+                switchDisabled={saving || removing || !settings || (!settings.enabled && !canEnable)}
                 onEnabledChange={(enabled) => void save(false, enabled)}
               >
-                {settings?.hasApiKey && (
+                {hasSavedKey && (
                   <Menu.Item
                     className="provider-action-item provider-action-delete"
                     onSelect={() => {

@@ -169,6 +169,38 @@ test("saved key has real-length native password masking and no automatic credent
   expect(button("保存").disabled).toBe(true);
 });
 
+test("a malformed draft blocks saving and enabling, but still allows disabling", async () => {
+  const toggle = query<HTMLInputElement>('.provider-heading-actions input[role="switch"]');
+  await focus();
+  await type("bad key");
+  expect(button("保存").disabled).toBe(true);
+  await click(button("保存"));
+  expect(mocks.save).not.toHaveBeenCalled();
+  expect(toggle.disabled).toBe(false);
+  await click(toggle);
+  expect(mocks.save).toHaveBeenCalledExactlyOnceWith({ provider: "deepseek", enabled: false });
+  expect(input().value).toBe("bad key");
+  expect(toggle.disabled).toBe(true);
+  await type("  valid-key  ");
+  expect(toggle.disabled).toBe(false);
+  await click(toggle);
+  expect(mocks.save).toHaveBeenLastCalledWith({ provider: "deepseek", enabled: true, apiKey: "valid-key" });
+});
+
+test("a malformed saved key is still masked, revealable and removable", async () => {
+  stored = "legacy key";
+  await rerenderSettings({ enabled: false, hasApiKey: false, apiKeyLength: stored.length });
+  expect(input().value).toBe("*".repeat(stored.length));
+  expect(query<HTMLInputElement>('.provider-heading-actions input[role="switch"]').disabled).toBe(true);
+  expect(mocks.reveal).not.toHaveBeenCalled();
+  await click(eye());
+  expect(input().value).toBe(stored);
+  await openRemoval();
+  await click(button("确认移除"));
+  expect(mocks.save).toHaveBeenCalledExactlyOnceWith({ provider: "deepseek", apiKey: "" });
+  expect(input().value).toBe("");
+});
+
 test("the sole provider entry preserves the credential draft and never reads or saves a key", async () => {
   const nav = query<HTMLElement>('nav[aria-label="联网搜索提供商"]');
   const provider = query<HTMLButtonElement>('.provider-list button[aria-label="DeepSeek"]');
