@@ -295,14 +295,10 @@ class AgentQuery implements Query {
         if (primary.skills) options.skills = agentSkills(primary.skills, callerSkills);
         options.effort ??= primary.effort;
       }
+      const selectedSkills = Array.isArray(options.skills) ? new Set(options.skills) : undefined;
       const plugins = [...(options.zpi?.plugins ?? []), ...imported].map((plugin) =>
-        options.skills && options.skills !== "all"
-          ? {
-              ...plugin,
-              skills: plugin.skills?.filter(
-                (skill) => options.skills === "all" || options.skills?.includes(skill.name),
-              ),
-            }
+        selectedSkills && plugin.skills
+          ? { ...plugin, skills: plugin.skills.filter((skill) => selectedSkills.has(skill.name)) }
           : plugin,
       );
       const context = (): ToolContext => {
@@ -444,7 +440,7 @@ class AgentQuery implements Query {
           ),
         sessionManager: this.manager,
         settingsManager: SettingsManager.inMemory({ retry: { enabled: false } }),
-        resourceLoader: resourcesFor(options, cwd),
+        resourceLoader: resourcesFor(options, cwd, selectedSkills),
         systemPrompt,
         customInstructions,
         plugins,

@@ -10,11 +10,14 @@ import {
 import { sdkHome } from "./runtime.ts";
 import type { Options } from "./types.ts";
 
-export function resourcesFor(options: Options, cwd: string): ResourceLoader {
+export function resourcesFor(
+  options: Options,
+  cwd: string,
+  selected: ReadonlySet<string> | undefined,
+): ResourceLoader {
   const loader = options.zpi?.resourceLoader;
   if (!loader) return new SdkResources(options, cwd);
-  if (!Array.isArray(options.skills)) return loader;
-  const selected = new Set(options.skills);
+  if (!selected) return loader;
   // Scope each query without changing a loader shared by other agents.
   return {
     immutable: loader.immutable,
