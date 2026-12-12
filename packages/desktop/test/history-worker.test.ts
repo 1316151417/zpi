@@ -10,7 +10,7 @@ import { type SessionEntry, SessionManager, SqliteTranscriptStore } from "@zpi-d
 import { afterEach, expect, it, vi } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
 import { HistoryStorage } from "../src/main/history-storage.ts";
-import { readHistory } from "./helpers/history-reader.ts";
+import { isolatedHistory, readHistory } from "./helpers/history-reader.ts";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -42,6 +42,36 @@ function entry(id: string, parentId: string | null = null): SessionEntry {
     message: { role: "user", content: id, timestamp: 1 },
   };
 }
+
+it.each(["direct", "worker"])("records the actual compaction boundary through the %s index", async (mode) => {
+  const { storage, index } = await fixture();
+  const target = mode === "worker" ? index : isolatedHistory(index.path);
+  if (target !== index) await target.load();
+  const manager = SessionManager.fromStore(target);
+  const db = new DatabaseSync(storage.sessionDatabase, { readOnly: true });
+  cleanup.push(() => db.close());
+  for (const [trigger, midTurn, phase] of [
+    ["auto", true, "mid_turn"],
+    ["auto", false, "pre_request"],
+    ["manual", true, "standalone_turn"],
+    ["reactive", true, "reactive"],
+  ] as const) {
+    const id = `compact-${phase}`;
+    await manager.beginCompaction(id, trigger, midTurn);
+    const phases = () =>
+      db
+        .prepare(`select data->>'$.type' as type, data->>'$.trigger' as trigger, data->>'$.phase' as phase
+        from part where session_id='task' and data->>'$.operationId'=? order by type`)
+        .all(id);
+    const expected = [
+      { type: "compaction", trigger, phase },
+      { type: "timeline", trigger, phase },
+    ];
+    expect(phases()).toEqual(expected);
+    await manager.failCompaction(id, "interrupted");
+    expect(phases()).toEqual(expected);
+  }
+});
 
 it("keeps main metadata and timers responsive while durable history acknowledgement is blocked", async () => {
   const { dir, index, manager } = await fixture();

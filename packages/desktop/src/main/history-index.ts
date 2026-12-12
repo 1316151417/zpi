@@ -25,6 +25,7 @@ import {
   type SessionHeader,
   SqliteTranscriptStore,
 } from "@zpi-dev/coding-agent";
+import type { CompactTrigger } from "../../../coding-agent/src/core/compact-active.ts";
 import { hasActiveWriter } from "../../../coding-agent/src/core/session-sqlite/entries.ts";
 import { entryFileChange } from "./file-changes.ts";
 import { HistoryPerformance } from "./history-performance.ts";
@@ -687,8 +688,8 @@ export class HistoryIndex implements TranscriptStore {
   ): PromptSystemMessage[] | Promise<PromptSystemMessage[]> {
     return this.source.promptSnapshot(provider, model, system);
   }
-  beginCompaction(id: string, trigger: "manual" | "auto"): void | Promise<void> {
-    return this.source.beginCompaction(id, trigger);
+  beginCompaction(id: string, trigger: CompactTrigger, midTurn?: boolean): void | Promise<void> {
+    return this.source.beginCompaction(id, trigger, midTurn);
   }
   failCompaction(id: string, reason: string): void | Promise<void> {
     return this.source.failCompaction(id, reason);

@@ -5,6 +5,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_thread
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import type { PromptSystemMessage, TranscriptSnapshot } from "@zpi-dev/coding-agent";
 import { type SessionEntry, type SessionHeader, sessionLocator } from "@zpi-dev/coding-agent";
+import type { CompactTrigger } from "../../../coding-agent/src/core/compact-active.ts";
 import {
   type DesktopForkType,
   HistoryIndex,
@@ -186,8 +187,8 @@ export class WorkerHistoryIndex extends HistoryIndex {
       system,
     });
   }
-  override beginCompaction(id: string, trigger: "manual" | "auto") {
-    return this.storage.request<void>({ type: "compact-start", path: this.path, id, trigger });
+  override beginCompaction(id: string, trigger: CompactTrigger, midTurn?: boolean) {
+    return this.storage.request<void>({ type: "compact-start", path: this.path, id, trigger, midTurn });
   }
   override failCompaction(id: string, reason: string) {
     return this.storage.request<void>({ type: "compact-fail", path: this.path, id, reason });

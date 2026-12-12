@@ -21,6 +21,7 @@ import {
   type TranscriptCopySource,
   withTransaction,
 } from "@zpi-dev/coding-agent";
+import type { CompactTrigger } from "../../../coding-agent/src/core/compact-active.ts";
 import { remapSessionEntries } from "../../../coding-agent/src/core/session-manager.ts";
 import { type DesktopForkType, HistoryIndex, recordSideChatBoundary } from "./history-index.ts";
 import { readTranscriptEntries } from "./transcript-copy.ts";
@@ -67,7 +68,7 @@ export type HistoryCommand =
       fork?: ForkHistory;
     }
   | { type: "prompt-snapshot"; path: string; provider: string; model: string; system: PromptSystemMessage[] }
-  | { type: "compact-start"; path: string; id: string; trigger: "manual" | "auto" }
+  | { type: "compact-start"; path: string; id: string; trigger: CompactTrigger; midTurn?: boolean }
   | { type: "compact-fail"; path: string; id: string; reason: string }
   | { type: "assistant-start"; path: string; message: AssistantMessage }
   | { type: "tool-start"; path: string; call: ToolCall; index?: number }
@@ -186,7 +187,7 @@ async function execute(command: HistoryCommand): Promise<unknown> {
     case "prompt-snapshot":
       return (await indexAt(command.path)).promptSnapshot(command.provider, command.model, command.system);
     case "compact-start":
-      return (await indexAt(command.path)).beginCompaction(command.id, command.trigger);
+      return (await indexAt(command.path)).beginCompaction(command.id, command.trigger, command.midTurn);
     case "compact-fail":
       return (await indexAt(command.path)).failCompaction(command.id, command.reason);
     case "assistant-start":
