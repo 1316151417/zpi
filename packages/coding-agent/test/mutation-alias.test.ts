@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import { deferred } from "../../../tests/fake-server.ts";
@@ -6,6 +6,38 @@ import { createEditTool, createWriteTool } from "../src/core/tools/index.ts";
 import { withFileMutationQueue } from "../src/core/tools/pi/file-mutation-queue.ts";
 import { createWriteToolDefinition } from "../src/core/tools/pi/write.ts";
 import { temp } from "./helpers/workspace-fixture.ts";
+
+it.each(["before", "during"])("serializes a hard link made %s an active mutation", async (when) => {
+  const cwd = await temp();
+  const original = join(cwd, "original");
+  const alias = join(cwd, "alias");
+  await writeFile(original, "initial");
+  if (when === "before") await link(original, alias);
+  const entered = deferred();
+  const release = deferred();
+  const first = withFileMutationQueue(original, async () => {
+    entered.resolve();
+    await release.promise;
+    await writeFile(original, "first");
+  });
+  await entered.promise;
+  if (when === "during") await link(original, alias);
+  let secondStarted = false;
+  const second = withFileMutationQueue(alias, async () => {
+    secondStarted = true;
+    await writeFile(alias, "second");
+  });
+  try {
+    // Registration is ordered. A third, independent path must pass the waiting alias.
+    await withFileMutationQueue(join(cwd, "unrelated"), async () => {});
+    expect(secondStarted).toBe(false);
+    expect(await readFile(alias, "utf8")).toBe("initial");
+  } finally {
+    release.resolve();
+    await Promise.all([first, second]);
+  }
+  expect(await readFile(original, "utf8")).toBe("second");
+});
 
 for (const suffix of ["new.txt", "missing/nested/new.txt", "existing.txt"]) {
   it(`serializes directory aliases for ${suffix} without blocking unrelated files`, async () => {

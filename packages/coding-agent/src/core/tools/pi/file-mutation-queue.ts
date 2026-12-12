@@ -1,6 +1,6 @@
 // Adapted from Pi c20cb09772bf4e2590a316cb54514cef76df4293.
 // Copyright (c) 2025 Mario Zechner. MIT license: licenses/third-party-notices.txt.
-import { readlink, realpath } from "node:fs/promises";
+import { readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 const fileMutationQueues = new Map<string, Promise<void>>();
@@ -11,18 +11,23 @@ function isMissingPathError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
-async function getMutationQueueKey(filePath: string): Promise<string> {
+async function getMutationQueueKeys(filePath: string): Promise<string[]> {
   const resolvedPath = resolve(filePath);
   let ancestor = resolvedPath;
   const missing: string[] = [];
   let symlinks = 0;
   while (true) {
     try {
-      return join(await realpath(ancestor), ...missing);
+      const target = await realpath(ancestor);
+      if (missing.length) return [join(target, ...missing)];
+      // Keep the pathname lock across creation/replacement, and the inode lock
+      // even for a single link: another link can be added while a write runs.
+      const info = await stat(target, { bigint: true });
+      return info.isFile() ? [target, `inode:${info.dev}:${info.ino}`] : [target];
     } catch (error) {
       // Custom operations may target a remote directory that is a local file.
       // Leave validity to the operation, as for other paths absent locally.
-      if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return resolvedPath;
+      if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return [resolvedPath];
       if (!isMissingPathError(error)) throw error;
       let target: string | undefined;
       try {
@@ -63,31 +68,23 @@ async function getMutationQueueKey(filePath: string): Promise<string> {
  */
 export async function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
   const registration = registrationQueue.then(async () => {
-    const key = await getMutationQueueKey(filePath);
-    const currentQueue = fileMutationQueues.get(key) ?? Promise.resolve();
-
-    let releaseNext!: () => void;
-    const nextQueue = new Promise<void>((resolveQueue) => {
-      releaseNext = resolveQueue;
-    });
-    const chainedQueue = currentQueue.then(() => nextQueue);
-    fileMutationQueues.set(key, chainedQueue);
-
-    return { key, currentQueue, chainedQueue, releaseNext };
+    const keys = await getMutationQueueKeys(filePath);
+    const currentQueue = Promise.all(keys.map((key) => fileMutationQueues.get(key)));
+    const next = Promise.withResolvers<void>();
+    for (const key of keys) fileMutationQueues.set(key, next.promise);
+    return { keys, currentQueue, next };
   });
   registrationQueue = registration.then(
     () => undefined,
     () => undefined,
   );
 
-  const { key, currentQueue, chainedQueue, releaseNext } = await registration;
+  const { keys, currentQueue, next } = await registration;
   await currentQueue;
   try {
     return await fn();
   } finally {
-    releaseNext();
-    if (fileMutationQueues.get(key) === chainedQueue) {
-      fileMutationQueues.delete(key);
-    }
+    next.resolve();
+    for (const key of keys) if (fileMutationQueues.get(key) === next.promise) fileMutationQueues.delete(key);
   }
 }
