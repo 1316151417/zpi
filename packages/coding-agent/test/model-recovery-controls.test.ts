@@ -14,10 +14,106 @@ import {
   StaticResourceLoader,
 } from "@zpi-dev/coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import { fakeConfig } from "../../../tests/fake-server.ts";
+import { fakeConfig, fakeModel } from "../../../tests/fake-server.ts";
 import { directory } from "./helpers/session-fixture.ts";
 
 afterEach(() => vi.useRealTimers());
+
+it.each([false, true])("stop wins over a just-released retry backoff (pending guide=%s)", async (guide) => {
+  const cwd = await directory();
+  const runtime = await ModelRuntime.create();
+  let requests = 0;
+  runtime.registerProvider("fake", {
+    models: [fakeConfig("")],
+    streamSimple(model) {
+      const events = createAssistantMessageEventStream();
+      if (++requests === 1)
+        events.end({ ...emptyAssistant(model), stopReason: "error", errorMessage: "network error" });
+      else events.end({ ...emptyAssistant(model), content: [{ type: "text", text: "next run" }] });
+      return events;
+    },
+  });
+  const manager = SessionManager.inMemory(cwd);
+  const settle = vi.spyOn(manager, "settleInputs");
+  const { session } = await createAgentSession({
+    cwd,
+    modelRuntime: runtime,
+    sessionManager: manager,
+    resourceLoader: new StaticResourceLoader(),
+    settingsManager: SettingsManager.inMemory({ retry: { baseDelayMs: 60_000 } }),
+  });
+  const backoff = Promise.withResolvers<void>();
+  session.subscribe((event) => {
+    if (event.type === "model_retry" && event.status?.origin === "auto") backoff.resolve();
+  });
+  try {
+    const running = session.prompt("retry");
+    await backoff.promise;
+    if (guide) expect(session.steer("cancel me", { inputId: "guide" })).toBe(true);
+    expect(session.retryModelRequest()).toBe(true);
+    // The backoff has resolved, but its continuation has not resumed yet.
+    await Promise.all([session.abort(), running]);
+    expect(requests).toBe(1);
+    expect(session.isIdle).toBe(true);
+    expect(session.retryModelRequest()).toBe(false);
+    expect(settle).toHaveBeenCalledWith(guide ? ["guide"] : [], "cancelled", "turn_cancelled");
+    await session.prompt("next");
+    expect(requests).toBe(2);
+    expect(session.messages.some((m) => m.role === "user" && m.inputId === "guide")).toBe(false);
+    expect(session.messages.at(-1)).toMatchObject({ content: [{ text: "next run" }] });
+  } finally {
+    session.dispose();
+  }
+});
+
+it("stop when reactive compaction finishes prevents its continuation", async () => {
+  const cwd = await directory();
+  const runtime = await ModelRuntime.create();
+  const manager = SessionManager.inMemory(cwd);
+  for (const round of [1, 2]) {
+    manager.appendMessage({ role: "user", content: `earlier question ${round}`, timestamp: round });
+    manager.appendMessage({
+      ...emptyAssistant(fakeModel("")),
+      content: [{ type: "text", text: `earlier answer ${round}` }],
+    });
+  }
+  let requests = 0;
+  runtime.registerProvider("fake", {
+    models: [fakeConfig("")],
+    streamSimple(model) {
+      const events = createAssistantMessageEventStream();
+      if (++requests === 1)
+        events.end({
+          ...emptyAssistant(model),
+          stopReason: "error",
+          errorMessage: "maximum context length is 2000 tokens",
+        });
+      else events.end({ ...emptyAssistant(model), content: [{ type: "text", text: "summary" }] });
+      return events;
+    },
+  });
+  const { session } = await createAgentSession({
+    cwd,
+    modelRuntime: runtime,
+    sessionManager: manager,
+    resourceLoader: new StaticResourceLoader(),
+    compaction: { reserveTokens: 100, keepRecentTokens: 0 },
+  });
+  let stopping: Promise<void> | undefined;
+  session.subscribe((event) => {
+    if (event.type === "compaction" && event.status === "completed") stopping = session.abort();
+  });
+  try {
+    await session.prompt("overflow");
+    expect(stopping).toBeDefined();
+    await stopping;
+    expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+    expect(requests).toBe(2);
+    expect(session.isIdle).toBe(true);
+  } finally {
+    session.dispose();
+  }
+});
 
 it("includes a pending guide when retrying a stalled model request without replaying a completed write", async () => {
   const cwd = await directory();

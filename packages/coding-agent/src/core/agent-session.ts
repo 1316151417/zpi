@@ -1039,22 +1039,26 @@ export class AgentSession {
         await this.agent.prompt([...hookMessages, input]);
         while (!signal?.aborted) {
           const last = this.messages.findLast((message) => message.role === "assistant");
-          if (last?.role === "assistant" && (await this.waitForRetry(last, signal))) {
-            // 失败请求已结束，重试必须先接入待引导输入，不能一直用旧上下文重试。
-            if (this.steering.length) await this.agent.prompt(this.takeSteering());
-            else await this.agent.continue();
-            continue;
-          }
+          const retry = last?.role === "assistant" && (await this.waitForRetry(last, signal));
+          // Stop may arrive after backoff resolves but before we resume. A new
+          // Agent run has its own controller, so check before consuming input.
+          if (signal?.aborted) break;
+          // 失败请求已结束，重试必须先接入待引导输入，不能一直用旧上下文重试。
           if (this.steering.length) {
             await this.agent.prompt(this.takeSteering());
             continue;
           }
+          if (retry) {
+            await this.agent.continue();
+            continue;
+          }
           const compacted = await this.checkCompaction(signal);
-          if (!signal?.aborted && this.steering.length) {
+          if (signal?.aborted) break;
+          if (this.steering.length) {
             await this.agent.prompt(this.takeSteering());
             continue;
           }
-          if (this.pendingMessages.some((message) => this.queuedFollowUps.has(message)) && !signal?.aborted) {
+          if (this.pendingMessages.some((message) => this.queuedFollowUps.has(message))) {
             await this.agent.prompt(this.pendingMessages.splice(0));
             continue;
           }
