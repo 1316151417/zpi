@@ -1,4 +1,5 @@
-import { mkdtemp, readdir, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentToolUpdateCallback } from "@zpi-dev/agent";
@@ -299,6 +300,80 @@ test("large output uses running prefix and bounded UI tail, retaining a complete
   expect(output.details.task.output).toContain("Output truncated");
   expect(output.details.task.output).not.toContain("TAIL");
   expect((await readFile(task.outputPath)).length).toBe(100008);
+});
+
+test("running and settled Bash readers reject same-name log replacements", async () => {
+  const f = await fixture();
+  const task = await f.launch();
+  await expect.poll(async () => (await f.runtime.read("owner", task.taskId)).output).toContain("ready");
+  await rename(task.outputPath, `${task.outputPath}.old`);
+  await writeFile(task.outputPath, "unrelated");
+  await expect(f.runtime.read("owner", task.taskId)).rejects.toThrow();
+  await f.runtime.stop("owner", task.taskId);
+  await expect(f.runtime.output("owner", { task_id: task.taskId })).rejects.toThrow();
+  expect(await readFile(task.outputPath, "utf8")).toBe("unrelated");
+});
+
+test.skipIf(process.platform === "win32")(
+  "the Bash watchdog measures the file held by the process",
+  async () => {
+    const f = await fixture();
+    const task = await f.launch();
+    const moved = `${task.outputPath}.old`;
+    await rename(task.outputPath, moved);
+    await writeFile(task.outputPath, "unrelated");
+    await truncate(moved, 5 * 1024 ** 3 + 1);
+    expect((await stat(moved)).blocks * 512).toBeLessThan(1024 ** 2);
+    await expect.poll(() => f.runtime.list("owner")[0].status, { timeout: 4000 }).toBe("failed");
+    expect(f.runtime.list("owner")[0].error).toBe("Command output exceeded 5 GiB.");
+    expect(await readFile(task.outputPath, "utf8")).toBe("unrelated");
+  },
+);
+
+test.skipIf(process.platform === "win32")("restored Bash logs do not follow symlinks", async () => {
+  const f = await fixture();
+  const outputPath = join(f.dir, "old.log");
+  const target = join(f.dir, "unrelated.txt");
+  await writeFile(target, "unrelated");
+  await symlink(target, outputPath);
+  f.runtime.restore({
+    taskId: "exec_old",
+    sessionId: "owner",
+    toolCallId: "call",
+    command: "true",
+    description: "Old",
+    status: "completed",
+    startedAt: 1,
+    outputPath,
+  });
+  await expect(f.runtime.read("owner", "exec_old")).rejects.toThrow();
+});
+
+test.skipIf(process.platform === "win32")("restored Bash logs reject a FIFO without a writer", async () => {
+  const f = await fixture();
+  const path = join(f.dir, "old.log");
+  expect(spawnSync("mkfifo", [path]).status).toBe(0);
+  const source = new URL("../src/background/tasks.ts", import.meta.url).href;
+  // Bound a blocking regression without leaving a Vitest worker stuck on open().
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import { BackgroundTasks } from ${JSON.stringify(source)};
+    const runtime = new BackgroundTasks(process.argv[1], {});
+    runtime.restore({taskId:"old",sessionId:"owner",status:"completed",outputPath:process.argv[2]});
+    try { await runtime.read("owner", "old"); } catch { console.log("refused"); }
+  `,
+      f.dir,
+      path,
+    ],
+    { timeout: 3000, encoding: "utf8" },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("refused");
 });
 
 test("missing cwd is a foreground spawn failure and restored PIDs cannot be stopped", async () => {

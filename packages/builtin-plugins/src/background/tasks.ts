@@ -1,7 +1,7 @@
 // Local Bash lifecycle and TaskOutput semantics follow ZCode (Apache-2.0).
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -10,6 +10,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { TaskBackend } from "../tasks/controls.ts";
 import type { BackgroundTask, BackgroundTaskOutput } from "../types.ts";
+import { openTaskOutput, outputIdentity } from "./output.ts";
 import { processGroupAlive as alive, terminateTaskProcess } from "./processes.ts";
 
 interface Port {
@@ -59,6 +60,7 @@ const textResult = (text: string, isError = false) => ({
 
 export class BackgroundTasks {
   private tasks = new Map<string, BackgroundTask>();
+  private outputs = new Map<string, string>();
   private executions = new Map<string, Execution>();
   private closing = false;
   private dir: string;
@@ -190,10 +192,8 @@ export class BackgroundTasks {
           try {
             if (!keep) {
               // A command may have moved or replaced the temporary log while it was running.
-              const owned = await file.stat({ bigint: true });
               const current = await lstat(outputPath, { bigint: true });
-              if (current.dev === owned.dev && current.ino === owned.ino)
-                await rm(outputPath, { force: true });
+              if (outputIdentity(current) === this.outputs.get(taskId)) await rm(outputPath, { force: true });
             }
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.port.error(error);
@@ -203,6 +203,7 @@ export class BackgroundTasks {
         };
         let processChild: ReturnType<typeof spawn>;
         try {
+          this.outputs.set(taskId, outputIdentity(await file.stat({ bigint: true })));
           signal?.throwIfAborted();
           if (this.closing) throw new Error("busy: 后台任务正在关闭");
           processChild = spawn(
@@ -217,7 +218,7 @@ export class BackgroundTasks {
             },
           );
         } catch (error) {
-          await closeOutput(false);
+          await closeOutput(false).finally(() => this.outputs.delete(taskId));
           throw error;
         }
         let finish!: () => void;
@@ -251,6 +252,7 @@ export class BackgroundTasks {
           done: new Promise<void>((resolve) => {
             finish = () => {
               this.executions.delete(taskId);
+              if (!execution.background) this.outputs.delete(taskId);
               resolve();
             };
           }),
@@ -351,7 +353,7 @@ export class BackgroundTasks {
                 await settle(execution.task.exitCode ?? null);
                 return;
               }
-              const size = (await stat(outputPath)).size;
+              const size = (await file.stat()).size;
               if (size >= 5 * 1024 ** 3) {
                 execution.task.error = "Command output exceeded 5 GiB.";
                 execution.stop();
@@ -398,9 +400,8 @@ export class BackgroundTasks {
     prefix: boolean,
     maxBytes: number,
   ): Promise<BackgroundTaskOutput> {
-    const file = await open(task.outputPath, "r");
+    const { file, size } = await openTaskOutput(task.outputPath, this.outputs.get(task.taskId));
     try {
-      const size = (await file.stat()).size;
       const buffer = Buffer.alloc(Math.min(size, maxBytes));
       const start = prefix ? 0 : Math.max(0, size - buffer.length);
       let read = 0;
@@ -508,7 +509,10 @@ export class BackgroundTasks {
     );
   }
   forget(sessionId: string) {
-    for (const task of this.list(sessionId)) this.tasks.delete(task.taskId);
+    for (const task of this.list(sessionId)) {
+      this.tasks.delete(task.taskId);
+      this.outputs.delete(task.taskId);
+    }
   }
   async close() {
     this.closing = true;
