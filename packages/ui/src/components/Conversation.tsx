@@ -1576,11 +1576,11 @@ export function Conversation({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const tail = view.runs.at(-1)?.runId;
+    const tail = view.runs.at(-1);
     restoreReadingRef.current();
-    if (tail !== lastScrolledRunId.current) {
-      lastScrolledRunId.current = tail;
-      if (!findQuery) {
+    if (tail?.runId !== lastScrolledRunId.current) {
+      lastScrolledRunId.current = tail?.runId;
+      if (!findQuery && !tail?.subagentNotification) {
         following.current = true;
         readingReady.current = true;
       }

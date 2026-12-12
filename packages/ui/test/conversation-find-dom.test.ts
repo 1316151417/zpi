@@ -605,6 +605,55 @@ it("rescans a previously incomplete directory after its history revision changes
   expect(loadAll).toHaveBeenCalledTimes(2);
 });
 
+it("background results respect the reading position until returning to latest or sending", async () => {
+  vi.stubGlobal("CSS", { highlights: new Map(), escape: (value: string) => value });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+  let height = 1000;
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => height);
+  const runs: RunView[] = [];
+  const append = (runId: string, background = false) =>
+    act(async () => {
+      runs.push({
+        runId,
+        userMessage: runId,
+        status: "completed",
+        orderedBlocks: [],
+        finalAnswerBlockIds: [],
+        startedAt: 1,
+        subagentNotification: background
+          ? { agentId: "agent", agentType: "reviewer", description: "result" }
+          : undefined,
+      });
+      height += 100;
+      root.render(
+        createElement(Conversation, {
+          view: { sessionId: "reading", seq: runs.length, title: "reading", runs: [...runs] },
+          persistReading: false,
+          onLink: vi.fn(),
+        }),
+      );
+    });
+  await append("question");
+  const viewport = container.querySelector<HTMLElement>(".conversation");
+  if (!viewport) throw new Error("missing conversation");
+  const read = () =>
+    act(async () => {
+      viewport.scrollTop = 125;
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+  await read();
+  await append("notification", true);
+  expect(viewport.scrollTop).toBe(125);
+  const latest = container.querySelector<HTMLButtonElement>(".latest");
+  if (!latest) throw new Error("missing latest");
+  await act(async () => latest.click());
+  await append("followed notification", true);
+  expect(viewport.scrollTop).toBe(height);
+  await read();
+  await append("new question");
+  expect(viewport.scrollTop).toBe(height);
+});
+
 it("preserves the latest reading position when the user scrolls during a pending history page", async () => {
   vi.stubGlobal("CSS", { highlights: new Map(), escape: (value: string) => value });
   vi.stubGlobal(
