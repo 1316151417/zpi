@@ -1,5 +1,6 @@
 import { type BigIntStats, constants } from "node:fs";
 import { type FileHandle, open, writeFile } from "node:fs/promises";
+import type { MutationTarget } from "../file-mutation-queue.ts";
 
 export interface WriteObservation {
   started?: boolean;
@@ -23,12 +24,14 @@ async function verifiedPrefix(file: FileHandle, requested: Buffer) {
 
 /** The mutation queue resolves intentional aliases before this final open. */
 export async function writeRegularFile(
-  path: string,
+  target: MutationTarget,
   content: string | Buffer,
   expected: BigIntStats | null,
   signal?: AbortSignal,
   observation?: WriteObservation,
 ) {
+  const { path } = target;
+  await target.check(expected);
   if (expected && !expected.isFile()) throw new Error("File mutation requires a regular file");
   if (signal?.aborted) throw new Error("Operation aborted");
   // No O_TRUNC: opening the wrong target must not already destroy its contents.

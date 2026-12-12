@@ -1,4 +1,4 @@
-import { mkdir, readFile, readlink, realpath, symlink, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readlink, realpath, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { createEditTool, createWriteTool } from "../src/core/tools/index.ts";
@@ -15,7 +15,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture() {
+async function fixture(hardLink = false) {
   const cwd = await realpath(await temp());
   const original = join(cwd, "original");
   const other = join(cwd, "other");
@@ -23,10 +23,12 @@ async function fixture() {
   // Identical bytes must not disguise a changed destination.
   await writeFile(original, "before");
   await writeFile(other, "before");
-  await symlink("original", path);
+  if (hardLink) await link(original, path);
+  else await symlink("original", path);
   const redirect = async () => {
     await unlink(path);
-    await symlink("other", path);
+    if (hardLink) await link(other, path);
+    else await symlink("other", path);
   };
   const run = (kind: string) =>
     kind === "write"
@@ -35,30 +37,31 @@ async function fixture() {
   return { cwd, original, other, path, redirect, run };
 }
 
-test.skipIf(process.platform === "win32")(
-  "rebinding while queued cannot redirect a pending write",
-  async () => {
-    const f = await fixture();
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const first = withFileMutationQueue(f.original, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
-    const pending = f.run("write");
-    try {
-      await withFileMutationQueue(join(f.cwd, "independent"), async () => {});
-      await f.redirect();
-    } finally {
-      release.resolve();
-      await first;
-    }
-    await expect(pending).rejects.toThrow(/target changed/i);
-    expect(await readFile(f.original, "utf8")).toBe("before");
-    expect(await readFile(f.other, "utf8")).toBe("before");
-  },
-);
+test.each([
+  ["hard link", "write"],
+  ["hard link", "edit"],
+  ...(process.platform === "win32" ? [] : [["symlink", "write"]]),
+])("rebinding a %s while queued cannot redirect a pending %s", async (alias, kind) => {
+  const f = await fixture(alias === "hard link");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const first = withFileMutationQueue(f.original, async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const pending = f.run(kind);
+  try {
+    await withFileMutationQueue(join(f.cwd, "independent"), async () => {});
+    await f.redirect();
+  } finally {
+    release.resolve();
+    await first;
+  }
+  await expect(pending).rejects.toThrow(/target changed/i);
+  expect(await readFile(f.original, "utf8")).toBe("before");
+  expect(await readFile(f.other, "utf8")).toBe("before");
+});
 
 test.skipIf(process.platform === "win32").each(["write", "edit"])(
   "%s rejects a symlink redirected during preparation, preserving both files",

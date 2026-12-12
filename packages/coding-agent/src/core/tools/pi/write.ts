@@ -94,9 +94,7 @@ export function buildWriteToolDefinition(
             if (error.code === "ENOENT") return null;
             throw error;
           });
-          await target.check();
-          throwIfAborted();
-          await writeRegularFile(target.path, content, expected, signal);
+          await writeRegularFile(target, content, expected, signal);
         }
         options?.fileReadState?.recordWrite(absolutePath, content);
 

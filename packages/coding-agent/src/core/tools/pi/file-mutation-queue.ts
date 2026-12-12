@@ -1,12 +1,17 @@
 // Adapted from Pi c20cb09772bf4e2590a316cb54514cef76df4293.
 // Copyright (c) 2025 Mario Zechner. MIT license: licenses/third-party-notices.txt.
 import { isUtf8 } from "node:buffer";
+import type { BigIntStats } from "node:fs";
 import { readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 const fileMutationQueues = new Map<string, Promise<void>>();
 let registrationQueue = Promise.resolve();
 const MAX_SYMLINK_EXPANSIONS = 40;
+
+function inodeKey(info: BigIntStats): string {
+  return `inode:${info.dev}:${info.ino}`;
+}
 
 function isMissingPathError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
@@ -28,7 +33,7 @@ async function getMutationQueueKeys(filePath: string, includeIdentity = true): P
       // Keep the pathname lock across creation/replacement, and the inode lock
       // even for a single link: another link can be added while a write runs.
       const info = await stat(target, { bigint: true });
-      return info.isFile() ? [target, `inode:${info.dev}:${info.ino}`] : [target];
+      return info.isFile() ? [target, inodeKey(info)] : [target];
     } catch (error) {
       // Custom operations may target a remote directory that is a local file.
       // Leave validity to the operation, as for other paths absent locally.
@@ -83,7 +88,7 @@ export async function resolveFileIdentity(filePath: string): Promise<{ path: str
 
 export interface MutationTarget {
   path: string;
-  check(): Promise<void>;
+  check(snapshot?: BigIntStats | null): Promise<void>;
 }
 
 /**
@@ -114,10 +119,15 @@ export async function withFileMutationQueue<T>(
     // both the write and its history. Remote operations own their own paths.
     return await fn({
       path: keys[0],
-      async check() {
+      async check(snapshot) {
         const current = await getMutationQueueKeys(filePath, false);
         if (!current) throw new Error(`File target is not valid UTF-8: ${filePath}`);
-        if (current[0] !== keys[0])
+        // A replacement can keep the same canonical path and even the same
+        // bytes. Compare the snapshot used for the write to the queued inode.
+        if (
+          current[0] !== keys[0] ||
+          (keys[1] && snapshot !== undefined && (!snapshot || inodeKey(snapshot) !== keys[1]))
+        )
           throw new Error(
             `File target changed while preparing mutation: ${filePath}. Read it again before retrying.`,
           );

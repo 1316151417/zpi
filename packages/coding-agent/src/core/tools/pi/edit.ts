@@ -13,7 +13,7 @@ import {
   generateUnifiedPatch,
   normalizeToLF,
 } from "./edit-diff.ts";
-import { withFileMutationQueue } from "./file-mutation-queue.ts";
+import { type MutationTarget, withFileMutationQueue } from "./file-mutation-queue.ts";
 import type { FileReadState } from "./file-read-state.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { type RegularFileSnapshot, readRegularFile } from "./utils/read-file.ts";
@@ -137,7 +137,7 @@ export function createEditToolDefinition(cwd: string, options?: EditToolOptions)
 export function buildEditToolDefinition(
   cwd: string,
   options?: EditToolOptions,
-  observeWrite?: (path: string, content: string, before: RegularFileSnapshot) => Promise<void>,
+  observeWrite?: (target: MutationTarget, content: string, before: RegularFileSnapshot) => Promise<void>,
 ) {
   const ops = options?.operations;
   return {
@@ -212,11 +212,9 @@ export function buildEditToolDefinition(
           throw new Error(`File changed while preparing edits: ${path}. Read it again before retrying.`);
         if ("ops" in original) await original.ops.writeFile(absolutePath, finalContent);
         else {
-          await target.check();
-          throwIfAborted();
           // Keep the original file identity even if a replacement has identical bytes.
-          if (observeWrite) await observeWrite(target.path, finalContent, original);
-          else await writeRegularFile(target.path, finalContent, original.stat, signal);
+          if (observeWrite) await observeWrite(target, finalContent, original);
+          else await writeRegularFile(target, finalContent, original.stat, signal);
         }
         options?.fileReadState?.recordEdit(absolutePath, rawContent, finalContent);
 

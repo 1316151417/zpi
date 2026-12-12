@@ -5,6 +5,7 @@ import type { ToolContext, ToolDefinition } from "../types.ts";
 import { beforeFile, type FileChange, recordFileChange } from "./file-change.ts";
 import { type BashToolOptions, createBashToolDefinition } from "./pi/bash.ts";
 import { buildEditToolDefinition, createEditToolDefinition, type EditToolOptions } from "./pi/edit.ts";
+import type { MutationTarget } from "./pi/file-mutation-queue.ts";
 import { FileReadState } from "./pi/file-read-state.ts";
 import { createReadToolDefinition, type ReadToolOptions } from "./pi/read.ts";
 import { wrapToolDefinition } from "./pi/tool-definition-wrapper.ts";
@@ -60,14 +61,19 @@ function observeMutation(
       if (options?.operations) return wrapped.execute(id, params as never, signal, update);
       let change: FileChange | undefined;
       let diagnostic = "";
-      const observeWrite = async (path: string, content: string, snapshot: RegularFileSnapshot | null) => {
+      const observeWrite = async (
+        target: MutationTarget,
+        content: string,
+        snapshot: RegularFileSnapshot | null,
+      ) => {
         if (signal?.aborted) throw new Error("Operation aborted");
+        const { path } = target;
         const before = snapshot?.bytes ?? null;
         const bytes = Buffer.from(content, "utf8");
         const observation: WriteObservation = {};
         let failure: unknown;
         try {
-          await writeRegularFile(path, bytes, snapshot?.stat ?? null, signal, observation);
+          await writeRegularFile(target, bytes, snapshot?.stat ?? null, signal, observation);
         } catch (error) {
           // A rejected open did not modify the file. Its replacement belongs
           // to the external writer and must never be recorded for rewind.
@@ -106,8 +112,7 @@ function observeMutation(
         tool === "write"
           ? buildWriteToolDefinition(cwd, options as WriteToolOptions, async (target, content) => {
               const before = await beforeFile(target.path);
-              await target.check();
-              await observeWrite(target.path, content, before);
+              await observeWrite(target, content, before);
             })
           : buildEditToolDefinition(cwd, options as EditToolOptions, observeWrite);
       let result: AgentToolResult;
