@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as Menu from "@radix-ui/react-dropdown-menu";
+import * as composerInput from "@zpi-dev/coding-agent/input";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -360,6 +361,44 @@ function editText(editor: HTMLElement, text: string) {
   window.getSelection()?.addRange(range);
   editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
 }
+
+it.each([
+  { paths: undefined, kept: undefined, scans: 0 },
+  { paths: ["/legacy.ts"], kept: ["/legacy.ts"], scans: 0 },
+  {
+    paths: ["/keep.ts", "/gone.ts", "/legacy.ts", "/example.ts"],
+    kept: ["/keep.ts", "/legacy.ts"],
+    scans: 1,
+  },
+])("rechecks reference warnings for $paths in $scans parses", async ({ paths, kept, scans }) => {
+  const drafts = new ComposerDraftStore();
+  const warning = (path: string) => `引用已失效，原文已保留：${path}`;
+  drafts.set("references", {
+    text: "[keep](/keep.ts) [gone](/gone.ts) [example](/example.ts)",
+    fileReferences: ["/legacy.ts"],
+    attachments: [],
+    pending: 0,
+    warnings: paths?.map(warning),
+  });
+  await act(async () =>
+    root.render(
+      createElement(ChatComposer, {
+        sessionId: "references",
+        busy: false,
+        draftStorage: drafts,
+        onSubmit: async () => {},
+        onStop() {},
+      }),
+    ),
+  );
+  const parse = vi.spyOn(composerInput, "parseMentions");
+  await act(async () => {
+    editText(element(".mention-editor"), "[keep](/keep.ts) `[example](/example.ts)`");
+    // Count only the input handler, before the editor renders its chips.
+    expect(parse).toHaveBeenCalledTimes(scans);
+  });
+  expect(drafts.get("references")?.warnings).toEqual(kept?.map(warning));
+});
 
 it("deleting restored mentions cannot send a hidden path and undo restores each reference once", async () => {
   const drafts = new ComposerDraftStore();

@@ -2798,16 +2798,15 @@ export function ChatComposer({
           }}
           onChange={(text, caret) => {
             if (text !== recalled.current?.text) recalled.current = null;
-            updateValue(sessionId, (old) => ({
-              ...old,
-              text,
-              warnings: old.warnings?.filter(
-                (warning) =>
-                  parseMentions(text).some((mention) => warning.endsWith(mention.path)) ||
-                  old.fileReferences.some((path) => warning.endsWith(path)),
-              ),
-              selection: [caret, caret],
-            }));
+            updateValue(sessionId, (old) => {
+              let mentions: ReturnType<typeof parseMentions> | undefined;
+              const warnings = old.warnings?.filter((warning) => {
+                if (old.fileReferences.some((path) => warning.endsWith(path))) return true;
+                mentions ??= parseMentions(text);
+                return mentions.some((mention) => warning.endsWith(mention.path));
+              });
+              return { ...old, text, warnings, selection: [caret, caret] };
+            });
             const prefix = text.slice(0, caret);
             setFileQuery(context || agentNames.length ? fileMentionQuery(prefix) : undefined);
             const command =
