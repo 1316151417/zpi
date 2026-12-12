@@ -1,5 +1,5 @@
 import { type BigIntStats, constants } from "node:fs";
-import { type FileHandle, lstat, open, writeFile } from "node:fs/promises";
+import { type FileHandle, open, writeFile } from "node:fs/promises";
 
 export interface WriteObservation {
   started?: boolean;
@@ -25,18 +25,10 @@ async function verifiedPrefix(file: FileHandle, requested: Buffer) {
 export async function writeRegularFile(
   path: string,
   content: string | Buffer,
-  mode: "create" | "replace" | "upsert",
+  expected: BigIntStats | null,
   signal?: AbortSignal,
   observation?: WriteObservation,
 ) {
-  let expected: BigIntStats | undefined;
-  if (mode !== "create") {
-    try {
-      expected = await lstat(path, { bigint: true });
-    } catch (error) {
-      if (mode !== "upsert" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
   if (expected && !expected.isFile()) throw new Error("File mutation requires a regular file");
   if (signal?.aborted) throw new Error("Operation aborted");
   // No O_TRUNC: opening the wrong target must not already destroy its contents.
@@ -59,6 +51,7 @@ export async function writeRegularFile(
         actual.dev !== expected.dev ||
         actual.ino !== expected.ino ||
         actual.mtimeNs !== expected.mtimeNs ||
+        actual.ctimeNs !== expected.ctimeNs ||
         actual.size !== expected.size
       )
         throw new Error(`File target changed while opening: ${path}. Read it again before retrying.`);

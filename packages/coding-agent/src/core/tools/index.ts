@@ -8,6 +8,7 @@ import { buildEditToolDefinition, createEditToolDefinition, type EditToolOptions
 import { FileReadState } from "./pi/file-read-state.ts";
 import { createReadToolDefinition, type ReadToolOptions } from "./pi/read.ts";
 import { wrapToolDefinition } from "./pi/tool-definition-wrapper.ts";
+import type { RegularFileSnapshot } from "./pi/utils/read-file.ts";
 import { type WriteObservation, writeRegularFile } from "./pi/utils/write-file.ts";
 import { buildWriteToolDefinition, createWriteToolDefinition, type WriteToolOptions } from "./pi/write.ts";
 
@@ -59,13 +60,14 @@ function observeMutation(
       if (options?.operations) return wrapped.execute(id, params as never, signal, update);
       let change: FileChange | undefined;
       let diagnostic = "";
-      const observeWrite = async (path: string, content: string, before: Buffer | null) => {
+      const observeWrite = async (path: string, content: string, snapshot: RegularFileSnapshot | null) => {
         if (signal?.aborted) throw new Error("Operation aborted");
+        const before = snapshot?.bytes ?? null;
         const bytes = Buffer.from(content, "utf8");
         const observation: WriteObservation = {};
         let failure: unknown;
         try {
-          await writeRegularFile(path, bytes, before === null ? "create" : "replace", signal, observation);
+          await writeRegularFile(path, bytes, snapshot?.stat ?? null, signal, observation);
         } catch (error) {
           // A rejected open did not modify the file. Its replacement belongs
           // to the external writer and must never be recorded for rewind.

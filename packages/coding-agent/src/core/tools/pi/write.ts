@@ -1,7 +1,7 @@
 // Adapted from Pi c20cb09772bf4e2590a316cb54514cef76df4293.
 // Copyright (c) 2025 Mario Zechner. MIT license: licenses/third-party-notices.txt.
 
-import { mkdir as fsMkdir } from "node:fs/promises";
+import { mkdir as fsMkdir, lstat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Type } from "typebox";
 import type { ToolContext, ToolDefinition } from "../../types.ts";
@@ -88,9 +88,15 @@ export function buildWriteToolDefinition(
         if (observeWrite) await observeWrite(target, content);
         else if (ops) await ops.writeFile(absolutePath, content);
         else {
+          // Standalone definitions do not read a preimage. Capture the version
+          // here, before rechecking the alias, without reading the file body.
+          const expected = await lstat(target.path, { bigint: true }).catch((error) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          });
           await target.check();
           throwIfAborted();
-          await writeRegularFile(target.path, content, "upsert", signal);
+          await writeRegularFile(target.path, content, expected, signal);
         }
         options?.fileReadState?.recordWrite(absolutePath, content);
 

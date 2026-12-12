@@ -59,13 +59,13 @@ test("an edit records its validated bytes without a separate unchecked read befo
   const read = files.readRegularFile;
   let beforeReads = 0;
   vi.spyOn(files, "readRegularFile").mockImplementation(async (target) => {
-    const bytes = await read(target);
-    if (bytes.toString() === "before" && ++beforeReads > 2) {
+    const snapshot = await read(target);
+    if (snapshot.bytes.toString() === "before" && ++beforeReads > 2) {
       // An external write between conflict validation and an additional preimage read.
       await writeFile(target, "external");
       return read(target);
     }
-    return bytes;
+    return snapshot;
   });
   const result = await createEditTool(cwd, join(cwd, "snapshots")).execute("edit", { path, edits });
   const { fileChange } = result.details as unknown as { fileChange: snapshots.FileChange };

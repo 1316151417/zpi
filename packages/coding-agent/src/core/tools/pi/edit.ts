@@ -16,7 +16,7 @@ import {
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import type { FileReadState } from "./file-read-state.ts";
 import { resolveToCwd } from "./path-utils.ts";
-import { readRegularFile } from "./utils/read-file.ts";
+import { type RegularFileSnapshot, readRegularFile } from "./utils/read-file.ts";
 import { splitBom } from "./utils/text.ts";
 import { writeRegularFile } from "./utils/write-file.ts";
 
@@ -91,11 +91,6 @@ export interface EditOperations {
   access: (absolutePath: string) => Promise<void>;
 }
 
-const defaultEditOperations: Pick<EditOperations, "readFile" | "access"> = {
-  readFile: (path) => readRegularFile(path),
-  access: (path) => fsAccess(path, constants.R_OK | constants.W_OK),
-};
-
 export interface EditToolOptions {
   /** Shared knowledge of file contents in the current model context. */
   fileReadState?: FileReadState;
@@ -142,9 +137,9 @@ export function createEditToolDefinition(cwd: string, options?: EditToolOptions)
 export function buildEditToolDefinition(
   cwd: string,
   options?: EditToolOptions,
-  observeWrite?: (path: string, content: string, before: Buffer) => Promise<void>,
+  observeWrite?: (path: string, content: string, before: RegularFileSnapshot) => Promise<void>,
 ) {
-  const ops = options?.operations ?? defaultEditOperations;
+  const ops = options?.operations;
   return {
     name: "edit",
     label: "edit",
@@ -165,7 +160,8 @@ export function buildEditToolDefinition(
       const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
 
       return withFileMutationQueue(absolutePath, async (target) => {
-        const operationPath = options?.operations ? absolutePath : target.path;
+        const read = async () =>
+          ops ? { bytes: await ops.readFile(absolutePath), ops } : readRegularFile(target.path);
         // Do not reject from an abort event listener here: that would release the
         // mutation queue while an in-flight filesystem operation may still finish.
         // Check cancellation before writing, and keep the queue locked until the
@@ -178,7 +174,8 @@ export function buildEditToolDefinition(
 
         // Check if file exists.
         try {
-          await ops.access(operationPath);
+          if (ops) await ops.access(absolutePath);
+          else await fsAccess(target.path, constants.R_OK | constants.W_OK);
         } catch (error: unknown) {
           throwIfAborted();
           const errorMessage =
@@ -188,7 +185,8 @@ export function buildEditToolDefinition(
         throwIfAborted();
 
         // Read the file.
-        const buffer = await ops.readFile(operationPath);
+        const original = await read();
+        const buffer = original.bytes;
         throwIfAborted();
         // Lossy decoding would rewrite invalid bytes outside the requested replacements.
         if (!isUtf8(buffer)) throw new Error(`Cannot edit ${path}: file is not valid UTF-8.`);
@@ -208,18 +206,18 @@ export function buildEditToolDefinition(
         const finalContent = bom + newContent;
         // The queue covers ZPI writers only. Reject changes observed during edit preparation
         // rather than overwrite them; this is not an atomic lock against external writers.
-        const current = await ops.readFile(operationPath);
+        const current = await read();
         throwIfAborted();
-        if (!current.equals(buffer))
+        if (!current.bytes.equals(buffer))
           throw new Error(`File changed while preparing edits: ${path}. Read it again before retrying.`);
-        if (!options?.operations) {
+        if ("ops" in original) await original.ops.writeFile(absolutePath, finalContent);
+        else {
           await target.check();
           throwIfAborted();
+          // Keep the original file identity even if a replacement has identical bytes.
+          if (observeWrite) await observeWrite(target.path, finalContent, original);
+          else await writeRegularFile(target.path, finalContent, original.stat, signal);
         }
-        // Hand off the validated bytes directly, without a third preimage read.
-        if (observeWrite) await observeWrite(operationPath, finalContent, current);
-        else if (options?.operations) await options.operations.writeFile(operationPath, finalContent);
-        else await writeRegularFile(operationPath, finalContent, "replace", signal);
         options?.fileReadState?.recordEdit(absolutePath, rawContent, finalContent);
 
         const diffResult = generateDiffString(baseContent, newContent);

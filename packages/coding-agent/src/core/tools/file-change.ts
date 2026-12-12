@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createTwoFilesPatch, parsePatch } from "diff";
-import { readRegularFile } from "./pi/utils/read-file.ts";
+import { type RegularFileSnapshot, readRegularFile } from "./pi/utils/read-file.ts";
 export interface FileChange {
   path: string;
   operation: "created" | "modified";
@@ -18,7 +18,7 @@ export interface FileChange {
   additions?: number;
   deletions?: number;
 }
-export async function beforeFile(path: string): Promise<Buffer | null> {
+export async function beforeFile(path: string): Promise<RegularFileSnapshot | null> {
   try {
     return await readRegularFile(path);
   } catch (e) {
@@ -38,7 +38,7 @@ export async function recordFileChange(
 ): Promise<FileChange | undefined> {
   // A failed write may only claim bytes verified on its open handle. Callers
   // without a captured result can still inspect a file directly.
-  const after = (failed ? verifiedPartial : written) ?? (await readRegularFile(path));
+  const after = (failed ? verifiedPartial : written) ?? (await readRegularFile(path)).bytes;
   if (before?.equals(after)) return undefined;
   const change: FileChange = {
     path,
