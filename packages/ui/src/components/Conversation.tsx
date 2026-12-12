@@ -2351,13 +2351,11 @@ export function ChatComposer({
             : {}),
           attachments: current.attachments.filter((image) => !usedImages.has(image.id)),
         };
+        if (unchanged) drafts.current.history(submittedSession).clear();
         drafts.current.set(submittedSession, next);
-        if (unchanged) {
-          drafts.current.history(submittedSession).clear();
-          if (currentSession.current === submittedSession) {
-            setFileQuery(undefined);
-            setInputQuery(undefined);
-          }
+        if (unchanged && currentSession.current === submittedSession) {
+          setFileQuery(undefined);
+          setInputQuery(undefined);
         }
       }
     } catch {

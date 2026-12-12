@@ -451,6 +451,15 @@ it("deleting restored mentions cannot send a hidden path and undo restores each 
     expect.objectContaining({ fileReferences: paths }),
     expect.any(Object),
   );
+  await press("z", true);
+  expect(drafts.get("restored")?.text).toBe("");
+  expect(editor.textContent).toBe("");
+  await press("ArrowUp");
+  expect(drafts.get("restored")?.text).toBe(text);
+  await press("ArrowDown");
+  expect(drafts.get("restored")?.text).toBe("");
+  await press("z", true);
+  expect(drafts.get("restored")?.text).toBe(text);
 });
 
 it("adding a file suggestion preserves independent references, including code examples", async () => {

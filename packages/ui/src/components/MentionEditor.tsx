@@ -159,6 +159,8 @@ export const MentionEditor = forwardRef<
     const pendingCaret = useRef<[number, number] | null>(initialSelection ?? null);
     const localHistory = useRef(new EditorHistory());
     const history = providedHistory ?? localHistory.current;
+    const { resetVersion } = history;
+    const appliedReset = useRef(resetVersion);
     const last = useRef({
       text: value,
       selection: initialSelection ?? ([value.length, value.length] as [number, number]),
@@ -205,8 +207,13 @@ export const MentionEditor = forwardRef<
     useLayoutEffect(() => {
       const element = root.current;
       if (!element || composing.current || compositionFrame.current !== null) return;
-      if (last.current.text !== value) {
-        if (!restoring.current) history.record(last.current, value);
+      const reset = appliedReset.current !== resetVersion;
+      if (reset || last.current.text !== value) {
+        if (reset) {
+          // A consumed draft starts a new undo history, even while the editor stays mounted.
+          appliedReset.current = resetVersion;
+          pendingCaret.current = initialSelection ?? [value.length, value.length];
+        } else if (!restoring.current) history.record(last.current, value);
         last.current = { text: value, selection: pendingCaret.current ?? last.current.selection };
         restoring.current = false;
       }
@@ -258,7 +265,7 @@ export const MentionEditor = forwardRef<
         setSelection(element, ...caret);
         pendingCaret.current = null;
       } else pendingCaret.current = initialSelection ?? [value.length, value.length];
-    }, [value, compositionVersion, commandNames, subagentNames]);
+    }, [value, compositionVersion, commandNames, subagentNames, resetVersion]);
     const replaceSelection = (start: number, end: number, inserted: string) => {
       const caret = start + inserted.length;
       const current = last.current.text;

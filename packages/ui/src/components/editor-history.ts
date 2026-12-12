@@ -6,6 +6,7 @@ export interface EditorState {
 export class EditorHistory {
   past: EditorState[] = [];
   future: EditorState[] = [];
+  resetVersion = 0;
   record(before: EditorState, after: string): void {
     if (before.text === after) return;
     this.past.push({ text: before.text, selection: [...before.selection] });
@@ -30,5 +31,6 @@ export class EditorHistory {
   clear(): void {
     this.past = [];
     this.future = [];
+    this.resetVersion++;
   }
 }
