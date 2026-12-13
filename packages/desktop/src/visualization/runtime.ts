@@ -1,3 +1,4 @@
+import type { VisualizationAction } from "@zpi-dev/ui";
 import DOMPurify from "dompurify";
 import { widgetImageAt, widgetImagePng } from "./image.ts";
 import { applyHTML, runScripts } from "./morph.ts";
@@ -7,9 +8,7 @@ if (!root) throw new Error("Missing visualization root");
 
 let finalized = false;
 let previousPreview: string | undefined;
-let sendAction:
-  | ((action: string | ArrayBuffer | File, options?: StructuredSerializeOptions) => void)
-  | undefined;
+let sendAction: ((action: VisualizationAction, options?: StructuredSerializeOptions) => void) | undefined;
 let previousSize: { height: number; viewport: number; width: number } | undefined;
 let reportedHeight = 0;
 const measure = () => {
@@ -159,17 +158,63 @@ function acknowledge(event: Event) {
 }
 window.addEventListener("pointerdown", acknowledge, true);
 window.addEventListener("keydown", acknowledge, true);
-// Chromium keeps a native drag inside this sandboxed frame. Hand the original
-// File to the host, which alone can determine where the user releases the mouse.
+
+// A native drag can't reach the composer across the sandbox boundary. Keep
+// the latest pointer position because dragstart reports the original press.
+let pointer: { id: number; x: number; y: number } | undefined;
+let dragged = false;
+window.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (!event.isTrusted || !event.isPrimary) return;
+    dragged = false;
+    pointer =
+      event.button === 0 && widgetImageAt(event) instanceof HTMLImageElement
+        ? { id: event.pointerId, x: event.clientX, y: event.clientY }
+        : undefined;
+  },
+  true,
+);
 window.addEventListener(
   "dragstart",
   (event) => {
-    if (!event.isTrusted || !finalized || root.inert || !sendAction) return;
+    if (!event.isTrusted || !finalized || root.inert || !sendAction || !pointer) return;
     const image = widgetImageAt(event);
     const file = event.dataTransfer?.files[0];
     if (!(image instanceof HTMLImageElement) || !file?.type.startsWith("image/")) return;
     event.preventDefault();
-    sendAction(file);
+    dragged = true;
+    sendAction({ type: "dragstart", file, x: pointer.x, y: pointer.y });
+  },
+  true,
+);
+// Electron can keep sending the gesture to the pressed frame even when the
+// pointer has crossed its bounds. Only forward real events for that gesture.
+function trackImagePointer(event: PointerEvent) {
+  if (!event.isTrusted || pointer?.id !== event.pointerId) return;
+  const { clientX: x, clientY: y } = event;
+  if (event.type === "pointermove" && event.buttons & 1) {
+    pointer.x = x;
+    pointer.y = y;
+    if (dragged) sendAction?.({ type: "dragmove", x, y });
+    return;
+  }
+  pointer = undefined;
+  if (!dragged) return;
+  if (event.type === "pointerup" && event.button === 0) sendAction?.({ type: "drop", x, y });
+  else sendAction?.({ type: "dragcancel" });
+}
+window.addEventListener("pointermove", trackImagePointer, true);
+window.addEventListener("pointerup", trackImagePointer, true);
+window.addEventListener("pointercancel", trackImagePointer, true);
+window.addEventListener(
+  "click",
+  (event) => {
+    // Releasing a drag inside a zoom button must not also activate the button.
+    if (!dragged || !event.isTrusted || !event.detail) return;
+    dragged = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   },
   true,
 );

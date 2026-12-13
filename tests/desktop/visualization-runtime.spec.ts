@@ -437,6 +437,78 @@ test("dragging a widget image to the composer attaches only that image and prese
   });
 });
 
+test("a restored zoom button can drag an image even when the iframe retains the mouse", async () => {
+  const webp = await sharp({ create: { width: 76, height: 94, channels: 3, background: "blue" } })
+    .webp()
+    .toBuffer();
+  const src = `data:image/webp;base64,${webp.toString("base64")}`;
+  await withWidgets(
+    [
+      `<button style="cursor:zoom-in;padding:16px 60px" aria-pressed="false"><span><img alt="照片" src="${src}"></span>放大</button>` +
+        '<script>document.querySelector("button").onclick = function(){this.ariaPressed = "true"}</script>',
+    ],
+    async (page) => {
+      await page.reload();
+      const card = page.getByTestId("visualization-card");
+      const widget = card.frameLocator("iframe");
+      const button = widget.getByRole("button");
+      const image = widget.getByRole("img");
+      await expect(button).toHaveCSS("cursor", "zoom-in");
+      await expect(image).toHaveCSS("cursor", "grab");
+      const preview = page.locator(".widget-image-drag img");
+      const attachment = page.locator(".composer .image-chip img");
+      const bounds = await card.locator("iframe").boundingBox();
+      const from = await image.boundingBox();
+      const to = await page.getByLabel("消息", { exact: true }).boundingBox();
+      const frame = page.frames().find((item) => item.url().startsWith("zpi-widget://"));
+      if (!frame || !bounds || !from || !to) throw new Error("Expected a visible card and composer");
+
+      // page.mouse would switch to the host overlay after dragstart. Route the
+      // full gesture to the pressed frame, including points outside its bounds.
+      const cdp = await page.context().newCDPSession(frame);
+      const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number) =>
+        cdp.send("Input.dispatchMouseEvent", {
+          type,
+          x: x - bounds.x,
+          y: y - bounds.y,
+          buttons: type === "mouseReleased" ? 0 : 1,
+          button: "left",
+          clickCount: 1,
+        });
+      const start = async () => {
+        await mouse("mousePressed", from.x + 12, from.y + 12);
+        await mouse("mouseMoved", from.x + 24, from.y + 24);
+        await expect(preview).toBeVisible();
+        const position = await preview.boundingBox();
+        if (!position) throw new Error("Missing drag preview");
+        expect(position.x).toBeGreaterThanOrEqual(from.x + 24);
+        expect(position.x).toBeLessThan(from.x + from.width);
+        expect(position.y).toBeGreaterThanOrEqual(from.y + 24);
+        expect(position.y).toBeLessThan(from.y + from.height);
+        await expect(image).toHaveCSS("cursor", "grabbing");
+      };
+      try {
+        await start();
+        await mouse("mouseReleased", from.x + 24, from.y + 24);
+        await expect(preview).toHaveCount(0);
+        await expect(button).toHaveAttribute("aria-pressed", "false");
+        await expect(attachment).toHaveCount(0);
+        await start();
+        await mouse("mouseMoved", to.x + 40, to.y + 12);
+        await expect(page.locator(".composer-drop-overlay")).toBeVisible();
+        await expect(attachment).toHaveCount(0);
+        await mouse("mouseReleased", to.x + 40, to.y + 12);
+        await expect(attachment).toHaveAttribute("src", src);
+        await expect(preview).toHaveCount(0);
+      } finally {
+        await cdp.detach();
+      }
+      await image.click();
+      await expect(button).toHaveAttribute("aria-pressed", "true");
+    },
+  );
+});
+
 test("copies the current widget image, canvas or styled SVG only through the image menu", async () => {
   const red = await sharp({ create: { width: 24, height: 12, channels: 3, background: "red" } })
     .png()

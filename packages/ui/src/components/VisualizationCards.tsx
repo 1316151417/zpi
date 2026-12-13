@@ -17,6 +17,14 @@ import { isVisualizationBlock, visualizationToolPreview } from "./tool-input-pre
 import type { ToolView } from "./tool-presentation.ts";
 import type { VisualizationItem } from "./visualization-layout.ts";
 
+// Sent only on the private MessagePort shared with the card runtime.
+export type VisualizationAction =
+  | string
+  | ArrayBuffer
+  | { type: "dragstart"; file: File; x: number; y: number }
+  | { type: "dragmove" | "drop"; x: number; y: number }
+  | { type: "dragcancel" };
+
 export interface VisualizationServices {
   url: string;
   openLink(url: string): void;
@@ -139,13 +147,21 @@ const VisualizationFrame = memo(function VisualizationFrame({
     const element = frame.current;
     if (!ready || !element?.contentWindow) return;
     const { port1, port2 } = new MessageChannel();
-    let drag: AbortController | undefined;
-    port1.onmessage = (event: MessageEvent<unknown>) => {
-      if (!element.isConnected || !element.checkVisibility()) return;
-      if (event.data instanceof File) {
+    let drag: ReturnType<typeof startWidgetImageDrag> | undefined;
+    port1.onmessage = ({ data }: MessageEvent<VisualizationAction>) => {
+      if (!element.isConnected || !element.checkVisibility()) return drag?.abort();
+      if (typeof data === "string" || data instanceof ArrayBuffer) return handleAction(data);
+      if (data.type === "dragcancel") return drag?.abort();
+      if (data.type === "dragstart") {
+        if (!(data.file instanceof File)) return;
         drag?.abort();
-        drag = startWidgetImageDrag(event.data);
-      } else handleAction(event.data);
+        drag = startWidgetImageDrag(data.file, () => {
+          drag = undefined;
+        });
+      }
+      if (!drag) return;
+      const { left, top } = element.getBoundingClientRect();
+      drag.track(left + data.x, top + data.y, data.type === "drop");
     };
     element.contentWindow.postMessage({ type: "zpi:widget:action-channel" }, "*", [port2]);
     return () => {

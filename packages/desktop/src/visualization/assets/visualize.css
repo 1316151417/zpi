@@ -123,6 +123,14 @@ html > body {
   cursor: var(--cursor-interaction, pointer);
 }
 
+#zpi-widget-root:not([inert]) img:not([draggable="false" i]) {
+  cursor: grab;
+}
+
+#zpi-widget-root:not([inert]) img:not([draggable="false" i]):active {
+  cursor: grabbing;
+}
+
 a {
   color: color-mix(in srgb, var(--viz-accent) 80%, var(--viz-text) 20%);
   cursor: var(--cursor-interaction, pointer);

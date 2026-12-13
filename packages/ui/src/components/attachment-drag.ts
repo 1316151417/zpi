@@ -26,9 +26,9 @@ export function endImageDrag() {
   draggedImage = undefined;
 }
 
-// A widget lives in a separate document. Cover it during the drag so pointer
-// events reach the host even when the user releases over another iframe.
-export function startWidgetImageDrag(file: File) {
+// Chromium may route the rest of the gesture to the source iframe or the host.
+// Both paths share one preview and hit-test the release in the host document.
+export function startWidgetImageDrag(file: File, onEnd: () => void) {
   const controller = new AbortController();
   const { signal } = controller;
   const dataTransfer = new DataTransfer();
@@ -37,7 +37,6 @@ export function startWidgetImageDrag(file: File) {
   layer.className = "widget-image-drag";
   layer.tabIndex = -1;
   const preview = new Image();
-  preview.hidden = true;
   preview.src = URL.createObjectURL(file);
   layer.append(preview);
   document.body.append(layer);
@@ -53,15 +52,12 @@ export function startWidgetImageDrag(file: File) {
       dispatch("dragleave");
       layer.remove();
       URL.revokeObjectURL(preview.src);
+      onEnd();
     },
     { once: true },
   );
 
-  const track = (event: PointerEvent) => {
-    if (!event.isTrusted || !event.isPrimary) return;
-    const released = event.type === "pointerup";
-    if (released ? event.button !== 0 : !(event.buttons & 1)) return cancel();
-    const { clientX: x, clientY: y } = event;
+  const track = (x: number, y: number, released: boolean) => {
     const below = document.elementsFromPoint(x, y).find((element) => element !== layer);
     const next = below?.closest("fieldset.composer") ?? null;
     if (next !== target) {
@@ -74,11 +70,16 @@ export function startWidgetImageDrag(file: File) {
       target = null;
       return cancel();
     }
-    preview.hidden = false;
     preview.style.transform = `translate(${x + 8}px, ${y + 8}px)`;
   };
-  window.addEventListener("pointermove", track, { signal, capture: true });
-  window.addEventListener("pointerup", track, { signal, capture: true });
+  const onPointer = (event: PointerEvent) => {
+    if (!event.isTrusted || !event.isPrimary) return;
+    const released = event.type === "pointerup";
+    if (released ? event.button !== 0 : !(event.buttons & 1)) return cancel();
+    track(event.clientX, event.clientY, released);
+  };
+  window.addEventListener("pointermove", onPointer, { signal, capture: true });
+  window.addEventListener("pointerup", onPointer, { signal, capture: true });
   window.addEventListener("pointercancel", cancel, { signal });
   window.addEventListener("pointerdown", cancel, { signal, capture: true });
   window.addEventListener("blur", cancel, { signal });
@@ -92,7 +93,7 @@ export function startWidgetImageDrag(file: File) {
     },
     { signal, capture: true },
   );
-  return controller;
+  return { abort: cancel, track };
 }
 
 export function hasAttachmentDrag(data: DataTransfer) {
