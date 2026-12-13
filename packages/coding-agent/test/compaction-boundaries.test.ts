@@ -197,8 +197,8 @@ it("declines steering during manual compaction instead of leaking it into the ne
     expect(session.steer("Current prompt guidance")).toBe(true);
     await prompting;
     expect(accepted).toBe(false);
-    expect(contexts).toHaveLength(2);
-    expect(contexts[1]).toContain("Current prompt guidance");
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]).toContain("Current prompt guidance");
     expect(contexts.join()).not.toContain("Stale guidance during manual compaction");
   } finally {
     release.resolve();

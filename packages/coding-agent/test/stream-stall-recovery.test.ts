@@ -12,7 +12,7 @@ afterEach(() => vi.useRealTimers());
 it("recovers stalled streams with a fixed window from the last committed tool result without replaying writes", async () => {
   const cwd = await directory();
   const runtime = await ModelRuntime.create();
-  const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const started = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
   const signals: AbortSignal[] = [];
   const contexts: TranscriptContext[] = [];
   runtime.registerProvider("fake", {
@@ -32,7 +32,7 @@ it("recovers stalled streams with a fixed window from the last committed tool re
         ];
         output.stopReason = "toolUse";
         events.end(output);
-      } else if (contexts.length <= 3) {
+      } else if (contexts.length <= 4) {
         output.content = [{ type: "text", text: "discarded stalled tail" }];
         events.push({ type: "start", partial: output });
         events.push({
@@ -78,19 +78,22 @@ it("recovers stalled streams with a fixed window from the last committed tool re
         userGuide: { text: "revised requirement after timeout", attachments: [], fileReferences: [] },
       }),
     ).toBe(true);
-    await vi.advanceTimersByTimeAsync(1_101);
+    expect(signals[0].reason).toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
     await vi.waitFor(() => expect(contexts).toHaveLength(3), { interval: 1 });
     await started[1].promise;
-    expect(signals[0].reason).toMatchObject({ timeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(1_101);
+    await started[2].promise;
+    expect(signals[1].reason).toMatchObject({ timeoutMs: 100 });
     await vi.advanceTimersByTimeAsync(50);
-    expect(signals[1].aborted).toBe(false);
+    expect(signals[2].aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1_100);
     await vi.waitFor(() => expect(session.isIdle).toBe(true), { interval: 1 });
     await running;
-    expect(signals[1].reason).toMatchObject({ timeoutMs: 100 });
+    expect(signals[2].reason).toMatchObject({ timeoutMs: 100 });
     expect(writes).toBe(1);
     expect(await readFile(join(cwd, "once.txt"), "utf8")).toBe("once");
-    expect(contexts).toHaveLength(4);
+    expect(contexts).toHaveLength(5);
     for (const context of contexts.slice(2)) {
       expect(JSON.stringify(context)).not.toContain("discarded stalled tail");
       expect(context.messages.filter((m) => m.role === "toolResult")).toHaveLength(1);

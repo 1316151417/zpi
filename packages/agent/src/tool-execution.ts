@@ -54,6 +54,10 @@ export function createToolExecutor(
   async function finish(call: ToolCall, result: AgentToolResult): Promise<ToolResultMessage> {
     return finishToolCall(call, result, emit);
   }
+  const skipped = () => ({
+    ...toolFailure("Tool not executed: the user sent guidance before dispatch."),
+    details: { type: "steered_before_dispatch" },
+  });
 
   async function prepare(call: ToolCall): Promise<PreparedCall> {
     // Pi emits start before validation and the ordered before hook.
@@ -69,6 +73,7 @@ export function createToolExecutor(
     try {
       if (signal?.aborted || assistant.stopReason === "aborted")
         throw new Error("Tool cancelled before execution; effects unknown");
+      if (config.getSteeringSignal?.().aborted) return { call, tool, args, error: skipped() };
       if (assistant.stopReason === "error") throw new Error("Tool not executed: provider response failed");
       if (assistant.stopReason === "length")
         throw new Error("Tool not executed: output length limit may have truncated arguments");
@@ -93,6 +98,8 @@ export function createToolExecutor(
 
   async function execute({ call, tool, args }: PreparedCall): Promise<ToolResultMessage> {
     if (signal?.aborted) return finish(call, toolFailure("Tool cancelled before execution"));
+    // The guide may have arrived during a hook or while preparing another call in the batch.
+    if (config.getSteeringSignal?.().aborted) return finish(call, skipped());
     let alive = true;
     let updates = Promise.resolve();
     let result: AgentToolResult;

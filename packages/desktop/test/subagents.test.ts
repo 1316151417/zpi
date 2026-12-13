@@ -284,8 +284,8 @@ test("runs independent children concurrently and cancels them when the parent st
   expect(f.host.activeRuns.size).toBe(0);
 });
 
-test.each(["composer", "queued"])(
-  "%s send-now keeps both children running and delivers the promoted agent's result after the new input",
+test.each(["composer", "queued", "guide"])(
+  "%s input keeps both children running and delivers the promoted agent's result after the new input",
   async (source) => {
     const children = new Map<string, ServerResponse>();
     const bothStarted = deferred();
@@ -334,7 +334,8 @@ test.each(["composer", "queued"])(
       done(result);
     };
     const replacement = { sessionId: parent, text: "Change direction" };
-    if (source === "composer") await f.host.submitInput(replacement, undefined, true);
+    if (source === "guide") await f.host.submitInput(replacement, undefined, false, "guide");
+    else if (source === "composer") await f.host.submitInput(replacement, undefined, true);
     else {
       await f.host.submitInput(replacement);
       const start = f.host.startRun.bind(f.host);
@@ -362,7 +363,9 @@ test.each(["composer", "queued"])(
     const tasks = f.host.plugins.collaboration.list(parent);
     expect(tasks).toHaveLength(2);
     expect(tasks.every((task) => task.background)).toBe(true);
-    const request = f.server.requests.find((body) => messages(body).at(-1)?.content === replacement.text);
+    const request = f.server.requests.find((body) =>
+      messages(body).at(-1)?.content.includes(replacement.text),
+    );
     assert(request);
     const launchResults = messages(request).filter((row) => row.role === "tool");
     expect(launchResults).toHaveLength(2);
@@ -371,7 +374,7 @@ test.each(["composer", "queued"])(
     );
     for (const task of tasks)
       expect(launchResults.some((row) => row.content.includes(task.agentId))).toBe(true);
-    if (source === "composer") {
+    if (source !== "queued") {
       expect(tasks.every((task) => task.status === "running")).toBe(true);
       completeForeground();
     }
@@ -379,7 +382,10 @@ test.each(["composer", "queued"])(
     await f.host.activeRuns.get(parent)?.done;
     expect(f.settings.state.getRuntime(parent, "subagent_inbox")[0]?.data).toEqual([]);
     const runs = f.host.getSessionSnapshot(parent).view.runs;
-    expect(runs.map((run) => run.status)).toEqual(["aborted", "completed", "completed"]);
+    expect(runs.map((run) => run.status)).toEqual(
+      source === "guide" ? ["completed", "completed"] : ["aborted", "completed", "completed"],
+    );
+    if (source === "guide") expect(runs[0].guides).toMatchObject([{ text: replacement.text }]);
     expect(
       f.host.plugins.collaboration.list(parent).find((task) => task.description === "background")?.status,
     ).toBe("running");

@@ -18,6 +18,7 @@ export interface TaskBackend {
     callId: string,
     input: TaskOutputInput,
     signal?: AbortSignal,
+    steering?: AbortSignal,
   ): Promise<AgentToolResult>;
   stop(sessionId: string, callId: string, taskId: string, signal?: AbortSignal): Promise<AgentToolResult>;
 }
@@ -94,7 +95,7 @@ export class TaskControls {
         description: taskOutputDescription,
         metadata: { concurrentSafe: true, sideEffectScope: "session", destructive: false },
         prepareArguments: prepareOutput,
-        execute: async (callId, args, signal) => {
+        execute: async (callId, args, signal, _update, context) => {
           const input = prepareOutput(args) as TaskOutputInput;
           signal?.throwIfAborted();
           if (!input.task_id) throw new Error("<tool_use_error>Task ID is required</tool_use_error>");
@@ -103,6 +104,7 @@ export class TaskControls {
             callId,
             input,
             signal,
+            context?.steeringSignal,
           );
         },
       },

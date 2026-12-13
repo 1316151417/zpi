@@ -72,7 +72,11 @@ async function run(
       // Leave unclaimed inbox messages with their owner for the next request.
       if (!signal?.aborted) {
         for (const message of config.getPendingMessages?.() ?? []) await add(message);
+        // Guidance may have arrived during prompt preparation or after the last tool boundary.
+        if (config.getSteeringSignal?.().aborted)
+          for (const message of config.getSteeringMessages?.() ?? []) await add(message);
       }
+      const steeringSignal = config.getSteeringSignal?.();
       const selection = signal?.aborted ? undefined : config.getRequestSelection?.();
       const model = selection?.model ?? config.model;
       let assistant = emptyAssistant(model);
@@ -100,6 +104,7 @@ async function run(
           streamingToolExecution: _______,
           prepareNextTurnWithContext: ________,
           getSteeringMessages: _________,
+          getSteeringSignal: _steeringSignal,
           getRequestSelection: _requestSelection,
           getPendingMessages: __________,
           beforeStop: ___________,
@@ -111,7 +116,8 @@ async function run(
           ...options,
           ...(selection ? { reasoning: selection.thinkingLevel } : {}),
           apiKey,
-          signal,
+          signal:
+            steeringSignal && signal ? AbortSignal.any([signal, steeringSignal]) : (steeringSignal ?? signal),
         });
         for await (const event of events) {
           if (event.type === "start") {
@@ -139,8 +145,22 @@ async function run(
           await coordinator.abandon();
           throw listenerError;
         }
-        assistant.stopReason = signal?.aborted ? "aborted" : "error";
+        assistant.stopReason = signal?.aborted || steeringSignal?.aborted ? "aborted" : "error";
         assistant.errorMessage = error instanceof Error ? error.message : String(error);
+      }
+      if (
+        steeringSignal?.aborted &&
+        !signal?.aborted &&
+        ["aborted", "error"].includes(assistant.stopReason)
+      ) {
+        // The model stream guard drops unfinished arguments. Keep closed calls paired with
+        // their real or skipped results, and let any speculative reads finish normally.
+        const { errorMessage: _, errorDetails: __, ...partial } = assistant;
+        assistant = {
+          ...partial,
+          steered: true,
+          stopReason: partial.content.some((block) => block.type === "toolCall") ? "toolUse" : "aborted",
+        };
       }
       const seenCallIds = new Set<string>();
       let duplicateId: string | undefined;
@@ -211,8 +231,11 @@ async function run(
       }
       await emit({ type: "turn_end", message: assistant, toolResults: results });
       if (listenerError) throw listenerError;
-      if (signal?.aborted || ["error", "aborted", "length"].includes(assistant.stopReason)) break;
-      // Finish the response and its tools without interrupting provider continuation.
+      if (
+        signal?.aborted ||
+        (!assistant.steered && ["error", "aborted", "length"].includes(assistant.stopReason))
+      )
+        break;
       // Final text (including text without a phase) leaves queue-only mail for the next request.
       const acceptsPending =
         calls.length > 0 ||

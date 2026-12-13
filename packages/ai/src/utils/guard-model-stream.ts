@@ -154,7 +154,10 @@ export function guardModelStream(
       // Classify against the caller signal, not our locally aborted watchdog signal.
       failure.errorDetails = modelFailure(error, options.signal);
       if (!attempt.signal.aborted) attempt.controller.abort(error);
-      await closeStreamIterator(iterator);
+      // A caller cancellation can be a steer. Never hold its replacement request behind
+      // an iterator that ignores abort. Keep timeout/retry cleanup serialized.
+      const closing = closeStreamIterator(iterator);
+      if (!options.signal?.aborted) await closing;
       output.end(failure);
     } finally {
       clearTimeout(deadline);

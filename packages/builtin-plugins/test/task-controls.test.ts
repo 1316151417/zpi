@@ -11,13 +11,14 @@ function backend(kind: string, taskId: string): TaskBackend {
     stop: vi.fn(async () => ({ content: [{ type: "text" as const, text: "stopped" }], details: undefined })),
   };
 }
-function tools(backends: TaskBackend[], owner = "owner") {
+function tools(backends: TaskBackend[], owner = "owner", steeringSignal?: AbortSignal) {
   return assembleSession({
     builtinTools: [],
     context: () => ({
       cwd: "/tmp",
       model: fakeModel(""),
       sessionManager: SessionManager.inMemory(),
+      steeringSignal,
       isIdle: () => true,
       getSystemPrompt: () => "",
     }),
@@ -28,13 +29,15 @@ function tools(backends: TaskBackend[], owner = "owner") {
 test("task controls route by ownership even when IDs resemble another backend", async () => {
   const bash = backend("local_bash", "agent-looking-id");
   const agent = backend("local_agent", "bash-looking-id");
-  const [output, stop] = tools([bash, agent]);
+  const steering = new AbortController();
+  const [output, stop] = tools([bash, agent], "owner", steering.signal);
   await output.execute("output", { task_id: "agent-looking-id", block: "false" });
   expect(bash.output).toHaveBeenCalledWith(
     "owner",
     "output",
     { task_id: "agent-looking-id", block: false, timeout: 30000 },
     undefined,
+    steering.signal,
   );
   expect(agent.output).not.toHaveBeenCalled();
   await stop.execute("stop", { shell_id: "bash-looking-id" });

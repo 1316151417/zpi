@@ -475,15 +475,23 @@ export class SubagentPlugin {
     void done.catch(() => {});
     return done;
   }
-  private waitForOutput(parentId: string, agentId: string, timeout: number, signal?: AbortSignal) {
+  private waitForOutput(
+    parentId: string,
+    agentId: string,
+    timeout: number,
+    signal?: AbortSignal,
+    steering?: AbortSignal,
+  ) {
     signal?.throwIfAborted();
-    if (this.owned(parentId, agentId).status !== "running" || timeout === 0) return Promise.resolve();
+    if (this.owned(parentId, agentId).status !== "running" || timeout === 0 || steering?.aborted)
+      return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       const listeners = this.outputWaiters.get(agentId) ?? new Set<() => void>();
       this.outputWaiters.set(agentId, listeners);
       const finish = (error?: unknown) => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
+        steering?.removeEventListener("abort", yieldWait);
         listeners.delete(wake);
         if (!listeners.size) this.outputWaiters.delete(agentId);
         if (error) reject(error);
@@ -493,9 +501,11 @@ export class SubagentPlugin {
         if (this.tasks.get(agentId)?.status !== "running") finish();
       };
       const abort = () => finish(signal?.reason ?? new Error("TaskOutput cancelled"));
+      const yieldWait = () => finish();
       const timer = setTimeout(finish, timeout);
       listeners.add(wake);
       signal?.addEventListener("abort", abort, { once: true });
+      steering?.addEventListener("abort", yieldWait, { once: true });
     });
   }
   taskBackend(): TaskBackend {
@@ -505,17 +515,24 @@ export class SubagentPlugin {
         this.port.loadTasks?.(sessionId);
         return this.tasks.get(taskId)?.parentSessionId === sessionId;
       },
-      output: (parentId, callId, input, signal) => this.taskOutput(parentId, callId, input, signal),
+      output: (parentId, callId, input, signal, steering) =>
+        this.taskOutput(parentId, callId, input, signal, steering),
       stop: (parentId, callId, taskId, signal) => this.taskStop(parentId, callId, taskId, signal),
     };
   }
-  private async taskOutput(parentId: string, _id: string, params: TaskOutputInput, signal?: AbortSignal) {
+  private async taskOutput(
+    parentId: string,
+    _id: string,
+    params: TaskOutputInput,
+    signal?: AbortSignal,
+    steering?: AbortSignal,
+  ) {
     signal?.throwIfAborted();
     if (!params.task_id) throw new Error("<tool_use_error>Task ID is required</tool_use_error>");
     const owned = this.tasks.get(params.task_id);
     if (!owned || owned.parentSessionId !== parentId)
       throw new Error(`<tool_use_error>No task found with ID: ${params.task_id}</tool_use_error>`);
-    if (params.block) await this.waitForOutput(parentId, params.task_id, params.timeout, signal);
+    if (params.block) await this.waitForOutput(parentId, params.task_id, params.timeout, signal, steering);
     signal?.throwIfAborted();
     const task = this.tasks.get(params.task_id);
     if (!task) {
@@ -526,7 +543,12 @@ export class SubagentPlugin {
     const clean = task.status === "completed" ? task.result : undefined;
     const text = clean || diskOutput;
     const output: TaskOutputResult = {
-      retrieval_status: task.status === "running" ? (params.block ? "timeout" : "not_ready") : "success",
+      retrieval_status:
+        task.status === "running"
+          ? params.block && !steering?.aborted
+            ? "timeout"
+            : "not_ready"
+          : "success",
       task: {
         task_id: task.agentId,
         task_type: "local_agent",
@@ -634,6 +656,18 @@ export class SubagentPlugin {
           let background = task.background;
           if (!background) {
             const released = Promise.withResolvers<void>();
+            const steering = context?.steeringSignal;
+            const handoff = () => {
+              if (this.closing || this.stopping.has(agentId) || this.tasks.get(agentId)?.status !== "running")
+                return;
+              try {
+                this.update(agentId, { background: true, backgroundedByInput: true });
+                background = true;
+                released.resolve();
+              } catch (error) {
+                void this.stop(parentId, agentId).then(() => released.reject(error), released.reject);
+              }
+            };
             const abort = () => {
               if (this.tasks.get(agentId)?.status !== "running") {
                 released.resolve();
@@ -645,23 +679,22 @@ export class SubagentPlugin {
                 !this.stopping.has(agentId) &&
                 this.port.canBackground(childSessionId)
               ) {
-                try {
-                  this.update(agentId, { background: true, backgroundedByInput: true });
-                  background = true;
-                  released.resolve();
-                } catch (error) {
-                  void this.stop(parentId, agentId).then(() => released.reject(error), released.reject);
-                }
+                handoff();
               } else {
                 void this.stop(parentId, agentId).then(released.resolve, released.reject);
               }
             };
             if (signal?.aborted) abort();
-            else signal?.addEventListener("abort", abort, { once: true });
+            else {
+              signal?.addEventListener("abort", abort, { once: true });
+              if (steering?.aborted) handoff();
+              else steering?.addEventListener("abort", handoff, { once: true });
+            }
             try {
               await Promise.race([job, released.promise]);
             } finally {
               signal?.removeEventListener("abort", abort);
+              steering?.removeEventListener("abort", handoff);
             }
           }
           if (background) {

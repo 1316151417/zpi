@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
+import { buildSelectionPrompt } from "@zpi-dev/ui/selections";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { select } from "../helpers/composer.ts";
@@ -9,13 +10,12 @@ import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
 
-test("queue actions follow the live interaction preference and deliver guides to the active turn after tools", async () => {
+test("guides interrupt streaming in one turn and keep quoted messages spaced after reload", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-guide-"));
   const release = deferred();
   const server = await fakeServer(async (_body, response, index) => {
     if (index === 0) {
       send(response, chunk({ content: "Reading the file." }));
-      await release.promise;
       send(
         response,
         chunk({
@@ -33,8 +33,12 @@ test("queue actions follow the live interaction preference and deliver guides to
         }),
       );
       done(response, "tool_calls");
+    } else if (index <= 3) {
+      // Only steering can advance this stream. Leave it open after the first delta.
+      send(response, chunk({ content: `Unfinished reply ${index}` }));
     } else {
-      send(response, chunk({ content: index === 1 ? "Applied the guide." : "Finished the queued task." }));
+      if (index === 4) await release.promise;
+      send(response, chunk({ content: index === 4 ? "Applied the guide." : "Finished the queued task." }));
       done(response);
     }
   });
@@ -50,17 +54,24 @@ test("queue actions follow the live interaction preference and deliver guides to
     const editor = page.getByLabel("消息", { exact: true });
     await editor.fill("Read guide.txt");
     await editor.press("Enter");
-    await expect.poll(() => server.requests.length).toBe(1);
+    await expect.poll(() => server.requests.length).toBe(2);
     const runId = await page.getByTestId("run").last().getAttribute("data-run-id");
     const run = page.locator(`[data-run-id="${runId}"]`);
     const primary = process.platform === "darwin" ? "Meta" : "Control";
-    await editor.fill("explain the file");
-    await editor.press("Enter");
+    await expect(run.getByText("Unfinished reply 1")).toBeVisible();
+    const prompt = buildSelectionPrompt("explain the file", [
+      { text: "tool result before guide", path: join(cwd, "guide.txt") },
+    ]);
+    const queued = await page.evaluate(
+      ({ id, prompt }) => window.zpi.submitInput({ sessionId: id, text: prompt }),
+      { id, prompt },
+    );
+    expect(queued.ok).toBe(true);
     await expect(page.getByTestId("queue-item")).toHaveText(/explain the file/);
     await editor.press(`${primary}+Shift+Enter`);
     await expect(page.getByTestId("queue-item")).toHaveCount(0);
     const pending = page.getByText("等待引导当前任务…", { exact: true });
-    await expect(pending).toHaveCount(1);
+    await expect(run.getByText("Unfinished reply 2")).toBeVisible();
 
     await editor.fill("work for next turn");
     await editor.press("Enter");
@@ -88,16 +99,14 @@ test("queue actions follow the live interaction preference and deliver guides to
     await settings.getByLabel("关闭设置").click();
 
     await selectedRow.getByRole("button", { name: "引导", exact: true }).click();
-    await expect(pending).toHaveCount(2);
+    await expect(run.getByText("Unfinished reply 3")).toBeVisible();
     await expect(page.getByTestId("queue-item")).toHaveText(/work for next turn/);
     await editor.fill("use Chinese");
     await editor.press(`${primary}+Enter`);
-    await expect(pending).toHaveCount(3);
-    await expect(pending.first()).toBeVisible();
-    await expect(pending.last()).toBeVisible();
+    await expect.poll(() => server.requests.length).toBe(5);
+    await expect(pending).toHaveCount(0);
     await expect(page.getByTestId("queue-item")).toHaveCount(1);
     await expect(run).toHaveAttribute("data-status", "running");
-    expect(server.requests).toHaveLength(1);
 
     release.resolve();
     await expect(run).toHaveAttribute("data-status", "completed");
@@ -111,22 +120,40 @@ test("queue actions follow the live interaction preference and deliver guides to
     await expect(readStep).toBeHidden();
     await expect(visibleGuides).toHaveText(guideTexts);
     await expect(finalAnswer).toBeVisible();
+    const checkReferenceGap = async () => {
+      const quoted = run.locator(".guide-message").first();
+      await expect(quoted.locator(".selection-reference-chip")).toBeVisible();
+      await expect
+        .poll(() =>
+          quoted.evaluate((row) => {
+            const chip = row.querySelector(".selection-reference-chip")?.getBoundingClientRect();
+            const bubble = row.querySelector(".user-message")?.getBoundingClientRect();
+            return chip && bubble && bubble.top - chip.bottom;
+          }),
+        )
+        .toBe(8);
+    };
+    await checkReferenceGap();
     const guideGaps = await run.evaluate((element) => {
-      const rows = element.querySelectorAll(".progress-heading, .guide-message .user-message");
+      const rows = element.querySelectorAll(".progress-heading, .guide-message");
       const boxes = Array.from(rows, (row) => row.getBoundingClientRect());
       return boxes.slice(1).map((box, index) => box.top - boxes[index].bottom);
     });
     expect(guideGaps).toEqual([20, 20, 20]);
     await progress.click();
     await expect(readStep).toBeVisible();
+    await expect(run.getByTestId("interrupted-reply")).toHaveCount(3);
+    await run.getByTestId("interrupted-reply").first().getByRole("button").click();
+    await expect(run.getByText("Unfinished reply 1")).toBeVisible();
+    await checkReferenceGap();
     await expect(visibleGuides).toHaveText(guideTexts);
     await expect(run.getByText("已引导对话", { exact: true })).toHaveCount(0);
     await progress.click();
     await expect(readStep).toBeHidden();
     await expect(visibleGuides).toHaveText(guideTexts);
     await expect(finalAnswer).toBeVisible();
-    expect(server.requests).toHaveLength(3);
-    const continuation = server.requests[1].messages as unknown as { role: string; content: string }[];
+    expect(server.requests).toHaveLength(6);
+    const continuation = server.requests[4].messages as unknown as { role: string; content: string }[];
     const resultIndex = continuation.findIndex(
       (message) =>
         message.role === "tool" && JSON.stringify(message.content).includes("tool result before guide"),
@@ -135,9 +162,13 @@ test("queue actions follow the live interaction preference and deliver guides to
     const afterTool = JSON.stringify(continuation.slice(resultIndex + 1));
     expect(afterTool).toMatch(/explain the file.*summarize the result.*use Chinese/s);
     expect(afterTool).not.toContain("work for next turn");
+    expect(afterTool).not.toContain("Unfinished reply");
     await page.reload();
     await expect(progress).toHaveAttribute("aria-expanded", "false");
     await expect(visibleGuides).toHaveText(guideTexts);
+    await checkReferenceGap();
+    await progress.click();
+    await expect(run.getByTestId("interrupted-reply")).toHaveCount(3);
     await expect(run.getByText("已引导对话", { exact: true })).toHaveCount(0);
     await expect(pending).toHaveCount(0);
   } finally {

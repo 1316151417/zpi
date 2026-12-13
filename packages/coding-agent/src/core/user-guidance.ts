@@ -69,6 +69,12 @@ function guidesAfterToolResults(messages: Message[]): Message[] {
 
 /** Keep the real input in history. Project its mid-turn presentation for each model request. */
 export function projectUserGuides(messages: Message[], model: RequestModel): Message[] {
+  if (messages.some((message) => message.role === "assistant" && message.steered))
+    messages = messages.flatMap((message): Message[] => {
+      if (message.role !== "assistant" || !message.steered) return [message];
+      const content = message.content.filter((block) => block.type === "toolCall");
+      return content.length ? [{ ...message, content }] : [];
+    });
   if (!messages.some(isUserGuide)) return messages;
   const midConversationSystem =
     model.api === "anthropic-messages" && model.compat?.supportsMidConvoSystemMessages === true;

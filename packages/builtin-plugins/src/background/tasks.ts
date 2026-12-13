@@ -123,7 +123,8 @@ export class BackgroundTasks {
         this.port.loadTasks?.(sessionId);
         return this.tasks.get(taskId)?.sessionId === sessionId;
       },
-      output: (sessionId, _callId, input, signal) => this.output(sessionId, input, signal),
+      output: (sessionId, _callId, input, signal, steering) =>
+        this.output(sessionId, input, signal, steering),
       stop: async (sessionId, _callId, taskId, signal) => {
         signal?.throwIfAborted();
         await this.stop(sessionId, taskId, true);
@@ -231,6 +232,8 @@ export class BackgroundTasks {
         let stopped = false;
         let terminating: Promise<void> | undefined;
         let timeout: ReturnType<typeof setTimeout> | undefined;
+        let handoff: ReturnType<typeof setTimeout> | undefined;
+        const steering = context?.steeringSignal;
         let watchdog: ReturnType<typeof setInterval> | undefined;
         let lifetime: ReturnType<typeof setTimeout> | undefined;
         let observing = false;
@@ -301,6 +304,10 @@ export class BackgroundTasks {
           // Waiters reserve notification ownership before reading the final output file.
           this.notify(execution);
         };
+        function yieldForeground() {
+          // Let short commands return real output. Longer commands keep the same process and log.
+          handoff = setTimeout(commitBackground, 250);
+        }
         const commitBackground = () => {
           if (settled || stopped || execution.background) return;
           execution.background = true;
@@ -343,6 +350,8 @@ export class BackgroundTasks {
                 execution.stop();
               } else commitBackground();
             }, waitMs);
+            if (steering?.aborted) yieldForeground();
+            else steering?.addEventListener("abort", yieldForeground, { once: true });
           }
           // Direct file output has no pipe buffers or unbounded JS strings. One bounded watchdog per process.
           watchdog = setInterval(() => {
@@ -375,6 +384,8 @@ export class BackgroundTasks {
           }, 1000);
         });
         const background = await outcome;
+        steering?.removeEventListener("abort", yieldForeground);
+        clearTimeout(handoff);
         if (background)
           return textResult(
             `Command running in background with ID: ${taskId}. Output is being written to: ${outputPath}\nUse TaskOutput to read output or TaskStop to stop it. Completion will be delivered automatically.`,
@@ -425,17 +436,19 @@ export class BackgroundTasks {
     sessionId: string,
     params: { task_id: string; block?: boolean; timeout?: number },
     signal?: AbortSignal,
+    steering?: AbortSignal,
   ) {
     signal?.throwIfAborted();
     this.owned(sessionId, params.task_id);
     const execution = this.executions.get(params.task_id);
     if (execution) execution.readers++;
     try {
-      if (params.block !== false && execution)
+      if (params.block !== false && execution && !steering?.aborted)
         await new Promise<void>((resolve, reject) => {
           const finish = (error?: unknown) => {
             clearTimeout(timer);
             signal?.removeEventListener("abort", abort);
+            steering?.removeEventListener("abort", wake);
             execution.waiters.delete(wake);
             if (error) reject(error);
             else resolve();
@@ -444,12 +457,17 @@ export class BackgroundTasks {
           const wake = () => finish();
           const timer = setTimeout(finish, params.timeout ?? 30000);
           signal?.addEventListener("abort", abort, { once: true });
+          steering?.addEventListener("abort", wake, { once: true });
           execution.waiters.add(wake);
         });
       signal?.throwIfAborted();
       const task = { ...this.owned(sessionId, params.task_id) };
       const status =
-        task.status === "running" ? (params.block === false ? "not_ready" : "timeout") : "success";
+        task.status === "running"
+          ? params.block === false || steering?.aborted
+            ? "not_ready"
+            : "timeout"
+          : "success";
       const preview = await this.readFile(
         task,
         task.status === "running",

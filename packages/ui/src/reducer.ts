@@ -366,6 +366,7 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
                 ? { startedAt: m.timestamp }
                 : {}),
             text: c.type === "text" ? c.text : c.thinking,
+            ...(m.steered && { interrupted: true }),
             ...(c.type === "text" && c.phase === "commentary" && { commentary: true }),
             streaming: false,
           });
@@ -388,7 +389,7 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
             replace(previous.id, { ...previous, status: "error", isError: true });
         }
       }
-      if (hasTools || finalIds.length) run.finalAnswerBlockIds = hasTools ? [] : finalIds;
+      if (hasTools || finalIds.length) run.finalAnswerBlockIds = hasTools || m.steered ? [] : finalIds;
       else {
         // Empty follow-ups must not replace an earlier answer. Drop this message's
         // speculative streamed IDs; its completed content is authoritative.

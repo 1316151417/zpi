@@ -116,6 +116,7 @@ export class AgentSession {
   private hooks: SessionHooks;
   private manager: SessionManager;
   private steering: UserMessage[] = [];
+  private steeringController = new AbortController();
   private activeInputIds = new Set<string>();
   private guidedRequest?: { model: Model; thinkingLevel: ThinkingLevel };
   private guideSelections = new WeakMap<UserMessage, GuideSelection>();
@@ -291,6 +292,7 @@ export class AgentSession {
       streamingToolExecution: this.hooks.runner.hasToolHooks ? "off" : "readOnly",
       toolExecution: "parallel",
       getSteeringMessages: () => this.takeSteering(),
+      getSteeringSignal: () => this.steeringSignal,
       getRequestSelection: () => this.guidedRequest,
       getPendingMessages: () => [...this.hooks.drainMessages(), ...this.pendingMessages.splice(0)],
     });
@@ -562,6 +564,7 @@ export class AgentSession {
     message: Extract<AgentState["messages"][number], { role: "assistant" }>,
     signal?: AbortSignal,
   ): Promise<boolean> {
+    if (this.steeringSignal.aborted || signal?.aborted) return false;
     const settings = this.settingsManager.getRetrySettings(this.model);
     const manualRetry = message.errorDetails?.code === "MODEL_REQUEST_RETRY";
     const now = Date.now();
@@ -586,7 +589,7 @@ export class AgentSession {
         ...(plan.serverRetryAt !== undefined ? { serverRetryAt: plan.serverRetryAt } : {}),
       },
     });
-    if (await this.waitForRetryDelay(plan.delayMs, signal, plan.serverRetryAt)) {
+    if (await this.waitForRetryDelay(plan.delayMs, signal, plan.serverRetryAt, this.steeringSignal)) {
       const startedAt = Date.now();
       const limit = settings.maxElapsedMs;
       this.recovery = { startedAt, deadlineMs: limit && limit > 0 ? startedAt + limit : undefined };
@@ -594,11 +597,17 @@ export class AgentSession {
     }
     return true;
   }
-  private waitForRetryDelay(delay: number, signal?: AbortSignal, serverRetryAt?: number): Promise<boolean> {
+  private waitForRetryDelay(
+    delay: number,
+    signal?: AbortSignal,
+    serverRetryAt?: number,
+    steering?: AbortSignal,
+  ): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
+        steering?.removeEventListener("abort", wake);
         if (this.retryCurrentRequest === retryNow) this.retryCurrentRequest = undefined;
       };
       const retryNow = () => {
@@ -610,16 +619,21 @@ export class AgentSession {
         cleanup();
         reject(new DOMException("Request aborted", "AbortError"));
       };
+      const wake = () => {
+        cleanup();
+        resolve(false);
+      };
       const timer = setTimeout(
-        () => {
-          cleanup();
-          resolve(false);
-        },
+        wake,
         serverRetryAt === undefined ? delay : Math.max(0, serverRetryAt - Date.now()),
       );
       this.retryCurrentRequest = retryNow;
       if (signal?.aborted) abort();
-      else signal?.addEventListener("abort", abort, { once: true });
+      else if (steering?.aborted) wake();
+      else {
+        signal?.addEventListener("abort", abort, { once: true });
+        steering?.addEventListener("abort", wake, { once: true });
+      }
     });
   }
   private retryPlan(
@@ -1101,6 +1115,7 @@ export class AgentSession {
           message.inputId && !this.inboxInputs.has(message) ? [message.inputId] : [],
         );
         this.steering = [];
+        this.steeringController = new AbortController();
         this.guidedRequest = undefined;
         this.pendingMessages = [];
         this.manager.settleInputs(
@@ -1112,8 +1127,19 @@ export class AgentSession {
       });
     return this.running;
   }
+  get steeringSignal(): AbortSignal {
+    return this.steeringController.signal;
+  }
   private takeSteering(): UserMessage[] {
     const batch = this.steering.splice(0);
+    if (this.steeringSignal.aborted) {
+      this.steeringController = new AbortController();
+      if (this.retryAttempt) {
+        this.retryAttempt = 0;
+        this.recovery = undefined;
+        this.notify({ type: "model_retry", status: null });
+      }
+    }
     // All guides are delivered in order. Only the last user selection configures the next request.
     const lastIntent = batch.findLast((message) => this.guideSelections.has(message));
     const selection = lastIntent && this.guideSelections.get(lastIntent);
@@ -1124,7 +1150,7 @@ export class AgentSession {
     }
     return batch;
   }
-  /** Queue input for the next completed model/tool boundary without interrupting generation. */
+  /** User guidance interrupts generation. Queue-only messages and inbox notifications wait for a boundary. */
   steer(
     text: string,
     options: {
@@ -1169,6 +1195,8 @@ export class AgentSession {
     if (!options.queueOnly && options.selectForNextRequest)
       this.guideSelections.set(message, options.selectForNextRequest);
     (options.queueOnly ? this.pendingMessages : this.steering).push(message);
+    if (!options.queueOnly && (!options.fromInbox || options.userGuide))
+      this.steeringController.abort(new DOMException("User guidance received", "AbortError"));
     return true;
   }
   async abort(reason?: unknown): Promise<void> {

@@ -269,6 +269,8 @@ export interface AssistantMessage {
   cacheUsageAvailable?: boolean;
   contextBreakdown?: ContextBreakdownItem[];
   stopReason: StopReason;
+  /** An interrupted generation stays in history, but only its closed calls are replayable. */
+  steered?: boolean;
   errorMessage?: string;
   errorDetails?: ModelFailure;
   rawStopReason?: string;

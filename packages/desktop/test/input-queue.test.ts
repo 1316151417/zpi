@@ -268,6 +268,71 @@ it("delivers waiting guides in order after the running tool, ahead of separate q
   expect(f.host.inputQueue.get(id).items).toEqual([]);
 });
 
+it("hands a blocked shell to the background so guidance can continue the same run", async () => {
+  const f = await fixture((_body, response, index) => {
+    if (!index) {
+      send(
+        response,
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "wait",
+              type: "function",
+              function: {
+                name: "bash",
+                arguments: JSON.stringify({
+                  command: "touch ready; while [ ! -f release ]; do sleep 0.02; done; echo finished",
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      done(response, "tool_calls");
+    } else {
+      send(response, chunk({ content: "continued" }));
+      done(response);
+    }
+  });
+  const id = (await f.host.createSession(f.a.id)).id;
+  const run = await f.host.startRun({ sessionId: id, text: "start command" });
+  try {
+    await expect
+      .poll(() =>
+        readFile(join(f.dir, "a", "ready")).then(
+          () => true,
+          () => false,
+        ),
+      )
+      .toBe(true);
+    await f.host.submitInput({ sessionId: id, text: "follow up" }, undefined, false, "guide");
+    await expect.poll(() => f.host.getSessionSnapshot(id).view.runs[0]?.status).toBe("completed");
+    const view = f.host.getSessionSnapshot(id).view;
+    expect(view.runs).toMatchObject([{ runId: run.runId, guides: [{ text: "follow up" }] }]);
+    const task = f.host.plugins.background.list(id)[0];
+    expect(task).toMatchObject({ status: "running", autoBackgrounded: true });
+    expect(JSON.stringify(f.server.requests[1].messages)).toContain(task.taskId);
+    const steering = new AbortController();
+    const waiting = f.host.plugins.background.output(
+      id,
+      { task_id: task.taskId },
+      undefined,
+      steering.signal,
+    );
+    steering.abort();
+    expect((await waiting).details.retrieval_status).toBe("not_ready");
+    await writeFile(join(f.dir, "a", "release"), "");
+    const completed = await f.host.plugins.background.output(id, { task_id: task.taskId });
+    expect(completed.details).toMatchObject({
+      retrieval_status: "success",
+      task: { status: "completed", output: expect.stringContaining("finished") },
+    });
+  } finally {
+    await writeFile(join(f.dir, "a", "release"), "");
+  }
+});
+
 it("restores an unconsumed guide to the held queue on stop and resumes it exactly once", async () => {
   const f = await fixture((_body, response, index) => {
     send(response, chunk({ content: "reply" }));

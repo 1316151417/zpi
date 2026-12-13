@@ -87,8 +87,83 @@ it("SDK sessions run ordinary calls in parallel and persist their results in dec
   }
 });
 
-for (const recovery of [false, true]) {
-  it(`executes built-in read before Responses completes and ${recovery ? "recovers without executing writes" : "reuses its persisted result"}`, async () => {
+it("steering keeps the active sequential tool and skips the rest of its batch", async () => {
+  const cwd = await directory();
+  const runtime = await ModelRuntime.create();
+  const started = deferred(),
+    release = deferred();
+  const executed: string[] = [];
+  let requests = 0;
+  runtime.registerProvider("fake", {
+    models: [fakeConfig("")],
+    streamSimple(model) {
+      const stream = createAssistantMessageEventStream();
+      const message = emptyAssistant(model);
+      if (++requests === 1) {
+        message.content = ["running", "pending"].map((id) => ({
+          type: "toolCall" as const,
+          id,
+          name: "sequential",
+          arguments: {},
+        }));
+        message.stopReason = "toolUse";
+      } else message.content = [{ type: "text", text: "done" }];
+      stream.end(message);
+      return stream;
+    },
+  });
+  const { session } = await createAgentSession({
+    cwd,
+    modelRuntime: runtime,
+    sessionManager: SessionManager.inMemory(cwd),
+    noTools: "builtin",
+    customTools: [
+      {
+        name: "sequential",
+        label: "Sequential",
+        description: "Sequential",
+        parameters: Type.Object({}),
+        executionMode: "sequential",
+        async execute(id, _args, signal) {
+          executed.push(id);
+          started.resolve();
+          await release.promise;
+          signal?.throwIfAborted();
+          return { content: [{ type: "text", text: "real result" }], details: undefined };
+        },
+      },
+    ],
+  });
+  try {
+    const run = session.prompt("go");
+    await started.promise;
+    expect(session.steer("first guide")).toBe(true);
+    expect(session.steer("second guide")).toBe(true);
+    expect(requests).toBe(1);
+    release.resolve();
+    await run;
+    expect(requests).toBe(2);
+    expect(executed).toEqual(["running"]);
+    expect(session.messages.slice(-5)).toMatchObject([
+      { role: "toolResult", toolCallId: "running", isError: false, content: [{ text: "real result" }] },
+      {
+        role: "toolResult",
+        toolCallId: "pending",
+        isError: true,
+        details: { type: "steered_before_dispatch" },
+      },
+      { role: "user", content: "first guide" },
+      { role: "user", content: "second guide" },
+      { role: "assistant", stopReason: "stop" },
+    ]);
+  } finally {
+    release.resolve();
+    session.dispose();
+  }
+});
+
+for (const outcome of ["completed", "recovered", "steered"]) {
+  it(`persists a single streamed read and never executes deferred writes on a ${outcome} response`, async () => {
     const cwd = await directory();
     await writeFile(join(cwd, "README.md"), "read during generation");
     let controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -136,7 +211,7 @@ for (const recovery of [false, true]) {
               }),
             ]),
           );
-          if (recovery)
+          if (outcome === "recovered")
             expect(JSON.stringify(requests.at(-1)?.input)).toContain("before this tool was executed");
           return new Response(`data: ${JSON.stringify(terminal([text]))}\n\n`, {
             headers: { "content-type": "text/event-stream" },
@@ -168,11 +243,18 @@ for (const recovery of [false, true]) {
     });
     const closed = deferred(),
       ended = deferred(),
-      writeClosed = deferred();
+      writeClosed = deferred(),
+      partialStarted = deferred();
     let reads = 0;
     session.subscribe((event) => {
       if (event.type === "message_update" && event.assistantMessageEvent.type === "toolcall_end")
         closed.resolve();
+      if (
+        event.type === "message_update" &&
+        event.assistantMessageEvent.type === "toolcall_delta" &&
+        event.assistantMessageEvent.delta === '{"path":'
+      )
+        partialStarted.resolve();
       if (
         event.type === "message_update" &&
         event.assistantMessageEvent.type === "toolcall_end" &&
@@ -205,10 +287,21 @@ for (const recovery of [false, true]) {
           isError: false,
         },
       });
-      if (recovery) {
+      if (outcome !== "completed") {
         send({ type: "response.output_item.done", item: write });
         await writeClosed.promise;
-        controller.error(Object.assign(new Error("network error: connection reset"), { code: "ECONNRESET" }));
+        if (outcome === "steered") {
+          send({
+            type: "response.output_item.added",
+            item: { ...write, id: "fc_partial", call_id: "partial", arguments: "", status: "in_progress" },
+          });
+          send({ type: "response.function_call_arguments.delta", item_id: "fc_partial", delta: '{"path":' });
+          await partialStarted.promise;
+          expect(session.steer("change direction")).toBe(true);
+        } else
+          controller.error(
+            Object.assign(new Error("network error: connection reset"), { code: "ECONNRESET" }),
+          );
       } else {
         send(terminal([call]));
         controller.close();
@@ -219,8 +312,27 @@ for (const recovery of [false, true]) {
       expect(session.messages.at(-1)).toMatchObject({ content: [{ text: "finished" }] });
       const reopened = SessionManager.open(manager.getSessionFile() as string);
       expect(reopened.buildSessionContext().messages.filter((m) => m.role === "toolResult")).toHaveLength(
-        recovery ? 2 : 1,
+        outcome === "completed" ? 1 : 2,
       );
+      if (outcome === "steered") {
+        const input = requests[1].input;
+        expect(JSON.stringify(input)).not.toContain("fc_partial");
+        expect(input).toMatchObject(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "function_call_output",
+              call_id: "write",
+              output: expect.stringContaining("not executed"),
+            }),
+          ]),
+        );
+        expect(reopened.buildSessionContext().messages.slice(-4)).toMatchObject([
+          { role: "toolResult", toolCallId: "read|fc_read", isError: false },
+          { role: "toolResult", toolCallId: "write|fc_write", isError: true },
+          { role: "user", content: "change direction" },
+          { role: "assistant", stopReason: "stop" },
+        ]);
+      }
       await expect(access(join(cwd, "never.txt"))).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       session.abort();

@@ -129,7 +129,7 @@ it.each([false, true])("stop wins over a just-released retry backoff (pending gu
     const running = session.prompt("retry");
     await backoff.promise;
     if (guide) expect(session.steer("cancel me", { inputId: "guide" })).toBe(true);
-    expect(session.retryModelRequest()).toBe(true);
+    expect(session.retryModelRequest()).toBe(!guide);
     // The backoff has resolved, but its continuation has not resumed yet.
     await Promise.all([session.abort(), running]);
     expect(requests).toBe(1);
@@ -140,6 +140,46 @@ it.each([false, true])("stop wins over a just-released retry backoff (pending gu
     expect(requests).toBe(2);
     expect(session.messages.some((m) => m.role === "user" && m.inputId === "guide")).toBe(false);
     expect(session.messages.at(-1)).toMatchObject({ content: [{ text: "next run" }] });
+  } finally {
+    session.dispose();
+  }
+});
+
+it("a guide wakes retry backoff and reaches the next request without advancing the timer", async () => {
+  const cwd = await directory();
+  const runtime = await ModelRuntime.create();
+  const contexts: TranscriptContext[] = [];
+  runtime.registerProvider("fake", {
+    models: [fakeConfig("")],
+    streamSimple(model, context) {
+      contexts.push(context);
+      const stream = createAssistantMessageEventStream();
+      if (contexts.length === 1)
+        stream.end({ ...emptyAssistant(model), stopReason: "error", errorMessage: "network error" });
+      else stream.end({ ...emptyAssistant(model), content: [{ type: "text", text: "recovered" }] });
+      return stream;
+    },
+  });
+  const { session } = await createAgentSession({
+    cwd,
+    modelRuntime: runtime,
+    sessionManager: SessionManager.inMemory(cwd),
+    resourceLoader: new StaticResourceLoader(),
+    settingsManager: SettingsManager.inMemory({ retry: { baseDelayMs: 60_000 } }),
+  });
+  const backoff = Promise.withResolvers<void>();
+  session.subscribe((event) => {
+    if (event.type === "model_retry" && event.status) backoff.resolve();
+  });
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const run = session.prompt("initial");
+    await backoff.promise;
+    expect(session.steer("new instruction")).toBe(true);
+    await run;
+    expect(contexts).toHaveLength(2);
+    expect(contexts[1].messages.at(-1)).toMatchObject({ role: "user", content: "new instruction" });
+    expect(session.messages.at(-1)).toMatchObject({ content: [{ text: "recovered" }] });
   } finally {
     session.dispose();
   }
@@ -194,7 +234,7 @@ it("stop when reactive compaction finishes prevents its continuation", async () 
   }
 });
 
-it("includes a pending guide when retrying a stalled model request without replaying a completed write", async () => {
+it("guidance interrupts a stalled request without a retry or replaying a completed write", async () => {
   const cwd = await directory();
   const runtime = await ModelRuntime.create();
   const contexts: TranscriptContext[] = [];
@@ -242,21 +282,19 @@ it("includes a pending guide when retrying a stalled model request without repla
         userGuide: { text: "use this revised requirement", attachments: [], fileReferences: [] },
       }),
     ).toBe(true);
-    expect(session.retryModelRequest()).toBe(true);
     expect(session.retryModelRequest()).toBe(false);
-    expect(retries.at(-1)?.origin).toBe("manual");
-    await vi.advanceTimersByTimeAsync(1_001);
+    expect(signals[1].reason).toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(contexts).toHaveLength(3);
     await running;
     expect(writes).toBe(1);
     expect(await readFile(join(cwd, "once.txt"), "utf8")).toBe("once");
     expect(contexts[2].messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
-    expect(contexts).toHaveLength(3);
     expect(contexts[2].messages.filter((message) => message.role === "user").at(-1)).toMatchObject({
       content: expect.stringContaining("use this revised requirement"),
       inputId: "retry-guide",
     });
-    expect(signals[1].reason).toMatchObject({ code: "MODEL_REQUEST_RETRY" });
-    expect(retries.every((status) => status.origin === "manual")).toBe(true);
+    expect(retries).toEqual([]);
     expect(session.messages.at(-1)).toMatchObject({ content: [{ text: "recovered" }] });
     expect(session.retryModelRequest()).toBe(false);
   } finally {

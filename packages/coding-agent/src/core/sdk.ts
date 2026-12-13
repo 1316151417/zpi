@@ -177,6 +177,7 @@ export async function createAgentSession(
     thinkingLevel: session.thinkingLevel,
     sessionManager: manager,
     signal,
+    steeringSignal: session.steeringSignal,
     isIdle: () => session.isIdle,
     getSystemPrompt: () => session.systemPrompt,
     getToolNames: () => session.state.tools.map((tool) => tool.name),

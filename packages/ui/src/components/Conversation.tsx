@@ -462,6 +462,36 @@ function isPendingGuide(item: QueuedInput): boolean {
   return item.delivery === "guide" && item.state === "dispatching";
 }
 
+function MessageAttachments({
+  selections,
+  attachments,
+  context,
+  sessionId,
+  onFile,
+}: {
+  selections: ReturnType<typeof parseSelectionPrompt>["selections"];
+  attachments: RunView["attachments"];
+  context?: ComposerContext;
+  sessionId?: string;
+  onFile?: FileOpenHandler;
+}) {
+  return (
+    <div className="message-images">
+      <SelectionReferenceChip references={selections} onFile={onFile} />
+      {context &&
+        sessionId &&
+        attachments?.map((image) => (
+          <AttachmentPreview
+            key={image.id}
+            sessionId={sessionId}
+            image={image}
+            read={context.readAttachment}
+          />
+        ))}
+    </div>
+  );
+}
+
 function GuideMessage({
   guide,
   runId,
@@ -483,17 +513,13 @@ function GuideMessage({
   const key = `${runId}:guide:${guide.id}`;
   return (
     <div className="user-message-row guide-message" data-guide-id={guide.id} data-query-key={key}>
-      <SelectionReferenceChip references={parsed.selections} onFile={onFile} />
-      {context &&
-        sessionId &&
-        guide.attachments.map((attachment) => (
-          <AttachmentPreview
-            key={attachment.id}
-            sessionId={sessionId}
-            image={attachment}
-            read={context.readAttachment}
-          />
-        ))}
+      <MessageAttachments
+        selections={parsed.selections}
+        attachments={guide.attachments}
+        context={context}
+        sessionId={sessionId}
+        onFile={onFile}
+      />
       <div className="user-message">
         <UserMessageBody text={guide.text}>
           <div
@@ -740,19 +766,13 @@ export const RunGroup = memo(function RunGroup({
               />
             ) : (
               <>
-                <div className="message-images">
-                  <SelectionReferenceChip references={parsedUser.selections} onFile={onFile} />
-                  {context &&
-                    sessionId &&
-                    run.attachments?.map((image) => (
-                      <AttachmentPreview
-                        key={image.id}
-                        sessionId={sessionId}
-                        image={image}
-                        read={context.readAttachment}
-                      />
-                    ))}
-                </div>
+                <MessageAttachments
+                  selections={parsedUser.selections}
+                  attachments={run.attachments}
+                  context={context}
+                  sessionId={sessionId}
+                  onFile={onFile}
+                />
                 <div className="user-message">
                   <UserMessageBody key={run.runId} text={run.userMessage}>
                     <div

@@ -29,6 +29,7 @@ export class Agent {
         "streamingToolExecution",
         "prepareNextTurnWithContext",
         "getSteeringMessages",
+        "getSteeringSignal",
         "getRequestSelection",
         "getPendingMessages",
         "beforeStop",

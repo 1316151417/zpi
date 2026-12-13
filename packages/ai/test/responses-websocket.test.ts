@@ -756,6 +756,55 @@ function agentSession(f: Awaited<ReturnType<typeof fixture>>) {
   return session;
 }
 
+it("steers a streaming final answer without waiting for completion or replaying its partial text", async () => {
+  let generations = 0;
+  const f = await fixture(({ socket, body }) => {
+    if (body.generate === false) socket.send(JSON.stringify(completed("warmup", [])));
+    else if (++generations === 1) {
+      socket.send(JSON.stringify({ type: "response.created", response: { id: "first", model: "fake" } }));
+      socket.send(
+        JSON.stringify({
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { ...text(""), phase: "final_answer", status: "in_progress", content: [] },
+        }),
+      );
+      socket.send(
+        JSON.stringify({
+          type: "response.output_text.delta",
+          item_id: "msg",
+          content_index: 0,
+          delta: "unfinished answer",
+        }),
+      );
+    } else socket.send(JSON.stringify(completed("follow-up")));
+  });
+  const session = agentSession(f);
+  const started = deferred();
+  session.subscribe((event) => {
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta")
+      started.resolve();
+  });
+  const running = session.prompt("original request");
+  await started.promise;
+  expect(
+    session.steer("revised request", {
+      fromInbox: true,
+      userGuide: { text: "revised request", attachments: [], fileReferences: [] },
+    }),
+  ).toBe(true);
+  await running;
+  const requests = f.requests.filter((request) => request.body.generate !== false);
+  expect(requests).toHaveLength(2);
+  expect(JSON.stringify(requests[1].body.input)).toContain("revised request");
+  expect(JSON.stringify(requests[1].body.input)).not.toContain("unfinished answer");
+  expect(session.messages.filter((message) => message.role === "assistant")).toMatchObject([
+    { steered: true, content: [{ text: "unfinished answer" }] },
+    { stopReason: "stop", content: [{ text: "hello" }] },
+  ]);
+  expect(f.httpCalls()).toBe(0);
+});
+
 it.each(["commentary", "final_answer"] as const)(
   "queues mail without interrupting a response ending in %s and reuses its socket",
   async (phase) => {

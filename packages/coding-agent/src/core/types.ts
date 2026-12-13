@@ -46,6 +46,8 @@ export interface ToolContext {
   sessionManager: SessionManager;
   thinkingLevel?: ThinkingLevel;
   signal?: AbortSignal;
+  /** A foreground wait may yield to guidance. Running operations keep their normal cancellation signal. */
+  steeringSignal?: AbortSignal;
   isIdle(): boolean;
   getSystemPrompt(): string;
   getToolNames?(): string[];
