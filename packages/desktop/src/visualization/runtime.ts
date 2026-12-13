@@ -7,7 +7,9 @@ if (!root) throw new Error("Missing visualization root");
 
 let finalized = false;
 let previousPreview: string | undefined;
-let sendAction: ((action: string | ArrayBuffer, options?: StructuredSerializeOptions) => void) | undefined;
+let sendAction:
+  | ((action: string | ArrayBuffer | File, options?: StructuredSerializeOptions) => void)
+  | undefined;
 let previousSize: { height: number; viewport: number; width: number } | undefined;
 let reportedHeight = 0;
 const measure = () => {
@@ -157,6 +159,20 @@ function acknowledge(event: Event) {
 }
 window.addEventListener("pointerdown", acknowledge, true);
 window.addEventListener("keydown", acknowledge, true);
+// Chromium keeps a native drag inside this sandboxed frame. Hand the original
+// File to the host, which alone can determine where the user releases the mouse.
+window.addEventListener(
+  "dragstart",
+  (event) => {
+    if (!event.isTrusted || !finalized || root.inert || !sendAction) return;
+    const image = widgetImageAt(event);
+    const file = event.dataTransfer?.files[0];
+    if (!(image instanceof HTMLImageElement) || !file?.type.startsWith("image/")) return;
+    event.preventDefault();
+    sendAction(file);
+  },
+  true,
+);
 window.addEventListener(
   "contextmenu",
   (event) => {

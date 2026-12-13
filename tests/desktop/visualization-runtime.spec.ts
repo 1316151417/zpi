@@ -11,6 +11,7 @@ import { expect, test } from "../helpers/test.ts";
 async function withWidgets(
   widgets: string[],
   inspect: (page: Page, app: ElectronApplication) => Promise<void>,
+  expectedRequests = 2,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "zpi-widget-runtime-"));
   const project = join(dir, "project");
@@ -44,7 +45,8 @@ async function withWidgets(
     await page.getByLabel("发送", { exact: true }).click();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     await inspect(page, app);
-    expect(server.requests).toHaveLength(2);
+    expect(server.requests).toHaveLength(expectedRequests);
+    return server.requests;
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
@@ -339,6 +341,100 @@ test("a responsive SVG can update its own container height during resize and sta
       await expect(widget.getByRole("button")).toHaveText("已更新");
     },
   );
+});
+
+test("dragging a widget image to the composer attaches only that image and preserves clicks", async () => {
+  const png = await sharp({ create: { width: 48, height: 24, channels: 3, background: "red" } })
+    .png()
+    .toBuffer();
+  const src = `data:image/png;base64,${png.toString("base64")}`;
+  const webp = await sharp({ create: { width: 72, height: 48, channels: 3, background: "blue" } })
+    .webp()
+    .toBuffer();
+  const secondSrc = `data:image/webp;base64,${webp.toString("base64")}`;
+  const requests = await withWidgets(
+    [
+      `<button><img width="96" alt="原图" src="${src}"></button>` +
+        `<button><img width="72" alt="第二张" src="${secondSrc}"></button><output>0</output>` +
+        '<script>document.querySelector("button").onclick=()=>document.querySelector("output").value++</script>',
+    ],
+    async (page) => {
+      const widget = page.getByTestId("visualization-card").frameLocator("iframe");
+      await expect(widget.locator("main")).toHaveJSProperty("inert", false);
+      const image = widget.getByRole("img", { name: "原图" });
+      const editor = page.getByLabel("消息", { exact: true });
+      const attachment = page.locator(".composer .image-chip img");
+      const overlay = page.locator(".composer-drop-overlay");
+      await page.evaluate(async () => {
+        const settings = await window.zpi.getSettings();
+        if (!settings.ok) throw Error(settings.error.message);
+        const { id, name, baseUrl, models } = settings.value.providers[0];
+        const result = await window.zpi.saveProvider({
+          id,
+          name,
+          baseUrl,
+          apiKey: "local-test-key",
+          models: models.map((model) => ({ ...model, input: ["text", "image"] })),
+        });
+        if (!result.ok) throw Error(result.error.message);
+      });
+      await editor.fill("保留草稿");
+      await image.evaluate((el) => {
+        const dataTransfer = new DataTransfer();
+        const file = new File(["ignored"], "ignored.png", { type: "image/png" });
+        dataTransfer.items.add(file);
+        el.dispatchEvent(new DragEvent("dragstart", { dataTransfer, bubbles: true }));
+        window.parent.postMessage(file, "*");
+      });
+      await image.click();
+      await expect(widget.locator("output")).toHaveText("1");
+      await expect(page.locator(".widget-image-drag")).toHaveCount(0);
+      const drag = async (source = image) => {
+        const from = await source.boundingBox();
+        const to = await editor.boundingBox();
+        if (!from || !to) throw new Error("Expected a visible widget and composer");
+        await page.mouse.move(from.x + 12, from.y + 12);
+        await page.mouse.down();
+        await page.mouse.move(from.x + 24, from.y + 24, { steps: 2 });
+        await page.mouse.move(to.x + 40, to.y + 12, { steps: 8 });
+        await expect(overlay).toBeVisible();
+      };
+      await drag();
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await expect(overlay).toHaveCount(0);
+      await expect(attachment).toHaveCount(0);
+      await drag();
+      await page.mouse.move(50, 200);
+      await page.mouse.up();
+      await expect(overlay).toHaveCount(0);
+      await expect(attachment).toHaveCount(0);
+      await drag();
+      await page.mouse.up();
+      await expect(attachment).toHaveAttribute("src", src);
+      await expect(overlay).toHaveCount(0);
+      await expect(editor.locator("img")).toHaveCount(0);
+      await expect(editor).toHaveText("保留草稿");
+      await expect(widget.locator("output")).toHaveText("1");
+      await page.locator(".composer .image-chip .chip-remove").click();
+      await expect(attachment).toHaveCount(0);
+      await image.click();
+      await expect(widget.locator("output")).toHaveText("2");
+      await drag(widget.getByRole("img", { name: "第二张" }));
+      await page.mouse.up();
+      await expect(attachment).toHaveAttribute("src", secondSrc);
+      await editor.press("Enter");
+      await expect(page.getByTestId("run")).toHaveCount(2);
+      await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
+      await expect(attachment).toHaveCount(0);
+    },
+    3,
+  );
+  const messages = requests[2].messages;
+  expect(Array.isArray(messages) && messages.at(-1)).toMatchObject({
+    role: "user",
+    content: expect.arrayContaining([expect.objectContaining({ type: "image_url" })]),
+  });
 });
 
 test("copies the current widget image, canvas or styled SVG only through the image menu", async () => {

@@ -313,6 +313,24 @@
   width: 100%;
   border: 0;
 }
+.widget-image-drag {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-popover);
+  overflow: hidden;
+  cursor: grabbing;
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+.widget-image-drag img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 80px;
+  max-height: 80px;
+  pointer-events: none;
+  opacity: 0.75;
+}
 .visualization-card p.visualization-status {
   margin: 0;
   padding-block: 4px;

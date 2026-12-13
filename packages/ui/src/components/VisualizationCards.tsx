@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { RunView, VisualizationDraft } from "../types.ts";
+import { startWidgetImageDrag } from "./attachment-drag.ts";
 import { isVisualizationBlock, visualizationToolPreview } from "./tool-input-preview.ts";
 import type { ToolView } from "./tool-presentation.ts";
 import type { VisualizationItem } from "./visualization-layout.ts";
@@ -138,11 +139,19 @@ const VisualizationFrame = memo(function VisualizationFrame({
     const element = frame.current;
     if (!ready || !element?.contentWindow) return;
     const { port1, port2 } = new MessageChannel();
+    let drag: AbortController | undefined;
     port1.onmessage = (event: MessageEvent<unknown>) => {
-      if (element.isConnected && element.checkVisibility()) handleAction(event.data);
+      if (!element.isConnected || !element.checkVisibility()) return;
+      if (event.data instanceof File) {
+        drag?.abort();
+        drag = startWidgetImageDrag(event.data);
+      } else handleAction(event.data);
     };
     element.contentWindow.postMessage({ type: "zpi:widget:action-channel" }, "*", [port2]);
-    return () => port1.close();
+    return () => {
+      drag?.abort();
+      port1.close();
+    };
   }, [ready]);
   useEffect(() => {
     if (!ready) return;
