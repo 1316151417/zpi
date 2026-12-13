@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ConversationSelection } from "../conversation-selections.ts";
 import type { FileLocation } from "../link-target.ts";
 import { draftReferenceWarningPrefix, userErrorMessage } from "../user-error.ts";
+import { endImageDrag, startImageDrag } from "./attachment-drag.ts";
 import { EditorHistory } from "./editor-history.ts";
 import { FileIcon } from "./Reference.tsx";
 export interface ComposerDraft {
@@ -254,7 +255,13 @@ export function ImagePreview({
     >
       <button type="button" aria-label={`预览 ${image.name}`} onClick={() => setExpanded(true)}>
         {src ? (
-          <img src={src} alt={image.name} data-zpi-copy-image="" />
+          <img
+            src={src}
+            alt={image.name}
+            data-zpi-copy-image=""
+            onDragStart={(event) => startImageDrag(event, image.name)}
+            onDragEnd={endImageDrag}
+          />
         ) : (
           <span>{error || "加载图片…"}</span>
         )}

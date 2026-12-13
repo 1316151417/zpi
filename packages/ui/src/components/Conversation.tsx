@@ -74,6 +74,7 @@ import { attachmentLimitMessage, userErrorMessage } from "../user-error.ts";
 import { AnswerSources } from "./AnswerSources.tsx";
 import { AssistantTurnPreviews, usePreviewAutoOpen } from "./AssistantPreviewCards.tsx";
 import { collectAnswerSources } from "./answer-sources.ts";
+import { droppedFiles, filesFromItems, hasAttachmentDrag } from "./attachment-drag.ts";
 import { ChangedFiles } from "./ChangedFiles.tsx";
 import { CompactionDivider } from "./CompactionDivider.tsx";
 import { ConversationHistory, historyChunkForRun, historyWindowThreshold } from "./ConversationHistory.tsx";
@@ -2502,7 +2503,7 @@ export function ChatComposer({
         ref={root}
         aria-label="输入消息"
         onDragEnter={(event) => {
-          if (!context || editing || !event.dataTransfer.types.includes("Files")) return;
+          if (!context || editing || !hasAttachmentDrag(event.dataTransfer)) return;
           event.preventDefault();
           dragDepth.current += 1;
           setDraggingFiles(true);
@@ -2513,19 +2514,28 @@ export function ChatComposer({
         }}
         onDragOver={(event) => {
           if (
-            context &&
-            (event.dataTransfer.types.includes("Files") ||
-              event.dataTransfer.types.includes("application/x-zpi-workspace-file"))
+            !hasAttachmentDrag(event.dataTransfer) &&
+            !event.dataTransfer.types.includes("application/x-zpi-workspace-file")
           )
-            event.preventDefault();
+            return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = context && !editing ? "copy" : "none";
         }}
         onDrop={(event) => {
           dragDepth.current = 0;
           setDraggingFiles(false);
+          const data = event.dataTransfer;
+          const workspaceFile = data.getData("application/x-zpi-workspace-file");
+          const files = droppedFiles(data);
+          if (!workspaceFile && !files.length) {
+            // By the time beforeinput fires Chromium has moved the caret. Block HTML images
+            // here because the editor's text offsets cannot represent or delete them.
+            if (hasAttachmentDrag(data) || /<img\b/i.test(data.getData("text/html"))) event.preventDefault();
+            return;
+          }
+          event.preventDefault();
           if (!context || editing) return;
-          const workspaceFile = event.dataTransfer.getData("application/x-zpi-workspace-file");
           if (workspaceFile) {
-            event.preventDefault();
             try {
               const file = JSON.parse(workspaceFile);
               if (
@@ -2544,9 +2554,6 @@ export function ChatComposer({
             }
             return;
           }
-          const files = Array.from(event.dataTransfer.files);
-          if (!files.length) return;
-          event.preventDefault();
           setFileQuery(undefined);
           setInputQuery(undefined);
           const id = sessionId;
@@ -2799,10 +2806,7 @@ export function ChatComposer({
           placeholder={busy ? "继续输入以排队后续修改" : sentMessages.length ? "提出后续修改要求" : undefined}
           onPaste={(e) => {
             if (!context) return;
-            const images = Array.from(e.clipboardData.items)
-              .filter((item) => item.kind === "file")
-              .map((item) => item.getAsFile())
-              .filter((f): f is File => Boolean(f));
+            const images = filesFromItems(e.clipboardData.items);
             if (!images.length) return;
             e.preventDefault();
             const text = e.clipboardData.getData("text/plain");

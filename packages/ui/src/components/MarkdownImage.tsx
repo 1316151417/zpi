@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import { useEffect, useRef, useState } from "react";
 import type { ExtraProps } from "streamdown";
 import { resolveLinkTarget } from "../link-target.ts";
+import { endImageDrag, startImageDrag } from "./attachment-drag.ts";
 import { MarkdownPreview, useMarkdown } from "./MarkdownActions.tsx";
 
 export function MarkdownImage({ src, alt = "图片预览", node }: ComponentProps<"img"> & ExtraProps) {
@@ -88,7 +89,8 @@ export function MarkdownImage({ src, alt = "图片预览", node }: ComponentProp
             src={display}
             alt={alt}
             loading="lazy"
-            draggable={false}
+            onDragStart={(event) => startImageDrag(event, path?.split("/").at(-1))}
+            onDragEnd={endImageDrag}
             data-streamdown="image"
             data-zpi-copy-image=""
             onLoad={() => setStatus({ src: display })}

@@ -344,6 +344,107 @@ test("submit failures stay with the draft instead of the window overlay", async 
   }
 });
 
+test("dragged conversation images become removable attachments and keep the editor text-only", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-composer-image-drop-"));
+  const project = join(dir, "project");
+  await mkdir(project);
+  const image = join(project, "source.png");
+  await sharp({ create: { width: 72, height: 72, channels: 3, background: "white" } })
+    .png()
+    .toFile(image);
+  await sharp({ create: { width: 72, height: 72, channels: 3, background: "black" } })
+    .png()
+    .toFile(join(project, "reply.png"));
+  const server = await fakeServer((_, response) => {
+    send(response, chunk({ content: "![图片](./reply.png)" }));
+    done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, project, url: server.url, images: [image] });
+    const page = await app.firstWindow();
+    await page.evaluate(async () => {
+      const settings = await window.zpi.getSettings();
+      if (!settings.ok) throw Error(settings.error.message);
+      const { id, name, baseUrl, models } = settings.value.providers[0];
+      const result = await window.zpi.saveProvider({
+        id,
+        name,
+        baseUrl,
+        apiKey: "local-test-key",
+        models: models.map((model) => ({ ...model, input: ["text", "image"] })),
+      });
+      if (!result.ok) throw Error(result.error.message);
+    });
+    await addProjectDraft(page);
+    const editor = page.getByLabel("消息", { exact: true });
+    await page.getByLabel("添加上下文", { exact: true }).click();
+    await page.getByRole("option", { name: "附件", exact: true }).click();
+    await expect(page.locator(".composer .image-chip img")).toHaveCount(1);
+    await editor.fill("发送图片");
+    await editor.press("Enter");
+    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
+    const source = page.locator(".user-message-row .image-chip img");
+    const reply = page.getByTestId("run").getByRole("img", { name: "图片", exact: true });
+    const attached = page.locator(".composer .image-chip img");
+    await editor.fill("保留草稿");
+    const src = await source.evaluate((image: HTMLImageElement) => image.src);
+
+    // A drop without the app's dragstart handler must not leave an undeletable image in the editor.
+    const bounds = await editor.boundingBox();
+    if (!bounds) throw new Error("Expected a visible editor");
+    const cdp = await page.context().newCDPSession(page);
+    const items = [
+      { mimeType: "text/uri-list", data: src },
+      { mimeType: "text/html", data: `<img src="${src}">` },
+    ];
+    for (const type of ["dragEnter", "dragOver", "drop"] as const)
+      await cdp.send("Input.dispatchDragEvent", {
+        type,
+        x: bounds.x + 10,
+        y: bounds.y + 10,
+        data: { items, dragOperationsMask: 1 },
+      });
+    await cdp.detach();
+    await expect(editor.locator("img")).toHaveCount(0);
+    await expect(editor).toHaveText("保留草稿");
+
+    await source.dragTo(editor);
+    await expect(attached).toHaveAttribute("src", src);
+    await expect(editor.locator("img")).toHaveCount(0);
+    await expect(editor).toHaveText("保留草稿");
+    await expect(page.locator(".composer-drop-overlay")).toHaveCount(0);
+    await page.getByRole("button", { name: "移除 source.png", exact: true }).click();
+    await expect(attached).toHaveCount(0);
+    await expect(source).toBeVisible();
+    await editor.press("Backspace");
+    await expect(editor).toHaveText("保留草");
+
+    await reply.dragTo(editor);
+    await expect(attached).toHaveAttribute(
+      "src",
+      await reply.evaluate((image: HTMLImageElement) => image.src),
+    );
+    await expect(attached).toHaveAttribute("alt", "reply.png");
+    await expect(editor.locator("img")).toHaveCount(0);
+    await editor.press("Enter");
+    await expect(page.locator(".user-message-row .image-chip img")).toHaveCount(2);
+    await expect(attached).toHaveCount(0);
+    await expect.poll(() => server.requests.length).toBe(2);
+    const messages = server.requests[1].messages;
+    expect(Array.isArray(messages) && messages.at(-1)).toMatchObject({
+      role: "user",
+      content: expect.arrayContaining([expect.objectContaining({ type: "image_url" })]),
+    });
+  } finally {
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
 test("mixed file attachments work through picker, paste and drop, and file mentions share the text line", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-composer-files-"));
   const project = join(dir, "project");
