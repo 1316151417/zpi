@@ -125,6 +125,7 @@ export interface InterfacePreferences {
   interactionBehavior: InteractionBehavior;
   theme: "system" | "light" | "dark";
   fontSize: number;
+  keepAwakeWhileRunning: boolean;
   showSendButton: boolean;
   showContextUsage: boolean;
   showModelPerformance: boolean;
@@ -442,6 +443,9 @@ export interface DesktopBridge {
   getSkillSettings(): Promise<Result<SkillSettings>>;
   readSkill(path: string): Promise<Result<string>>;
   setSkillEnabled(path: string, enabled: boolean): Promise<Result<PublicSettings>>;
+  automations(
+    request: import("./automations.ts").AutomationRequest,
+  ): Promise<Result<import("./automations.ts").AutomationSnapshot>>;
   listProjects(): Promise<Result<ProjectRecord[]>>;
   addProject(sessionId: string | null): Promise<Result<ProjectRecord | null>>;
   removeProject(id: string): Promise<Result<void>>;
@@ -609,6 +613,7 @@ export const methods = [
   "getSkillSettings",
   "readSkill",
   "setSkillEnabled",
+  "automations",
   "listProjects",
   "addProject",
   "removeProject",

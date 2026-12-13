@@ -21,6 +21,7 @@ import {
   nativeTheme,
   net,
   powerMonitor,
+  powerSaveBlocker,
   protocol,
   safeStorage,
   screen,
@@ -251,6 +252,17 @@ async function launch(): Promise<void> {
     productRoot,
   );
   await host.init();
+  // ZCode holds this desktop-wide, including the idle interval between scheduled runs.
+  let blocker: number | undefined;
+  function keepAwake(enabled: boolean) {
+    if (enabled && blocker === undefined) blocker = powerSaveBlocker.start("prevent-app-suspension");
+    if (!enabled && blocker !== undefined) {
+      powerSaveBlocker.stop(blocker);
+      blocker = undefined;
+    }
+  }
+  keepAwake(settings.get().interface.keepAwakeWhileRunning);
+  app.once("will-quit", () => keepAwake(false));
   const display = screen.getPrimaryDisplay().workAreaSize;
   // 非 macOS 的默认菜单直接显示在窗口顶栏，与 ZCode 的无菜单界面不符，整体移除。
   if (testMode || process.platform !== "darwin") Menu.setApplicationMenu(null);
@@ -623,6 +635,7 @@ async function launch(): Promise<void> {
         getSkillSettings: 0,
         readSkill: 1,
         setSkillEnabled: 2,
+        automations: 1,
         listProjects: 0,
         addProject: 1,
         removeProject: 1,
@@ -1129,6 +1142,20 @@ async function launch(): Promise<void> {
           break;
         }
 
+        case "automations":
+          value = host.automations.request(
+            object(0, [
+              "action",
+              "history",
+              "page",
+              "id",
+              "input",
+              "runId",
+              "replaceSchedule",
+              "run",
+            ]) as unknown as import("../shared/automations.ts").AutomationRequest,
+          );
+          break;
         case "listProjects":
           value = host.listProjects();
           break;
@@ -1221,13 +1248,14 @@ async function launch(): Promise<void> {
           shortcutModifier.reset();
           shortcuts.setCapture(args[0] as boolean);
           break;
-        case "updatePreferences":
+        case "updatePreferences": {
           value = settings.updatePreferences(
             object(0, [
               "theme",
               "fontSize",
               "codePreview",
               "interactionBehavior",
+              "keepAwakeWhileRunning",
               "showSendButton",
               "showContextUsage",
               "showModelPerformance",
@@ -1242,8 +1270,11 @@ async function launch(): Promise<void> {
               "tasksCollapsed",
             ]) as Partial<InterfacePreferences>,
           );
-          nativeTheme.themeSource = settings.get().interface.theme;
+          const preferences = settings.get().interface;
+          nativeTheme.themeSource = preferences.theme;
+          keepAwake(preferences.keepAwakeWhileRunning);
           break;
+        }
         case "setSessionSelection":
           value = await host.setSessionSelection(
             string(0),
@@ -1537,6 +1568,9 @@ async function launch(): Promise<void> {
   app.on("activate", showWindow);
   app.on("second-instance", showWindow);
   app.on("will-quit", () => shortcuts.dispose());
+  host.automations.start();
+  powerMonitor.on("resume", host.automations.tick);
+  app.once("will-quit", () => powerMonitor.removeListener("resume", host.automations.tick));
   await loadRenderer(window, rendererUrl);
   if (shortcutStartupError && !testMode && !ending)
     void dialog.showMessageBox(window, {

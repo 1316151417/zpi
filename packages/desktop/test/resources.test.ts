@@ -235,5 +235,9 @@ test("prompt snapshots survive live skill settings and restart; the read-only pr
     "show_widget",
     "TaskOutput",
     "TaskStop",
+    "CronCreate",
+    "CronList",
+    "CronUpdate",
+    "CronDelete",
   ]);
 });

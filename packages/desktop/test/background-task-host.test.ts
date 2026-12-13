@@ -54,6 +54,10 @@ test("desktop Bash and shared controls work with subagents disabled; services ou
     "show_widget",
     "TaskOutput",
     "TaskStop",
+    "CronCreate",
+    "CronList",
+    "CronUpdate",
+    "CronDelete",
   ]);
   const controls = new TaskControls([f.host.plugins.background.taskBackend()]).tools(f.session.id);
   const session = f.host.sessions.get(f.session.id);

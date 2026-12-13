@@ -183,7 +183,7 @@ export class SettingsStore {
         const previousBehavior: unknown = raw.interface?.interactionBehavior;
         if (previousBehavior === "queue") raw.interface.interactionBehavior = "immediate";
         if (isJsonObject(raw.interface)) {
-          for (const key of ["showTaskUpdateTime", "showSearchButton"] as const) {
+          for (const key of ["showTaskUpdateTime", "showSearchButton", "keepAwakeWhileRunning"] as const) {
             if (!Object.hasOwn(raw.interface, key)) raw.interface[key] = defaultStoredPreferences[key];
           }
         }
@@ -701,6 +701,7 @@ export class SettingsStore {
       throw new Error("configuration: 无效代码预览设置");
     if (
       [
+        prefs.keepAwakeWhileRunning,
         prefs.showSendButton,
         prefs.showContextUsage,
         prefs.showModelPerformance,

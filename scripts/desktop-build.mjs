@@ -31,6 +31,7 @@ export const mainBuild = {
     "yaml",
     "diff",
     "ignore",
+    "croner",
     "bmp-js",
   ],
   external: ["electron", "node-pty", "sharp"],

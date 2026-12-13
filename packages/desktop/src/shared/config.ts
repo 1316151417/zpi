@@ -64,6 +64,7 @@ export const defaultPreferences: InterfacePreferences = {
   interactionBehavior: "immediate",
   theme: "system",
   fontSize: 14,
+  keepAwakeWhileRunning: false,
   showSendButton: false,
   showContextUsage: false,
   showModelPerformance: false,

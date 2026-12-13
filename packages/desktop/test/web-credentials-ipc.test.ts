@@ -15,6 +15,7 @@ const fake = vi.hoisted(() => {
   };
   return {
     window: { webContents, on: vi.fn() },
+    blocker: { start: vi.fn(() => 17), stop: vi.fn() },
     handle: vi.fn(),
     fetch: vi.fn(() => {
       throw new Error("Network is forbidden in credential reveal tests");
@@ -55,6 +56,7 @@ vi.mock("electron", () => ({
   net: { fetch: fake.fetch },
   safeStorage: {},
   powerMonitor: new EventEmitter(),
+  powerSaveBlocker: fake.blocker,
   protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
   systemPreferences: { registerDefaults: vi.fn() },
   screen: { getPrimaryDisplay: () => ({ workAreaSize: { width: 1200, height: 800 } }) },
@@ -68,6 +70,7 @@ vi.mock("../src/main/automation.ts", () => ({
 vi.mock("../src/main/storage.ts", () => ({
   SettingsStore: class {
     get = fake.settings.get;
+    updatePreferences = fake.settings.get;
     getWebSearchCredentials = fake.settings.getWebSearchCredentials;
     getProviderCredentials = fake.settings.getProviderCredentials;
   },
@@ -87,6 +90,7 @@ vi.mock("../src/main/error-log.ts", () => ({
 }));
 vi.mock("../src/main/session-host.ts", () => ({
   SessionHost: class {
+    automations = { start: vi.fn(), tick: vi.fn() };
     async init() {}
     onTasksChanged() {}
     setWorkspaceInUse() {}
@@ -216,4 +220,25 @@ test("returns a controlled locked error without credentials, broadcasts or netwo
   });
   expect(fake.window.webContents.send).not.toHaveBeenCalled();
   expect(fake.fetch).not.toHaveBeenCalled();
+});
+
+test("the keep-awake setting acquires one desktop blocker and releases it when switched off", async () => {
+  let enabled = true;
+  fake.settings.get.mockImplementation(() => ({
+    interface: { theme: "light", keepAwakeWhileRunning: enabled },
+    shortcuts: { enabled: false },
+    providers: [],
+  }));
+  try {
+    const update = () => call(authorized, "updatePreferences", [{ keepAwakeWhileRunning: enabled }]);
+    await update();
+    await update();
+    expect(fake.blocker.start).toHaveBeenCalledExactlyOnceWith("prevent-app-suspension");
+    expect(fake.blocker.stop).not.toHaveBeenCalled();
+    enabled = false;
+    await update();
+    expect(fake.blocker.stop).toHaveBeenCalledExactlyOnceWith(17);
+  } finally {
+    fake.settings.get.mockRestore();
+  }
 });

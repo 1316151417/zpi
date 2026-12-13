@@ -36,12 +36,17 @@ test("sidebar headings match ZCode hover states and dimensions; project menu onl
     const taskHeader = page.locator(".sidebar-heading").filter({ hasText: /^任务$/ });
     await expect(page.locator(".topbar-title")).toHaveText("新任务");
     // ZCode Root uses 1.5 for all icons; navigation stays 16px.
-    for (const selector of [".sidebar-global svg", ".sidebar-footer svg"]) {
+    for (const selector of [
+      '.sidebar-global [aria-label="新建任务"] svg',
+      '.sidebar-global [aria-label="自动化"] svg.lucide-calendar-clock',
+      ".sidebar-footer svg",
+    ]) {
       await expect(page.locator(selector)).toHaveCSS("width", "16px");
       await expect(page.locator(selector)).toHaveCSS("stroke-width", "1.5px");
     }
     await expectZCodeSystemFont(page, [
-      ".sidebar-global button",
+      '.sidebar-global [aria-label="新建任务"]',
+      '.sidebar-global [aria-label="自动化"]',
       ".sidebar-footer button",
       ".section-toggle span",
     ]);

@@ -559,6 +559,7 @@ export const RunGroup = memo(function RunGroup({
   readWebSourceIcon = context?.readWebSourceIcon,
   onChanges,
   onLoadToolPatch,
+  renderToolResult,
   onFileAction,
   onCopy,
   onFile,
@@ -582,6 +583,7 @@ export const RunGroup = memo(function RunGroup({
   context?: ComposerContext;
   readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
   onChanges?: (runId: string, path?: string, toolCallId?: string) => void;
+  renderToolResult?: (name: string, output: string) => ReactNode;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
   onCopy?: (text: string) => Promise<void>;
@@ -875,6 +877,12 @@ export const RunGroup = memo(function RunGroup({
             )}
           </div>
         )}
+        {renderToolResult &&
+          process.map((block) => {
+            if (block.type !== "tool" || block.status !== "completed") return null;
+            const content = renderToolResult(block.name, block.output);
+            return content && <Fragment key={block.id}>{content}</Fragment>;
+          })}
         {!open && finding && (
           // Search rendered assistant text independently of the work fold, without mounting hidden tools.
           <div hidden data-find-index>
@@ -1006,6 +1014,7 @@ export function Conversation({
   readWebSourceIcon,
   onChanges,
   onLoadToolPatch,
+  renderToolResult,
   onFileAction,
   onCopy,
   onFile,
@@ -1057,6 +1066,7 @@ export function Conversation({
   context?: ComposerContext;
   readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
   onChanges?: (runId: string, path?: string, toolCallId?: string) => void;
+  renderToolResult?: (name: string, output: string) => ReactNode;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
   onCopy?: (text: string) => Promise<void>;
@@ -1719,6 +1729,7 @@ export function Conversation({
           onRetryModel={onRetryModel}
           onChanges={onChanges}
           onLoadToolPatch={onLoadToolPatch}
+          renderToolResult={renderToolResult}
           onFileAction={onFileAction}
           onCopy={onCopy}
           onFile={onFile}
@@ -1762,6 +1773,7 @@ export function Conversation({
       onRetryModel,
       onChanges,
       onLoadToolPatch,
+      renderToolResult,
       onFileAction,
       onCopy,
       onFile,

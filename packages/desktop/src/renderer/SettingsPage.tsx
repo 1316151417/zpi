@@ -158,7 +158,7 @@ function FontSizeInput({
     </div>
   );
 }
-export function SettingsPage({ onClose }: { onClose: () => void }) {
+export function SettingsPage({ onClose, initialTab }: { onClose: () => void; initialTab?: SettingsTab }) {
   const opener = useRef(document.activeElement);
   const [detail, setDetail] = useState(false);
   const [breadcrumbContainer, setBreadcrumbContainer] = useState<HTMLDivElement | null>(null);
@@ -192,7 +192,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const [keyVisible, setKeyVisible] = useState(false);
   const [credentialRequest, setCredentialRequest] = useState(0);
   const [keyReady, setKeyReady] = useState(!selected);
-  const [tab, setTab] = useState<SettingsTab>(sections[0][0]);
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? sections[0][0]);
   const codePreview = settings?.interface.codePreview ?? defaultCodePreview;
   const title = sections.find(([id]) => id === tab)?.[1];
   const [error, setError] = useState("");
@@ -495,6 +495,23 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
                     </div>
                     <h2>行为</h2>
                     <div className="settings-group">
+                      <div className="settings-row">
+                        <span className="settings-label">
+                          <strong>运行会话时保持电脑唤醒</strong>
+                          <SettingsHelp
+                            label="运行会话时保持电脑唤醒"
+                            text="打开后阻止系统因空闲进入休眠（仍可手动睡眠或合盖休眠）。桌面端全局生效。"
+                          />
+                        </span>
+                        <SettingsSwitch
+                          role="switch"
+                          aria-label="运行会话时保持电脑唤醒"
+                          checked={settings?.interface.keepAwakeWhileRunning ?? false}
+                          onCheckedChange={(keepAwakeWhileRunning) =>
+                            updatePreferences({ keepAwakeWhileRunning })
+                          }
+                        />
+                      </div>
                       <div className="settings-row">
                         <span className="settings-label">
                           <strong>交互行为</strong>

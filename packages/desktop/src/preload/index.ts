@@ -199,6 +199,7 @@ const bridge: DesktopBridge = {
   getSkillSettings: () => call("getSkillSettings"),
   readSkill: (path) => call("readSkill", path),
   setSkillEnabled: (path, enabled) => call("setSkillEnabled", path, enabled),
+  automations: (request) => call("automations", request),
   listProjects: () => call("listProjects"),
   addProject: (sessionId) => call("addProject", sessionId),
   removeProject: (id) => call("removeProject", id),
