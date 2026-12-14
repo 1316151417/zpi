@@ -22,7 +22,6 @@ const input: AutomationInput = {
   projectId: "project",
   title: "提醒",
   prompt: "查看待办事项",
-  mode: "yolo",
   modelSelection: { provider: "custom", modelId: "fake", reasoning: "none" },
   cronExpr: "0 9 * * 1-5",
 };
@@ -291,6 +290,36 @@ test("startup closes interrupted runs without replaying uncertain dispatches or 
     expect(recovered.runs[0].outcome).toBe("stopped");
     expect(recovered.runs[1].dispatchStatus).toBe("failed_to_dispatch");
     expect(recovered.runs[2]).toEqual(runs[2]);
+    await restart.service.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("removing the legacy setting pauses only active read-only tasks and preserves their schedules", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-old-schedules-"));
+  const path = join(dir, "automations.sqlite");
+  try {
+    const { service } = fixture(path);
+    const regular = service.save(input);
+    const readOnly = service.save(input);
+    expect(regular).not.toHaveProperty("mode");
+    await service.close();
+    const db = new DatabaseSync(path);
+    try {
+      const update = db.prepare("UPDATE automations SET data=json_set(data,'$.mode',?) WHERE id=?");
+      update.run("plan", readOnly.automationId);
+      update.run("yolo", regular.automationId);
+    } finally {
+      db.close();
+    }
+    const restart = fixture(path);
+    expect(restart.service.get(regular.automationId)).toEqual(regular);
+    expect(restart.service.get(readOnly.automationId)).toEqual({
+      ...readOnly,
+      enabled: false,
+      lifecycleStatus: "paused",
+    });
     await restart.service.close();
   } finally {
     await rm(dir, { recursive: true, force: true });

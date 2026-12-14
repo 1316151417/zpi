@@ -6,7 +6,6 @@ export const limitMessage = `最多可保留 ${automationLimit} 个定时任务�
 export function isOneShotAutomation(task: Pick<Automation, "recurring" | "maxRuns">) {
   return task.recurring === false && (task.maxRuns ?? 1) <= 1;
 }
-export type AutomationMode = "plan" | "yolo";
 export interface ScheduleRule {
   unit: "minute" | "hourly" | "daily" | "weekly" | "monthly" | "yearly";
   interval: number;
@@ -25,7 +24,6 @@ export interface AutomationInput {
   scheduleRule?: ScheduleRule;
   endAt?: number;
   modelSelection: CombinedSelection;
-  mode: AutomationMode;
   projectId: string | null;
 }
 export interface Automation extends AutomationInput {

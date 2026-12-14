@@ -2,8 +2,9 @@
 
 import { Play } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Automation, AutomationInput, AutomationMode } from "../../shared/automations.ts";
+import type { Automation, AutomationInput } from "../../shared/automations.ts";
 import type { CombinedSelection } from "../../shared/bridge.ts";
+import { defaultPreset } from "../../shared/config.ts";
 import { selectableModels } from "../../shared/selectable-models.ts";
 import { useStore } from "../store.ts";
 import {
@@ -13,11 +14,11 @@ import {
   resolveAutomationStatusKind,
   statusMeta,
 } from "./automationFormat.ts";
+import { AutomationComposer } from "./Composer.tsx";
 import { Button, Input } from "./controls.tsx";
 import { AUTOMATION_FORM_FIELD_CLASSNAME, AutomationSettingsHistoryTabs } from "./primitives.tsx";
 import { type Plan, ScheduleField } from "./ScheduleField.tsx";
 import { AutomationActionsMenu } from "./TaskCards.tsx";
-import { choose, selectedModel, Toolbar } from "./Toolbar.tsx";
 import { cn } from "./utils.ts";
 
 function schedule(
@@ -82,15 +83,17 @@ export function Editor({
     endAt: editing?.endAt,
     replaced: false,
   }));
-  const [mode, setMode] = useState<AutomationMode>(editing && editing.mode !== "yolo" ? "plan" : "yolo");
   const [projectId, setProjectId] = useState(
     editing
       ? editing.projectId
       : (projects.find((p) => p.id === defaultProject)?.id ?? projects[0]?.id ?? null),
   );
-  const [selection, setSelection] = useState<CombinedSelection | undefined>(
-    () => editing?.modelSelection ?? settings?.lastSelection ?? (models[0] ? choose(models[0]) : undefined),
-  );
+  const [selection, setSelection] = useState<CombinedSelection | undefined>(() => {
+    const saved = editing?.modelSelection ?? settings?.lastSelection ?? undefined;
+    if (saved || !models[0]) return saved;
+    const { provider, model } = models[0];
+    return { provider: provider.id, modelId: model.id, reasoning: defaultPreset(model) };
+  });
   const [attempted, setAttempted] = useState(false);
   const originalSchedule = editing?.targetTaskId && !editing.scheduleEditedByUser ? editing : undefined;
   const sessionCron = originalSchedule?.cronExpr;
@@ -102,13 +105,15 @@ export function Editor({
   const missingPrompt = !prompt.trim();
   const missingSchedule = plan.removed;
   const invalid = missingTitle || missingPrompt || missingSchedule;
-  const validModel = selection && selectedModel(models, selection)?.presets.includes(selection.reasoning);
+  const validModel = models.some(
+    ({ provider, model, presets }) =>
+      provider.id === selection?.provider &&
+      model.id === selection.modelId &&
+      presets.includes(selection.reasoning),
+  );
   const ready = validModel && (editing || projects.some((p) => p.id === projectId));
   const status = editing ? statusMeta[resolveAutomationStatusKind(editing)] : null;
-  const config = useMemo(
-    () => JSON.stringify([mode, projectId, selection, plan]),
-    [mode, projectId, selection, plan],
-  );
+  const config = useMemo(() => JSON.stringify([projectId, selection, plan]), [projectId, selection, plan]);
   const baseline = useRef({ title, prompt, config });
   useLayoutEffect(() => {
     const saved = baseline.current;
@@ -133,9 +138,7 @@ export function Editor({
             endAt: originalSchedule.endAt,
           }
         : schedule(plan, editing);
-    if (
-      await onSave({ title, prompt, projectId, mode, modelSelection: selection, ...timing }, replace, run)
-    ) {
+    if (await onSave({ title, prompt, projectId, modelSelection: selection, ...timing }, replace, run)) {
       baseline.current = { title, prompt, config };
       onDirty(false);
     }
@@ -239,29 +242,19 @@ export function Editor({
             <label className="text-ui-base leading-5 text-foreground-subtle" htmlFor="automation-prompt">
               指令
             </label>
-            <div className="flex min-h-39 flex-col overflow-hidden rounded-xl border-0 bg-surface @container/composer">
-              <textarea
-                className="field-sizing-content min-h-29 max-h-39 shrink-0 resize-none overflow-y-auto rounded-xl border border-input-border bg-input p-3 text-foreground outline-none transition-colors placeholder:text-ui-base placeholder:text-foreground-subtlest hover:border-input-border-hover focus:border-input-border-focused focus:bg-input-focused focus:outline-none aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/20 text-ui-base leading-5"
-                id="automation-prompt"
-                data-testid="automation-form-prompt"
-                value={prompt}
-                aria-invalid={attempted && missingPrompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                placeholder="例如：Review 最近 24 小时的提交，总结可能引入的 bug 和修复建议"
-              />
-              <Toolbar
-                projects={projects}
-                projectId={projectId}
-                lockedPath={editing?.workspacePath}
-                models={models}
-                selection={selection}
-                mode={mode}
-                onProject={setProjectId}
-                onMode={setMode}
-                onSelection={setSelection}
-                onSettings={onSettings}
-              />
-            </div>
+            <AutomationComposer
+              prompt={prompt}
+              onPrompt={setPrompt}
+              invalid={attempted && missingPrompt}
+              projects={projects}
+              projectId={projectId}
+              lockedPath={editing?.workspacePath}
+              selection={selection}
+              selectionValid={validModel}
+              onProject={setProjectId}
+              onSelection={setSelection}
+              onSettings={onSettings}
+            />
             {!validModel && (
               <p className="text-ui-sm text-foreground-subtle">
                 {models.length ? "原来的模型选择已失效，请重新选择模型。" : "请先在设置中添加模型。"}

@@ -111,7 +111,6 @@ export function automationPlugin(service: Automations, context: Context): Sessio
         prompt: args.prompt ?? existing?.prompt ?? "",
         projectId: existing ? existing.projectId : context.projectId,
         modelSelection: existing?.modelSelection ?? context.selection(),
-        mode: existing?.mode ?? "yolo",
         endAt: existing?.endAt,
         ...(delay ? buildRelativeDelaySchedule(delay) : { cronExpr, scheduleRule }),
       },
@@ -181,13 +180,7 @@ export async function withScheduledTools<T>(
       return { id, paused: service.pauseSelf(id, task.workspacePath) };
     },
   );
-  const tools = original.filter(
-    ({ name }) =>
-      !mutations.has(name) &&
-      (task.mode === "yolo" ||
-        /^(read|glob|grep|ls|web_?search|web_?fetch|askuserquestion|cronlist)$/i.test(name)),
-  );
-  session.state.tools = [...tools, pause];
+  session.state.tools = [...original.filter(({ name }) => !mutations.has(name)), pause];
   try {
     return await execute();
   } finally {

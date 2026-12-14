@@ -7,6 +7,83 @@ import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
+async function prepareFastMode(app: ElectronApplication, preset: "openai-api" | "openai-chatgpt") {
+  const page = await app.firstWindow();
+  await page.evaluate(async () => {
+    const settings = await window.zpi.getSettings();
+    if (!settings.ok) throw new Error(settings.error.message);
+    const provider = settings.value.providers[0];
+    const result = await window.zpi.saveProvider({
+      id: provider.id,
+      name: "OpenAI（API）",
+      baseUrl: provider.baseUrl,
+      ...(provider.api ? { api: provider.api } : {}),
+      apiKey: "isolated-key",
+      models: [
+        ...provider.models.map((model) => ({
+          ...model,
+          displayName: "GPT-6.1 Sol",
+          serviceTiers: ["priority"],
+        })),
+        { id: "standard-only", displayName: "GPT-6 Luna", reasoning: false, serviceTiers: [] },
+      ],
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    const prefs = await window.zpi.updatePreferences({ theme: "light" });
+    if (!prefs.ok) throw new Error(prefs.error.message);
+  });
+  // Present OpenAI's provider identity to the renderer while retaining the isolated loopback transport.
+  return app.evaluateHandle(({ ipcMain }, preset) => {
+    let held: PromiseWithResolvers<void> | undefined;
+    const presentation: { preset?: string } = { preset };
+    Object.assign(globalThis, { fastModePresentation: presentation });
+    const internal = ipcMain as unknown as {
+      _invokeHandlers: Map<string, (event: unknown, method: string, args: unknown[]) => Promise<unknown>>;
+    };
+    const original = internal._invokeHandlers.get("zpi:call");
+    if (!original) throw new Error("Missing IPC handler");
+    ipcMain.removeHandler("zpi:call");
+    ipcMain.handle("zpi:call", async (event, method, args) => {
+      const result = await original(event, method, args);
+      if (method === "setSessionSelection") await held?.promise;
+      if (method === "getSettings") {
+        const settings = result as {
+          ok: boolean;
+          value?: {
+            providers: {
+              id: string;
+              name: string;
+              preset?: string;
+              chatgptAccount?: { label: string; connected: boolean };
+            }[];
+          };
+        };
+        const provider = settings.value?.providers.find((entry) => entry.id === "custom");
+        if (settings.ok && provider) {
+          provider.preset = presentation.preset;
+          if (presentation.preset === "openai-chatgpt") {
+            provider.name = "OpenAI（ChatGPT） · zhoujie19960911@gmail.com";
+            provider.chatgptAccount = {
+              label: "zhoujie19960911@gmail.com · test-account",
+              connected: true,
+            };
+          }
+        }
+      }
+      return result;
+    });
+    return {
+      hold() {
+        held = Promise.withResolvers<void>();
+      },
+      release() {
+        held?.resolve();
+        held = undefined;
+      },
+    };
+  }, preset);
+}
+
 test("model menu acceleration stays open, persists, and shares its action with the focused composer's shortcut", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-fast-mode-"));
   const project = join(dir, "project");
@@ -22,79 +99,7 @@ test("model menu acceleration stays open, persists, and shares its action with t
     app = await launchDesktop({ dir, project, url: server.url });
     const page = await app.firstWindow();
     await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
-    await page.evaluate(async () => {
-      const settings = await window.zpi.getSettings();
-      if (!settings.ok) throw new Error(settings.error.message);
-      const provider = settings.value.providers[0];
-      const result = await window.zpi.saveProvider({
-        id: provider.id,
-        name: "OpenAI（API）",
-        baseUrl: provider.baseUrl,
-        ...(provider.api ? { api: provider.api } : {}),
-        apiKey: "isolated-key",
-        models: [
-          ...provider.models.map((model) => ({
-            ...model,
-            displayName: "GPT-6.1 Sol",
-            serviceTiers: ["priority"],
-          })),
-          { id: "standard-only", displayName: "GPT-6 Luna", reasoning: false, serviceTiers: [] },
-        ],
-      });
-      if (!result.ok) throw new Error(result.error.message);
-      const prefs = await window.zpi.updatePreferences({ theme: "light" });
-      if (!prefs.ok) throw new Error(prefs.error.message);
-    });
-    // Present OpenAI's provider identity to the renderer while retaining the isolated loopback transport.
-    const selectionGate = await app.evaluateHandle(({ ipcMain }) => {
-      let held: PromiseWithResolvers<void> | undefined;
-      const presentation: { preset?: string } = { preset: "openai-api" };
-      Object.assign(globalThis, { fastModePresentation: presentation });
-      const internal = ipcMain as unknown as {
-        _invokeHandlers: Map<string, (event: unknown, method: string, args: unknown[]) => Promise<unknown>>;
-      };
-      const original = internal._invokeHandlers.get("zpi:call");
-      if (!original) throw new Error("Missing IPC handler");
-      ipcMain.removeHandler("zpi:call");
-      ipcMain.handle("zpi:call", async (event, method, args) => {
-        const result = await original(event, method, args);
-        if (method === "setSessionSelection") await held?.promise;
-        if (method === "getSettings") {
-          const settings = result as {
-            ok: boolean;
-            value?: {
-              providers: {
-                id: string;
-                name: string;
-                preset?: string;
-                chatgptAccount?: { label: string; connected: boolean };
-              }[];
-            };
-          };
-          const provider = settings.value?.providers.find((entry) => entry.id === "custom");
-          if (settings.ok && provider) {
-            provider.preset = presentation.preset;
-            if (presentation.preset === "openai-chatgpt") {
-              provider.name = "OpenAI（ChatGPT） · zhoujie19960911@gmail.com";
-              provider.chatgptAccount = {
-                label: "zhoujie19960911@gmail.com · test-account",
-                connected: true,
-              };
-            }
-          }
-        }
-        return result;
-      });
-      return {
-        hold() {
-          held = Promise.withResolvers<void>();
-        },
-        release() {
-          held?.resolve();
-          held = undefined;
-        },
-      };
-    });
+    const selectionGate = await prepareFastMode(app, "openai-api");
     await page.reload();
     const main = page.locator("main");
     const model = main.getByLabel("模型选择", { exact: true });
@@ -313,6 +318,99 @@ test("model menu acceleration stays open, persists, and shares its action with t
     await expect(indicator).toHaveCount(0);
     await expect(editor).toHaveText("third-party priority model draft");
     await expect(page.getByTestId("run")).toHaveCount(2);
+  } finally {
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
+test("the scheduled task picker matches chat and saves acceleration only for its own runs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-scheduled-fast-"));
+  const project = join(dir, "project");
+  await mkdir(project);
+  const server = await fakeServer((_, response) => {
+    send(response, chunk({ content: "ok" }));
+    done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, project, url: server.url, windowWidth: 1490 });
+    const page = await app.firstWindow();
+    await page.getByRole("button", { name: "添加项目", exact: true }).first().click();
+    await prepareFastMode(app, "openai-chatgpt");
+    await page.reload();
+    const model = page.getByRole("button", { name: "模型选择", exact: true });
+    const fast = page.getByRole("menuitemcheckbox", { name: "加速", exact: true });
+    const indicator = model.getByRole("img", { name: "加速已开启" });
+    const menu = page.locator(".model-menu");
+    const primary = process.platform === "darwin" ? "Meta" : "Control";
+    await model.click();
+    await expect(fast).toBeVisible();
+    const appearance = (el: Element) => {
+      const style = getComputedStyle(el);
+      return [
+        style.font,
+        style.color,
+        style.padding,
+        style.borderRadius,
+        style.height,
+        style.width,
+        style.getPropertyValue("-webkit-locale"),
+        style.getPropertyValue("-webkit-font-smoothing"),
+      ];
+    };
+    const chatTrigger = await page.locator(".main .model-trigger").evaluate(appearance);
+    const chatStyles = await menu.evaluate(appearance);
+    const chatMenu = await menu.innerText();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await page.getByTestId("automations-open").click();
+    await page.getByTestId("automation-create-manually").click();
+    const prompt = page.getByTestId("automation-form-prompt");
+    await prompt.fill("汇总最近 24 小时的项目变更。");
+    await prompt.press(`${primary}+l`);
+    await expect(menu).toHaveText(chatMenu, { useInnerText: true });
+    expect(await page.locator(".automation-page .model-trigger").evaluate(appearance)).toEqual(chatTrigger);
+    expect(await menu.evaluate(appearance)).toEqual(chatStyles);
+    await expect(page.locator(".model-provider-label")).toHaveText("OpenAI · zhouji***@gmail");
+    await fast.click();
+    await expect(fast).toBeChecked();
+    await page.getByRole("menuitem", { name: "GPT-6.1 Sol", exact: true }).hover();
+    const high = page.getByRole("menuitem", { name: "高", exact: true });
+    await high.click();
+    await expect(prompt).toBeFocused();
+    await expect(model).toContainText("高");
+    await expect(indicator).toBeVisible();
+    await prompt.press(`${primary}+Shift+l`);
+    await expect(indicator).toHaveCount(0);
+    await prompt.press(`${primary}+Shift+l`);
+    await expect(indicator).toBeVisible();
+    await page.getByTestId("automation-schedule-add").click();
+    await page.getByTestId("automation-frequency-option-weekdays").click();
+    await page.getByTestId("automation-form-submit").click();
+    await page.getByTestId("automation-card").click();
+    await expect(indicator).toBeVisible();
+    await expect(model).toContainText("高");
+    await model.click();
+    await expect(fast).toBeChecked();
+    await page.getByRole("menuitem", { name: "GPT-6.1 Sol", exact: true }).hover();
+    await expect(high.locator(".lucide-check")).toBeVisible();
+    await page.screenshot({
+      scale: "css",
+      path: "test-results/automations-model-menu.png",
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+    await expect(prompt).toBeFocused();
+    await page.getByTestId("automation-run-now").click();
+    await expect.poll(() => server.requests[0]?.service_tier).toBe("priority");
+    const settings = await page.evaluate(() => window.zpi.getSettings());
+    if (!settings.ok) throw new Error(settings.error.message);
+    expect(settings.value.lastSelection?.fastMode).toBeFalsy();
+    expect(settings.value.lastSelection?.reasoning).toBe("none");
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),

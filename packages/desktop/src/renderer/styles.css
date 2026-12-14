@@ -27,13 +27,18 @@
   --color-warning: light-dark(#e07b00, #ff9a38);
 }
 
-/* Keep the scheduled controls on their own utility styles. */
-.automation-ui :is(button, input, textarea, select) {
+/* The shared model picker keeps the same typography and button styles as chat. */
+.automation-ui .session-toolbar {
+  color: var(--color-text);
+  -webkit-font-smoothing: auto;
+  -webkit-locale: "en";
+}
+.automation-ui :is(button:not(.model-trigger), input, textarea, select) {
   font: revert-layer;
   color: revert-layer;
 }
-.automation-ui button,
-.automation-ui button:hover:not(:disabled) {
+.automation-ui button:not(.model-trigger),
+.automation-ui button:not(.model-trigger):hover:not(:disabled) {
   border: revert-layer;
   background: revert-layer;
   border-radius: revert-layer;

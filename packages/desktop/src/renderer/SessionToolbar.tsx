@@ -1,29 +1,57 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { ActionHint, type SessionView, useComposerCommand } from "@zpi-dev/ui";
+import { ActionHint, type SessionControls, type SessionView, useComposerCommand } from "@zpi-dev/ui";
 import { Check, ChevronDown, ChevronRight, ChevronUp, Zap } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ProviderRecord } from "../shared/bridge.ts";
+import type { CombinedSelection, ProviderRecord } from "../shared/bridge.ts";
 import { availablePresets, defaultPreset, modelDisplayName, modelReasoningLabel } from "../shared/config.ts";
 import { supportsFastMode } from "../shared/fast-mode.ts";
 import { formatShortcut, type ShortcutCommand } from "../shared/shortcuts.ts";
 import { accept, focusComposer, refresh, report, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { useOverlayShortcut } from "./use-overlay-shortcut.ts";
-export function SessionToolbar({
-  view,
-  open,
-  onOpenChange,
-  onSettings,
-}: {
-  view: SessionView;
+
+interface ToolbarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSettings: () => void;
+}
+
+export function SessionToolbar({ view, ...props }: ToolbarProps & { view: SessionView }) {
+  const controls = view.controls;
+  const hasResponse = view.runs.some((run) => run.status !== "running" && run.orderedBlocks.length > 0);
+  return (
+    <ModelToolbar
+      {...props}
+      selection={controls?.selection}
+      selectionValid={!!controls?.selectionValid}
+      usage={hasResponse ? controls?.usage : undefined}
+      onSelection={async (selection) => {
+        accept(unwrap(await window.zpi.setSessionSelection(view.sessionId, selection)));
+        await refresh();
+      }}
+      restoreFocus={() => focusComposer(view.sessionId, { onlyIfFocusLost: true })}
+    />
+  );
+}
+
+export function ModelToolbar({
+  selection: chosen,
+  selectionValid,
+  usage,
+  open,
+  onOpenChange,
+  onSettings,
+  onSelection,
+  restoreFocus,
+}: ToolbarProps & {
+  selection: CombinedSelection | null | undefined;
+  selectionValid: boolean;
+  usage?: SessionControls["usage"];
+  onSelection: (selection: CombinedSelection) => void | Promise<void>;
+  restoreFocus: () => void;
 }) {
   const settings = useStore((s) => s.settings);
-  const controls = view.controls;
-  const chosen = controls?.selection;
   const provider = settings?.providers.find((p) => p.id === chosen?.provider);
   const configured = provider?.models.find((m) => m.id === chosen?.modelId);
   const mainMenu = useRef<HTMLDivElement>(null);
@@ -43,7 +71,7 @@ export function SessionToolbar({
       provider &&
       (provider.preset === "openai-chatgpt" || provider.preset === "openai-api") &&
       configured &&
-      controls?.selectionValid &&
+      selectionValid &&
       supportsFastMode(provider, configured),
   );
   const shortcut = (command: ShortcutCommand) => {
@@ -59,7 +87,7 @@ export function SessionToolbar({
     });
     return () => cancelAnimationFrame(frame);
   }, [open]);
-  const select = (
+  const select = async (
     provider: string,
     modelId: string,
     reasoning: string,
@@ -69,28 +97,24 @@ export function SessionToolbar({
     if (selectionLock.current) return;
     selectionLock.current = true;
     setUpdating(true);
-    void window.zpi
-      .setSessionSelection(view.sessionId, {
+    try {
+      await onSelection({
         provider,
         modelId,
         reasoning,
         ...(fastMode !== undefined ? { fastMode } : {}),
-      })
-      .then(unwrap)
-      .then(async (snapshot) => {
-        accept(snapshot);
-        await refresh();
-        if (keepMenuOpen) return;
-        if (mainMenu.current) {
-          setActive(undefined);
-          onOpenChange(false);
-        } else focusComposer(view.sessionId, { onlyIfFocusLost: true });
-      })
-      .catch(report)
-      .finally(() => {
-        selectionLock.current = false;
-        setUpdating(false);
       });
+      if (keepMenuOpen) return;
+      if (mainMenu.current) {
+        setActive(undefined);
+        onOpenChange(false);
+      } else restoreFocus();
+    } catch (error) {
+      report(error);
+    } finally {
+      selectionLock.current = false;
+      setUpdating(false);
+    }
   };
   useComposerCommand(
     "toggle-fast-mode",
@@ -98,10 +122,8 @@ export function SessionToolbar({
       ? () => select(chosen.provider, chosen.modelId, chosen.reasoning, !chosen.fastMode)
       : undefined,
   );
-  const usage = controls?.usage,
-    percent = usage?.percent;
+  const percent = usage?.percent;
   const breakdown = usage?.breakdown ?? [];
-  const hasResponse = view.runs.some((run) => run.status !== "running" && run.orderedBlocks.length > 0);
   const totalChars = breakdown.reduce((sum, item) => sum + item.chars, 0);
   const labels = {
     messages: "消息",
@@ -114,7 +136,7 @@ export function SessionToolbar({
     new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(number);
   return (
     <div ref={setToolbar} className="session-toolbar">
-      {settings?.interface.showContextUsage && hasResponse && usage?.inputTokens != null && (
+      {settings?.interface.showContextUsage && usage?.inputTokens != null && (
         <Tooltip.Provider delayDuration={0}>
           <Tooltip.Root>
             <Tooltip.Trigger asChild>
@@ -202,7 +224,7 @@ export function SessionToolbar({
         >
           <Menu.Trigger className="model-trigger" aria-label="模型选择" disabled={updating}>
             <span className="model-label">
-              {chosen && configured && controls?.selectionValid
+              {chosen && configured && selectionValid
                 ? modelDisplayName(configured, provider?.preset)
                 : chosen
                   ? "重新选择模型"
@@ -217,7 +239,7 @@ export function SessionToolbar({
                 aria-label="加速已开启"
               />
             )}
-            {chosen && configured && controls?.selectionValid && chosen.reasoning !== "none" && (
+            {chosen && configured && selectionValid && chosen.reasoning !== "none" && (
               <span className="model-reasoning">{modelReasoningLabel(configured, chosen.reasoning)}</span>
             )}
             {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -245,7 +267,7 @@ export function SessionToolbar({
               if (menuOpen.current) {
                 return;
               }
-              focusComposer(view.sessionId, { onlyIfFocusLost: true });
+              restoreFocus();
             }}
           >
             {settings?.providers

@@ -39,14 +39,10 @@ test("scheduled tasks share keep-awake, execute in a project, and link history t
     await expect(byId("automation-switch-toggle")).not.toBeChecked();
     await byId("automation-create-manually").click();
     await expect(byId("automation-form-submit")).toBeDisabled();
-    await expect(button("切换模式")).toContainText("完全访问");
+    await expect(byId("automation-project-select")).toBeVisible();
+    await expect(button("模型选择")).toBeVisible();
+    await expect(button("切换模式")).toHaveCount(0);
     await page.screenshot({ scale: "css", path: "test-results/automations-editor.png" });
-    await button("切换模式").click();
-    await page.getByRole("menuitem", { name: /计划模式/ }).click();
-    await expect(button("切换模式")).toContainText("计划模式");
-    await button("切换模式").click();
-    await page.getByRole("menuitem", { name: /完全访问/ }).click();
-    await expect(button("切换模式")).toContainText("完全访问");
     await expect(byId("automation-form-title")).toHaveCSS("height", "36px");
     await expect(byId("automation-form-prompt")).toHaveCSS("height", "116px");
     await byId("automation-form-title").fill("定时检查");
@@ -108,6 +104,7 @@ test("scheduled tasks share keep-awake, execute in a project, and link history t
     await button("进行中").click();
     await byId("automation-card").click();
     await expect(byId("automation-schedule-preview")).toContainText("每 29 个月");
+    await expect(button("切换模式")).toHaveCount(0);
     await byId("automation-run-now").click();
     await page.getByRole("tab", { name: "历史" }).click();
     await expect(page.getByRole("table")).toContainText("成功", { timeout: 10000 });

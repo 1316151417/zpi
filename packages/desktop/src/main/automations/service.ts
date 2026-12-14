@@ -68,7 +68,6 @@ function validate(input: AutomationInput) {
     typeof input.modelSelection?.reasoning !== "string" ||
     typeof input.cronExpr !== "string" ||
     !isValidCronExpr(input.cronExpr) ||
-    (input.mode !== "plan" && input.mode !== "yolo") ||
     (input.endAt !== undefined && !Number.isSafeInteger(input.endAt))
   )
     throw new Error("invalid_input: 定时任务配置无效");
@@ -88,6 +87,12 @@ export class Automations {
       CREATE TABLE IF NOT EXISTS automation_runs(id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE, started INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS automation_runs_task ON automation_runs(task,started DESC);
       CREATE INDEX IF NOT EXISTS automation_in_flight ON automation_runs(task) WHERE ${inFlight};`);
+    // Pause legacy read-only schedules before removing the old setting so they cannot silently gain write access.
+    this.db.exec(`UPDATE automations SET data = json_remove(
+      CASE WHEN data->>'mode'='plan' AND data->>'enabled'=1
+        THEN json_set(data, '$.enabled', json('false'), '$.lifecycleStatus', 'paused')
+        ELSE data END, '$.mode')
+      WHERE json_type(data, '$.mode') IS NOT NULL`);
   }
   start() {
     if (this.timer) return;
@@ -182,7 +187,6 @@ export class Automations {
         }),
         title: input.title.trim(),
         prompt: input.prompt.trim(),
-        mode: input.mode,
         modelSelection: input.modelSelection,
       };
       const preserve = task.targetTaskId && !task.scheduleEditedByUser && !binding && !replaceSchedule;
