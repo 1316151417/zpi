@@ -1,13 +1,13 @@
 {
   "name": "@zpi-dev/agent",
-  "version": "0.4.46",
+  "version": "0.4.47",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@zpi-dev/ai": "0.4.46",
+    "@zpi-dev/ai": "0.4.47",
     "typebox": "1.3.27"
   }
 }
