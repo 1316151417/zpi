@@ -1,9 +1,11 @@
 import { ArrowLeftFromLine, ArrowRightToLine, Download, Maximize2 } from "lucide-react";
 import type { ComponentProps, CSSProperties } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExtraProps } from "streamdown";
 import { downloadBlob, MarkdownCopy, MarkdownPreview } from "./MarkdownActions.tsx";
 import { tableCsv, tableMarkdown } from "./markdown-table-text.ts";
+
+const fittedTable = { left: 0, max: 0, width: 0, extra: 0, thumb: 48 };
 
 export function MarkdownTable({ children, node: _node, ...props }: ComponentProps<"table"> & ExtraProps) {
   const table = useRef<HTMLTableElement>(null);
@@ -11,27 +13,34 @@ export function MarkdownTable({ children, node: _node, ...props }: ComponentProp
   const viewport = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [metrics, setMetrics] = useState({ left: 0, max: 0, width: 0, extra: 0, thumb: 48 });
-  const measure = () => {
+  const [metrics, setMetrics] = useState(fittedTable);
+  const measure = useCallback(() => {
     const element = viewport.current;
     const root = frame.current;
     if (!element || !root) return;
+    const { scrollWidth, clientWidth } = element;
+    const max = Math.max(0, scrollWidth - clientWidth);
+    // 未溢出的普通表格直接跟随 CSS，侧栏动画不需要逐帧测量借位或更新工具栏。
+    if (max <= 1 && !expanded) {
+      setMetrics(fittedTable);
+      return;
+    }
     const bounds = root.getBoundingClientRect();
     const container = root.closest(".conversation, .file-pane-content")?.getBoundingClientRect();
     const extra = container ? Math.max(0, container.right - bounds.right - 16) : 0;
     const next = {
       left: element.scrollLeft,
-      max: Math.max(0, element.scrollWidth - element.clientWidth),
+      max,
       width: bounds.width,
       extra,
-      thumb: Math.max(48, element.clientWidth ** 2 / Math.max(1, element.scrollWidth)),
+      thumb: Math.max(48, clientWidth ** 2 / Math.max(1, scrollWidth)),
     };
     setMetrics((old) =>
       Object.keys(next).every((key) => old[key as keyof typeof old] === next[key as keyof typeof next])
         ? old
         : next,
     );
-  };
+  }, [expanded]);
   useEffect(() => {
     const observer = new ResizeObserver(measure);
     if (table.current) observer.observe(table.current);
@@ -40,7 +49,7 @@ export function MarkdownTable({ children, node: _node, ...props }: ComponentProp
     const container = frame.current?.closest(".conversation, .file-pane-content");
     if (container) observer.observe(container);
     return () => observer.disconnect();
-  }, []);
+  }, [measure]);
   const rows = () =>
     Array.from(table.current?.rows ?? [], (row) =>
       Array.from(row.cells, (cell) => (cell.textContent ?? "").replace(/\s+/g, " ").trim()),

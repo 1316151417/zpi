@@ -356,31 +356,47 @@ it.each([true, false])(
       ),
     );
     const owner = element("section");
+    const dock = owner.querySelector<HTMLElement>(".composer-container");
     const column = element(".conversation-inner");
     const observer = observers.find((candidate) => candidate.targets.includes(column));
     if (!observer) throw new Error("Column resize observer not registered");
     let width = 819;
-    vi.spyOn(column, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, width, 100));
+    const measure = vi.spyOn(column, "getBoundingClientRect");
     column.style.marginLeft = "48px";
-    const notify = () => act(async () => observer.callback([], {} as ResizeObserver));
+    const notify = (target = column) => {
+      const size = [{ inlineSize: width, blockSize: 100 }];
+      const entry = {
+        target,
+        borderBoxSize: size,
+        contentBoxSize: size,
+        devicePixelContentBoxSize: size,
+        contentRect: new DOMRect(0, 0, width, 100),
+      };
+      return act(async () => observer.callback([entry], {} as ResizeObserver));
+    };
     await notify();
-    const writes = vi.spyOn(owner.style, "setProperty");
+    await notify(element(".conversation"));
+    expect(measure).not.toHaveBeenCalled();
+    const writes = vi.spyOn((dock ?? owner).style, "setProperty");
     await notify();
     expect(writes).not.toHaveBeenCalled();
-    expect(owner.style.getPropertyValue("--conversation-column-width")).toBe(composer ? "819px" : "");
+    const sharedWidth = () => dock?.style.getPropertyValue("--conversation-column-width");
+    expect(sharedWidth()).toBe(composer ? "819px" : undefined);
+    expect(owner.style.getPropertyValue("--conversation-column-width")).toBe("");
     expect(owner.style.getPropertyValue("--conversation-scrollbar-width")).toBe("");
     expect(owner.style.getPropertyValue("--conversation-column-left")).toBe("");
     // Hidden retained panes keep the last usable bounds; showing/resizing measures anew.
     width = 0;
     await notify();
-    expect(owner.style.getPropertyValue("--conversation-column-width")).toBe(composer ? "819px" : "");
+    expect(sharedWidth()).toBe(composer ? "819px" : undefined);
     width = 834;
     column.style.marginLeft = "0px";
     await notify();
-    expect(owner.style.getPropertyValue("--conversation-column-width")).toBe(composer ? "834px" : "");
+    expect(sharedWidth()).toBe(composer ? "834px" : undefined);
+    expect(owner.style.getPropertyValue("--conversation-column-width")).toBe("");
     await act(async () => root.render(null));
     expect(observer.disconnect).toHaveBeenCalledOnce();
-    expect(owner.style.getPropertyValue("--conversation-column-width")).toBe("");
+    expect(sharedWidth()).toBe(composer ? "" : undefined);
   },
 );
 

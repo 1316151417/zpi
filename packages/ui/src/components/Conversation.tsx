@@ -53,7 +53,13 @@ import {
   type WebOpenOptions,
 } from "../link-target.ts";
 import type { PreviewServices } from "../preview/preview-lifecycle.ts";
-import { type ReadingBookmark, readingAnchor, readReadingBookmark } from "../reading-position.ts";
+import {
+  type ReadingAnchor,
+  type ReadingBookmark,
+  readingAnchor,
+  readReadingBookmark,
+  restoreReadingAnchor,
+} from "../reading-position.ts";
 import { progressSummary } from "../reducer.ts";
 import type {
   CompactionView,
@@ -77,7 +83,7 @@ import { collectAnswerSources } from "./answer-sources.ts";
 import { droppedFiles, filesFromItems, hasAttachmentDrag } from "./attachment-drag.ts";
 import { ChangedFiles } from "./ChangedFiles.tsx";
 import { CompactionDivider } from "./CompactionDivider.tsx";
-import { ConversationHistory, historyChunkForRun, historyWindowThreshold } from "./ConversationHistory.tsx";
+import { ConversationHistory, historyChunkForRun } from "./ConversationHistory.tsx";
 import { ConversationNavigator } from "./ConversationNavigator.tsx";
 import { ConversationQueuePanel, type QueueActions } from "./ConversationQueuePanel.tsx";
 import { ConversationSelectionMenu, SelectionReferenceChip } from "./ConversationSelections.tsx";
@@ -990,22 +996,6 @@ export const RunGroup = memo(function RunGroup({
     </article>
   );
 });
-function historyViewportAnchor(root: HTMLElement): { id: string; top: number } | undefined {
-  const viewportTop = root.getBoundingClientRect().top;
-  const viewportBottom = viewportTop + root.clientHeight;
-  let overlapping: { id: string; top: number } | undefined;
-  for (const node of root.querySelectorAll<HTMLElement>("[data-history-run]")) {
-    const bounds = node.getBoundingClientRect();
-    if (!node.dataset.historyRun) continue;
-    // Filling the prefix of a partial first run can grow inside that run. Anchor
-    // the next fully visible run when available, rather than its unchanged wrapper top.
-    if (bounds.top >= viewportTop && bounds.top < viewportBottom)
-      return { id: node.dataset.historyRun, top: bounds.top };
-    if (!overlapping && bounds.top < viewportBottom && bounds.bottom > viewportTop)
-      overlapping = { id: node.dataset.historyRun, top: bounds.top };
-  }
-  return overlapping;
-}
 
 export function Conversation({
   view,
@@ -1245,7 +1235,6 @@ export function Conversation({
     onNavigate: navigateFind,
     navigateUnmounted: false,
   });
-  const windowed = view.runs.length > historyWindowThreshold;
   const reading = useMemo(() => {
     try {
       return persistReading ? readReadingBookmark(localStorage.getItem(`zpi.reading.${sessionId}`)) : null;
@@ -1423,7 +1412,7 @@ export function Conversation({
     height: number;
     top: number;
     navigation: number;
-    anchor?: { id: string; top: number };
+    anchor?: ReadingAnchor;
   } | null>(null);
   const historyTrigger = useRef<HTMLButtonElement>(null);
   const historyRequest = useRef<object | null>(null);
@@ -1445,7 +1434,7 @@ export function Conversation({
         top: el.scrollTop,
         navigation: scrollNavigation.current,
       };
-      prepend.current.anchor = historyViewportAnchor(el);
+      prepend.current.anchor = readingAnchor(el, "prepend");
       if (!background) setHistoryError("");
       return load()
         .then((result) => {
@@ -1557,11 +1546,9 @@ export function Conversation({
     historyPending,
   ]);
   const readingWrite = useRef<{
-    key: string;
     sessionId: string;
     root: HTMLDivElement;
     bookmark: ReadingBookmark;
-    windowed: boolean;
   } | null>(null);
   const readingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flushReading = useCallback(() => {
@@ -1571,15 +1558,11 @@ export function Conversation({
     readingWrite.current = null;
     if (pending) {
       try {
-        if (
-          !pending.bookmark.following &&
-          pending.windowed &&
-          pending.root.dataset.readingSession === pending.sessionId
-        ) {
+        if (!pending.bookmark.following && pending.root.dataset.readingSession === pending.sessionId) {
           const anchor = readingAnchor(pending.root);
           if (anchor) Object.assign(pending.bookmark, anchor);
         }
-        localStorage.setItem(pending.key, JSON.stringify(pending.bookmark));
+        localStorage.setItem(`zpi.reading.${pending.sessionId}`, JSON.stringify(pending.bookmark));
       } catch {
         // A bookmark is optional when browser storage is unavailable.
       }
@@ -1598,18 +1581,15 @@ export function Conversation({
       following: following.current,
       cursor: historyCursor ?? 0,
     };
-    readingWrite.current = { key: `zpi.reading.${sessionId}`, sessionId, root: el, bookmark, windowed };
+    readingWrite.current = { sessionId, root: el, bookmark };
     readingTimer.current ??= setTimeout(flushReading, 250);
   };
   saveReadingRef.current = saveReading;
   restoreReadingRef.current = () => {
     const el = ref.current;
     if (!el || readingReady.current) return;
-    if (reading?.runId && reading.offset !== undefined) {
-      const anchor = el.querySelector<HTMLElement>(`[data-history-run="${CSS.escape(reading.runId)}"]`);
-      if (!anchor) return;
-      el.scrollTop += anchor.getBoundingClientRect().top - el.getBoundingClientRect().top + reading.offset;
-      readingReady.current = true;
+    if (reading?.runId) {
+      readingReady.current = restoreReadingAnchor(el, reading);
     } else if (reading && reading.top <= el.scrollHeight - el.clientHeight + 1) {
       el.scrollTop = reading.top;
       readingReady.current = true;
@@ -1643,16 +1623,11 @@ export function Conversation({
     if (prepend.current && prepend.current.cursor !== historyCursor) {
       // The page can fill a partial first turn as well as prepend rows. Apply the explicit
       // page anchor with native anchoring suspended for this layout, then resume it for images/diagrams.
-      const anchor = prepend.current.anchor;
-      const node = anchor
-        ? el.querySelector<HTMLElement>(`[data-history-run="${CSS.escape(anchor.id)}"]`)
-        : null;
+      const { anchor, navigation, top, height } = prepend.current;
       const anchoring = el.style.overflowAnchor;
       el.style.overflowAnchor = "none";
-      if (prepend.current.navigation === scrollNavigation.current) {
-        if (node && anchor) el.scrollTop += node.getBoundingClientRect().top - anchor.top;
-        else el.scrollTop = prepend.current.top + el.scrollHeight - prepend.current.height;
-      }
+      if (navigation === scrollNavigation.current && (!anchor || !restoreReadingAnchor(el, anchor)))
+        el.scrollTop = top + el.scrollHeight - height;
       el.style.overflowAnchor = anchoring;
       lastScrollTop.current = el.scrollTop;
       prepend.current = null;
@@ -1681,35 +1656,35 @@ export function Conversation({
     const root = ref.current;
     if (!root) return;
     const column = root.firstElementChild as HTMLElement | null;
-    const owner = root.parentElement?.parentElement;
-    const composer = owner?.querySelector(":scope > .composer-container");
+    const composer = root.parentElement?.parentElement?.querySelector<HTMLElement>(
+      ":scope > .composer-container",
+    );
     const property = "--conversation-column-width";
-    let sharedWidth: string | undefined;
-    const shareColumn = () => {
-      if (!column || !owner || !composer) return;
-      const width = column.getBoundingClientRect().width;
-      if (!width) return;
-      // Both columns center in CSS. A gutter change can move the margins
-      // without resizing the content box, so only share the measured width.
-      sharedWidth = `${width}px`;
-      if (owner.style.getPropertyValue(property) !== sharedWidth)
-        owner.style.setProperty(property, sharedWidth);
+    let sharedWidth = 0;
+    const shareColumn = (entry?: ResizeObserverEntry) => {
+      if (!column || !composer) return;
+      const width = entry?.borderBoxSize?.[0]?.inlineSize ?? column.getBoundingClientRect().width;
+      if (!width || width === sharedWidth) return;
+      // 只写给输入框，避免整段历史继承列宽并逐帧重算样式。
+      sharedWidth = width;
+      composer.style.setProperty(property, `${width}px`);
     };
     shareColumn();
-    const observer = new ResizeObserver(() => {
-      shareColumn();
+    const observer = new ResizeObserver((entries = []) => {
       restoreReadingRef.current();
       const el = ref.current;
       if (!el) return;
       if (following.current) scrollToBottom();
       setShowLatest(el.scrollHeight - el.scrollTop - el.clientHeight >= 60);
+      const resized = entries.find((entry) => entry.target === column);
+      if (resized) shareColumn(resized);
     });
     observer.observe(root);
     if (column) observer.observe(column);
     return () => {
       observer.disconnect();
-      if (sharedWidth && owner?.style.getPropertyValue(property) === sharedWidth)
-        owner.style.removeProperty(property);
+      if (sharedWidth && composer?.style.getPropertyValue(property) === `${sharedWidth}px`)
+        composer.style.removeProperty(property);
     };
   }, [view.sessionId]);
   const latestRun = view.runs.at(-1);
@@ -1799,7 +1774,6 @@ export function Conversation({
         <div
           ref={ref}
           className="conversation"
-          data-windowed={windowed}
           data-reading-session={sessionId}
           onPointerDownCapture={() => {
             readingReady.current = true;
@@ -1812,7 +1786,7 @@ export function Conversation({
               if (prepend.current && prepend.current.cursor === historyCursor) {
                 prepend.current.top = el.scrollTop;
                 prepend.current.height = el.scrollHeight;
-                prepend.current.anchor = historyViewportAnchor(el);
+                prepend.current.anchor = readingAnchor(el, "prepend");
               }
               // Layout growth and delayed diagram rendering must not disable following.
               // Only movement towards older content changes the reading mode.
@@ -1844,7 +1818,6 @@ export function Conversation({
                 key={view.sessionId}
                 runs={view.runs}
                 root={ref}
-                windowed={windowed}
                 initialRunId={reading?.runId}
                 pinnedRunIds={pinnedRuns}
                 renderRun={renderRun}

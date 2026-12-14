@@ -113,7 +113,7 @@ test("workspace has independent rounded panels, transparent gutters and ZCode la
           ),
       )
       .toBe(0);
-    const newTask = page.locator(".sidebar-global > button");
+    const newTask = page.locator(".sidebar-global").getByRole("button", { name: "新建任务", exact: true });
     const newTaskBounds = await bounds(newTask);
     expect(newTaskBounds.x).toBe(8);
     expect(newTaskBounds.y).toBe(mac ? 60 : 56);

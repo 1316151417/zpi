@@ -4,7 +4,7 @@ import { shallow } from "zustand/shallow";
 import { deferred } from "../../../tests/fake-server.ts";
 import { sessionActivityAt } from "../src/main/session-activity.ts";
 import { selectAppState, selectTaskRecords } from "../src/renderer/app-state.ts";
-import type { SessionRecord, SessionSnapshot } from "../src/shared/bridge.ts";
+import type { DesktopBridge, PublicSettings, SessionRecord, SessionSnapshot } from "../src/shared/bridge.ts";
 import { eventBatchMaxEvents } from "../src/shared/event-batches.ts";
 
 afterEach(() => {
@@ -12,31 +12,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("restores only through the page containing a reading anchor even if the old cursor was zero", async () => {
-  const f = await setup();
-  const run = (n: number) => ({
-    runId: `run-${n}`,
-    status: "completed" as const,
-    startedAt: 1,
-    userMessage: "Question",
-    orderedBlocks: [],
-    finalAnswerBlockIds: [],
-  });
-  Object.assign(f.snapshot, { historyCursor: 90, view: { ...f.snapshot.view, runs: [run(90)] } });
-  localStorage.setItem(
-    `zpi.reading.${f.session.id}`,
-    JSON.stringify({ top: 50_000, following: false, cursor: 0, runId: "run-85", offset: 9 }),
-  );
-  const page = vi.fn(async () => ({
-    ok: true,
-    value: { cursor: 80, view: { ...f.snapshot.view, runs: [run(85)] } },
-  }));
-  Object.assign(f.bridge, { getHistoryPage: page });
-  await f.store.selectSession(f.session.id);
-  expect(page).toHaveBeenCalledExactlyOnceWith(f.session.id, 90);
-  expect(f.store.useStore.getState().historyCursors.get(f.session.id)).toBe(80);
-  f.unsubscribe();
-});
+it.each(["missing", "partial"])(
+  "loads only through the page completing a %s reading anchor even if the old cursor was zero",
+  async (kind) => {
+    const f = await setup();
+    const run = (n: number) => ({
+      runId: `run-${n}`,
+      status: "completed" as const,
+      startedAt: 1,
+      userMessage: "Question",
+      orderedBlocks: [],
+      finalAnswerBlockIds: [],
+    });
+    const first = kind === "partial" ? { ...run(85), userMessage: "", historyContinuation: true } : run(90);
+    Object.assign(f.snapshot, { historyCursor: 90, view: { ...f.snapshot.view, runs: [first] } });
+    localStorage.setItem(
+      `zpi.reading.${f.session.id}`,
+      JSON.stringify({ top: 50_000, following: false, cursor: 0, runId: "run-85", offset: 9 }),
+    );
+    const page = vi.fn(async () => ({
+      ok: true,
+      value: { cursor: 80, view: { ...f.snapshot.view, runs: [run(85)] } },
+    }));
+    Object.assign(f.bridge, { getHistoryPage: page });
+    await f.store.selectSession(f.session.id);
+    expect(page).toHaveBeenCalledExactlyOnceWith(f.session.id, 90);
+    expect(f.store.useStore.getState().historyCursors.get(f.session.id)).toBe(80);
+    f.unsubscribe();
+  },
+);
 
 it("keeps unloaded suggestion defaults stable across unrelated app updates", async () => {
   const f = await setup();
@@ -58,6 +62,7 @@ async function setup() {
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
   let emit!: (events: readonly DesktopEventEnvelope[]) => void;
   let beforeQuit!: () => Promise<void>;
+  let settingsChanged!: Parameters<DesktopBridge["onSettings"]>[0];
   const session: SessionRecord = {
     id: "session",
     title: "Task",
@@ -74,6 +79,10 @@ async function setup() {
     listProjects: vi.fn(async () => ({ ok: true, value: [] })),
     listRecentSessions: vi.fn(async () => ({ ok: true, value: [session] })),
     getSettings: vi.fn(async () => ({ ok: true, value: {} })),
+    onSettings: (listener: typeof settingsChanged) => {
+      settingsChanged = listener;
+      return () => {};
+    },
     activateSession: vi.fn(async () => ({ ok: true, value: { unreadAt: undefined } })),
     getDraft: vi.fn(async () => ({
       ok: true,
@@ -131,6 +140,7 @@ async function setup() {
     window,
     document,
     unsubscribe,
+    settingsChanged,
     beforeQuit: () => beforeQuit(),
     emit: (event: DesktopEventEnvelope) => emit([event]),
     batch: (events: readonly DesktopEventEnvelope[]) => emit(events),
@@ -150,6 +160,27 @@ it("reports friendly error copy while retaining diagnostics and replacing identi
   const version = f.store.useStore.getState().errorVersion;
   f.store.report(error);
   expect(f.store.useStore.getState().errorVersion).toBe(version + 1);
+  f.unsubscribe();
+});
+
+it("sidebar changes skip list refresh and survive an older pending task response", async () => {
+  const f = await setup();
+  const settings = { interface: { sidebarCollapsed: true } } as PublicSettings;
+  f.bridge.listRecentSessions.mockResolvedValueOnce({
+    ok: true,
+    value: [{ ...f.session, title: "Updated" }],
+  });
+  const pending = f.store.refresh();
+  f.settingsChanged(settings, false);
+  await pending;
+  expect(f.bridge.listProjects).toHaveBeenCalledOnce();
+  expect(f.bridge.listRecentSessions).toHaveBeenCalledOnce();
+  expect(f.bridge.getSettings).toHaveBeenCalledOnce();
+  const state = f.store.useStore.getState();
+  expect(state.settings).toBe(settings);
+  expect(state.sessions.get(f.session.id)?.title).toBe("Updated");
+  f.settingsChanged(settings);
+  expect(f.bridge.listRecentSessions).toHaveBeenCalledTimes(2);
   f.unsubscribe();
 });
 

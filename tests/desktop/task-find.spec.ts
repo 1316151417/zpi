@@ -31,7 +31,7 @@ test("cold search indexes offscreen history without mounting every rich turn and
   try {
     app = await launchDesktop({ dir, url: "" });
     const page = await app.firstWindow();
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator('[data-run-id="run-159"]')).toBeAttached();
     await page.addInitScript(
       (id) =>
         localStorage.setItem(
@@ -95,9 +95,9 @@ test("cached history search avoids rereading stable text during navigation and s
   });
   let app: ElectronApplication | undefined;
   try {
-    app = await launchDesktop({ dir, url: server.url });
+    app = await launchDesktop({ dir, url: server.url, windowWidth: 800 });
     const page = await app.firstWindow();
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator("[data-history-run]")).toHaveCount(10);
     await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+f`);
     const input = bar(page).getByRole("textbox");
     await input.fill("最终回复");
@@ -291,11 +291,11 @@ test("search loads older history, preserves the active message and ignores tools
     // Keep the wide navigator from preloading older turns before the search.
     app = await launchDesktop({ dir, url: server.url, windowWidth: 800 });
     const page = await app.firstWindow();
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator("[data-history-run]")).toHaveCount(10);
     await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+f`);
     const input = bar(page).getByRole("textbox");
     await input.fill("最终回复 0");
-    await expect(page.getByTestId("run")).toHaveCount(30);
+    await expect(page.locator("[data-history-run]")).toHaveCount(30);
     await expect(count(page)).toHaveText("1/1");
     await expect.poll(() => highlight(page)).toEqual([{ text: "最终回复 0", key: "run-0:answer" }]);
     await expect(page.locator('[data-run-id="run-0"] .answer').first()).toBeInViewport();

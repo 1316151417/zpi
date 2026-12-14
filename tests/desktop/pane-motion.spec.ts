@@ -1,10 +1,114 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
+import { seedHistory } from "../history-fixture.ts";
+
+test("a split conversation and its title move in one direction when toggling the left sidebar", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-split-motion-"));
+  let app: Awaited<ReturnType<typeof launchDesktop>> | undefined;
+  try {
+    const cwd = join(dir, "workspace");
+    await mkdir(cwd);
+    seedHistory(dir, cwd, 8, {
+      answer: (i) =>
+        `## 回复 ${i}\n\n${"会随可用宽度换行的正文。".repeat(12)}\n\n| 项目 | 进度 |\n|---|---|\n| 测试 | 100% |`,
+    });
+    app = await launchDesktop({ dir, url: "", windowWidth: 1280 });
+    const page = await app.firstWindow();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const tables = page.locator(".main .markdown-table");
+    await expect(page.locator(".main [data-history-run]")).toHaveCount(8);
+    await expect(tables.last()).toBeVisible();
+    const table = await tables.last().elementHandle();
+    const right = page.locator(".right-pane");
+    await page.getByTestId("right-sidebar-toggle").click();
+    await expect(right).not.toHaveAttribute("data-animating");
+    for (const collapsed of [true, false]) {
+      const frames = await page.evaluate(async () => {
+        const toggle = document.querySelector<HTMLButtonElement>('[data-testid="left-sidebar-toggle"]');
+        const panel = document.querySelector(".right-pane");
+        const sidebar = document.querySelector(".sidebar");
+        const main = document.querySelector("main.main");
+        const title = document.querySelector(".topbar-title");
+        if (!toggle || !panel || !sidebar || !main || !title) throw Error("Missing split workspace");
+        const measure = () => ({
+          left: sidebar.getBoundingClientRect().width,
+          right: panel.getBoundingClientRect().width,
+          chat: main.getBoundingClientRect().width,
+          title: title.getBoundingClientRect().left,
+        });
+        const frames = [measure()];
+        const expanded = toggle.ariaExpanded;
+        toggle.click();
+        do {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          frames.push(measure());
+        } while (
+          toggle.ariaExpanded === expanded ||
+          sidebar.getAnimations().length ||
+          panel.getAnimations().length
+        );
+        return frames;
+      });
+      const start = frames[0];
+      const end = frames.at(-1);
+      if (!start || !end) throw Error("Missing animation frames");
+      expect(end.left === 0).toBe(collapsed);
+      expect(new Set(frames.map((frame) => frame.left)).size).toBeGreaterThan(2);
+      for (const frame of frames) {
+        const progress = (frame.left - start.left) / (end.left - start.left);
+        for (const key of ["right", "chat", "title"] as const) {
+          const expected = start[key] + progress * (end[key] - start[key]);
+          expect(Math.abs(frame[key] - expected), key).toBeLessThan(1);
+        }
+      }
+      await expect(right).not.toHaveAttribute("data-animating");
+      expect(await tables.last().evaluate((node, original) => node === original, table)).toBe(true);
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const scroller = document.querySelector(".main .conversation");
+            const column = document.querySelector(".main .conversation-inner");
+            const dock = document.querySelector(".main .composer-container");
+            if (!scroller || !column || !dock) throw Error("Missing conversation layout");
+            return Math.max(
+              scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+              Math.abs(column.getBoundingClientRect().width - dock.getBoundingClientRect().width),
+            );
+          }),
+        )
+        .toBeLessThan(1);
+    }
+    // Reverse mid-transition while reading an earlier turn. The old transition must not
+    // clear the new one or snap the reader back to the latest message.
+    const row = page.locator('[data-history-run="run-2"]');
+    const anchor = row.locator(".markdown-table");
+    await page.locator(".main .conversation").dispatchEvent("wheel", { deltaY: -1 });
+    await row.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    await anchor.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    await expect(anchor).toBeInViewport();
+    const top = await anchor.evaluate((node) => node.getBoundingClientRect().top);
+    const left = page.getByTestId("left-sidebar-toggle");
+    await left.evaluate(async (toggle) => {
+      const sidebar = document.querySelector(".sidebar");
+      if (!sidebar || !(toggle instanceof HTMLButtonElement)) throw Error("Missing sidebar");
+      const width = sidebar.getBoundingClientRect().width;
+      toggle.click();
+      while (sidebar.getBoundingClientRect().width === width)
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      toggle.click();
+    });
+    await expect(left).toHaveAttribute("aria-expanded", "true");
+    await expect(right).not.toHaveAttribute("data-animating");
+    await expect.poll(() => anchor.evaluate((node) => node.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  } finally {
+    await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
+  }
+});
 
 test("switching sidebar tasks restores full-view geometry without pane opening transitions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-pane-switch-"));
@@ -117,15 +221,18 @@ test("right pane slides with stable content in both layouts and resizes without 
           const toggle = document.querySelector<HTMLButtonElement>('[data-testid="right-sidebar-toggle"]');
           const panel = document.querySelector<HTMLElement>(".right-pane");
           const content = document.querySelector<HTMLElement>(".right-pane-content");
-          if (!toggle || !panel || !content) throw Error("Missing pane controls");
+          const header = document.querySelector(".topbar");
+          if (!toggle || !panel || !content || !header) throw Error("Missing pane controls");
           toggle.click();
           await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-          const animations = panel.getAnimations();
-          const layoutTransitions = animations.filter(
-            (animation) =>
-              animation instanceof CSSTransition &&
-              ["width", "margin-right"].includes(animation.transitionProperty),
-          );
+          const animations = [...panel.getAnimations(), ...header.getAnimations()];
+          const layoutTransitions = panel
+            .getAnimations()
+            .filter(
+              (animation) =>
+                animation instanceof CSSTransition &&
+                ["width", "margin-right"].includes(animation.transitionProperty),
+            );
           for (const animation of animations) {
             animation.pause();
             animation.currentTime = 100;
@@ -133,6 +240,7 @@ test("right pane slides with stable content in both layouts and resizes without 
           const measured = {
             layoutTransitions: layoutTransitions.length,
             width: panel.getBoundingClientRect().width,
+            headerMargin: Number.parseFloat(getComputedStyle(header).marginRight),
             target: Number.parseFloat(getComputedStyle(panel).getPropertyValue("--right-pane-width")),
             contentWidth: content.getBoundingClientRect().width,
             inert: panel.inert,
@@ -144,6 +252,7 @@ test("right pane slides with stable content in both layouts and resizes without 
         expect(middle.layoutTransitions).toBe(2);
         expect(middle.width).toBeGreaterThan(0);
         expect(middle.width).toBeLessThan(middle.target);
+        expect(middle.headerMargin).toBeCloseTo(width === 900 ? middle.width : 0, 1);
         expect(middle.contentWidth).toBeCloseTo(middle.target - 2, 1);
         expect(middle.inert).toBe(!opening);
       }

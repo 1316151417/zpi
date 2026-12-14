@@ -10,16 +10,16 @@
   overflow: clip;
   width: var(--left-sidebar-width);
   transition:
-    width 200ms ease-out,
-    opacity 200ms ease-out,
-    display 200ms allow-discrete;
+    width var(--pane-motion),
+    opacity var(--pane-motion),
+    display var(--pane-duration) allow-discrete;
 }
 /* Restore reading positions at the saved sidebar width before enabling user-triggered transitions. */
 .workspace-surface:not([data-ready]) > .sidebar {
   transition: none;
 }
 .workspace-surface[data-sidebar-resizing] > .sidebar {
-  transition: opacity 200ms ease-out;
+  transition: opacity var(--pane-motion);
 }
 .workspace-surface > .sidebar[hidden] {
   opacity: 0;
@@ -217,10 +217,10 @@
 }
 .right-pane[data-animating] {
   transition:
-    width 200ms ease-out,
-    opacity 200ms ease-out,
-    margin-right 200ms ease-out,
-    display 200ms allow-discrete;
+    width var(--pane-motion),
+    opacity var(--pane-motion),
+    margin-right var(--pane-motion),
+    display var(--pane-duration) allow-discrete;
 }
 .right-pane[data-resizing] {
   transition: none;
@@ -256,8 +256,22 @@
   width: 100%;
   container-type: inline-size;
 }
-.shell:not(.pane-full-view) .right-pane[data-animating]:not([data-resizing]) .right-pane-content {
+.shell:not(.pane-full-view) .right-pane[data-animating="true"]:not([data-resizing]) .right-pane-content {
   width: calc(var(--right-pane-width) - 2px);
+}
+/* 标题栏为窗口按钮留出的空间与侧栏同步变化，避免标题先向相反方向跳动。 */
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-surface[data-ready] .topbar,
+  .workspace-surface[data-ready] .automation-bar,
+  .pane-full-view .workspace-surface[data-ready] .pane-header {
+    transition: padding-left var(--pane-motion);
+  }
+  .workspace-surface:has(> .right-pane[data-animating]) .topbar {
+    transition:
+      padding-left var(--pane-motion),
+      padding-right var(--pane-motion),
+      margin-right var(--pane-motion);
+  }
 }
 .right-resizer {
   position: absolute;
@@ -1032,6 +1046,8 @@
 /* Match ZCode RootWorkspaceContent: keep the workspace mounted and in layout,
    and switch the whole surface immediately instead of animating each panel out. */
 .workspace-surface {
+  --pane-duration: 200ms;
+  --pane-motion: var(--pane-duration) ease-out;
   display: flex;
   width: 100%;
   height: 100%;

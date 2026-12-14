@@ -482,7 +482,7 @@ export interface DesktopBridge {
   submitChatGPTCallback(loginId: string, url: string): Promise<Result<void>>;
   cancelChatGPTLogin(loginId: string): Promise<Result<void>>;
   disconnectChatGPT(providerId: string): Promise<Result<{ settings: PublicSettings; warning?: string }>>;
-  onSettings(listener: (settings: PublicSettings) => void): () => void;
+  onSettings(listener: (settings: PublicSettings, refreshLists?: boolean) => void): () => void;
   discoverModels(input: {
     api?: ProviderApi;
     preset?: ProviderPresetId;

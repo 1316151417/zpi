@@ -348,7 +348,6 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
     void window.zpi
       .updatePreferences(input)
       .then(unwrap)
-      .then((value) => useStore.setState({ settings: value }))
       .catch((error) => setError(userErrorMessage(error)));
   };
   const save = async (nextModels = models, nextEnabled = enabled, nextName = name) => {

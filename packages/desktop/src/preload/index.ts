@@ -237,10 +237,8 @@ const bridge: DesktopBridge = {
     return () => ipcRenderer.removeListener("zpi:shortcut", handler);
   },
   onSettings(listener) {
-    const handler = (
-      _event: Electron.IpcRendererEvent,
-      settings: import("../shared/bridge.ts").PublicSettings,
-    ) => listener(settings);
+    const handler = (_event: Electron.IpcRendererEvent, ...args: Parameters<typeof listener>) =>
+      listener(...args);
     ipcRenderer.on("zpi:settings", handler);
     return () => ipcRenderer.removeListener("zpi:settings", handler);
   },

@@ -29,6 +29,7 @@ import { TerminalPane } from "./TerminalPane.tsx";
 import { unwrap } from "./unwrap.ts";
 export function RightPane({
   available,
+  leftCollapsed = false,
   sessionId,
   findRequest,
   onFindStateChange,
@@ -38,6 +39,7 @@ export function RightPane({
   findRequest?: FindRequest;
   onFindStateChange?: (state: FindState) => void;
   available: number;
+  leftCollapsed?: boolean;
   sessionId?: string;
   onSettings: () => void;
   workspaceVisible?: boolean;
@@ -53,26 +55,34 @@ export function RightPane({
   );
   const panel = useRef<HTMLElement>(null);
   const fullView = Boolean(state.fullView);
-  const previous = useRef({ open: state.open, fullView, sessionId });
+  const followLeft = state.open && leftCollapsed;
+  const previous = useRef({ open: state.open, fullView, sessionId, followLeft });
   useLayoutEffect(() => {
     const before = previous.current;
-    previous.current = { open: state.open, fullView, sessionId };
-    // Only animate within the split layout. Closing full view also restores the hidden main panel.
-    if (before.sessionId !== sessionId || before.open === state.open || before.fullView || fullView) return;
+    previous.current = { open: state.open, fullView, sessionId, followLeft };
+    if (before.sessionId !== sessionId || before.fullView || fullView) return;
+    const toggled = before.open !== state.open;
+    if (!toggled && before.followLeft === followLeft) return;
     const element = panel.current;
     if (!element || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    // 仅显式开合沿用 ZCode 的 200ms ease-out；锁住内容宽度，避免逐帧重排。
-    element.dataset.animating = "true";
-    const finish = () => element.removeAttribute("data-animating");
-    const timer = setTimeout(finish, 240);
-    // 原生窗口 resize 即刻打断开合过渡，不让宽度追着窗口变化。
-    window.addEventListener("resize", finish);
-    return () => {
-      clearTimeout(timer);
+    // 左栏开合时右栏的目标宽度也会变化，两者必须同步。仅右栏自身开合时锁住内容宽度。
+    element.dataset.animating = toggled ? "true" : "sidebar";
+    let active = true;
+    const finish = () => {
+      if (!active) return;
+      active = false;
+      cancelAnimationFrame(frame);
       window.removeEventListener("resize", finish);
-      finish();
+      element.removeAttribute("data-animating");
     };
-  }, [fullView, sessionId, state.open]);
+    // 依实际过渡结束或取消清理。快速反向时，上一轮完成回调不得移除新一轮样式。
+    const frame = requestAnimationFrame(() => {
+      const transitions = element.getAnimations().filter((animation) => animation instanceof CSSTransition);
+      void Promise.allSettled(transitions.map((animation) => animation.finished)).then(finish);
+    });
+    window.addEventListener("resize", finish);
+    return finish;
+  }, [fullView, sessionId, state.open, followLeft]);
   const tabs = visiblePaneTabs(sessionId, state.tabs);
   const activeTab =
     state.fullView === "conversation" ? undefined : tabs.find((tab) => tab.id === state.active);

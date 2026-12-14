@@ -11,12 +11,51 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { conversationRunPartition } from "../conversation-run-partition.ts";
+import { type ReadingAnchor, restoreReadingAnchor } from "../reading-position.ts";
 import type { RunView } from "../types.ts";
 
-export const historyWindowThreshold = 40;
+const historyBuffer = 1200;
 const estimatedRunHeight = 320;
-const retainedTailRuns = 4;
+const initialNeighbors = Math.ceil(historyBuffer / estimatedRunHeight);
+
+function measuredHeight(node: HTMLElement, entries?: ResizeObserverEntry[]) {
+  return entries?.[0]?.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height;
+}
+
+type JumpCheck = (viewport: DOMRect) => (() => void) | undefined;
+
+// 观察器在绘制后才通知。滚动越过缓冲区时，先检查哪些占位符进入视口，再统一补绘。
+function onScrollJump(scroll: HTMLElement, checks: Set<JumpCheck>) {
+  let previous = scroll.scrollTop;
+  const check = () => {
+    const current = scroll.scrollTop;
+    const distance = Math.abs(current - previous);
+    previous = current;
+    if (distance < historyBuffer / 2) return;
+    const viewport = scroll.getBoundingClientRect();
+    const pending: (() => void)[] = [];
+    for (const inspect of checks) {
+      const mount = inspect(viewport);
+      if (mount) pending.push(mount);
+    }
+    if (pending.length)
+      flushSync(() => {
+        for (const mount of pending) mount();
+      });
+  };
+  scroll.addEventListener("scroll", check, { passive: true });
+  return () => scroll.removeEventListener("scroll", check);
+}
+
+function onHistoryInteraction(doc: Document, update: () => void) {
+  const events = ["selectionchange", "focusin", "focusout"];
+  for (const event of events) doc.addEventListener(event, update);
+  return () => {
+    for (const event of events) doc.removeEventListener(event, update);
+  };
+}
 
 type SavedNodeState = { path: number[]; tag: string; open?: boolean; top?: number; left?: number };
 type SavedStates = Map<string, Map<string, SavedNodeState>>;
@@ -25,12 +64,12 @@ type Register = (id: string, node: HTMLDivElement | null, measure: () => void) =
 interface HistoryProps {
   runs: RunView[];
   root: RefObject<HTMLDivElement | null>;
-  windowed: boolean;
   initialRunId?: string;
   pinnedRunIds?: ReadonlySet<string>;
   renderRun(run: RunView): ReactNode;
 }
 interface CachedHistoryProps extends HistoryProps {
+  jumpChecks: Set<JumpCheck>;
   retainedStates: SavedStates;
   measuredHeights: Map<string, number>;
   transitionRunIds?: ReadonlySet<string>;
@@ -61,20 +100,17 @@ const HistoryRun = memo(function HistoryRun({
   measuredHeights: Map<string, number>;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const height = useRef(measuredHeights.get(run.runId) ?? estimatedRunHeight);
-  let retainedState = retainedStates.get(run.runId);
-  if (!retainedState) {
-    retainedState = new Map<string, SavedNodeState>();
-    retainedStates.set(run.runId, retainedState);
-  }
-  const measure = useCallback(() => {
-    const node = ref.current;
-    if (node?.dataset.historyMounted !== "true") return;
-    const bounds = node.getBoundingClientRect();
-    if (!Number.isFinite(bounds.height) || bounds.height <= 0) return;
-    height.current = bounds.height;
-    measuredHeights.set(run.runId, bounds.height);
-  }, [measuredHeights, run.runId]);
+  const measure = useCallback(
+    (entries?: ResizeObserverEntry[]) => {
+      const node = ref.current;
+      if (node?.dataset.historyMounted !== "true") return;
+      // 列宽连续变化时复用浏览器已测好的行高；挂载和移出窗口时仍需主动测量。
+      const next = measuredHeight(node, entries);
+      if (!Number.isFinite(next) || next <= 0 || measuredHeights.get(run.runId) === next) return;
+      measuredHeights.set(run.runId, next);
+    },
+    [measuredHeights, run.runId],
+  );
   const bind = useCallback(
     (node: HTMLDivElement | null) => {
       ref.current = node;
@@ -85,7 +121,7 @@ const HistoryRun = memo(function HistoryRun({
   useLayoutEffect(() => {
     if (!mounted || !ref.current) return;
     const root = ref.current;
-    for (const saved of retainedState.values()) {
+    for (const saved of retainedStates.get(run.runId)?.values() ?? []) {
       let node: Element | undefined = root;
       for (const index of saved.path) node = node?.children[index];
       if (!(node instanceof HTMLElement) || node.tagName !== saved.tag) continue;
@@ -103,7 +139,12 @@ const HistoryRun = memo(function HistoryRun({
         path.unshift(Array.prototype.indexOf.call(parent.children, current));
         current = parent;
       }
-      retainedState.set(path.join("/"), {
+      let saved = retainedStates.get(run.runId);
+      if (!saved) {
+        saved = new Map();
+        retainedStates.set(run.runId, saved);
+      }
+      saved.set(path.join("/"), {
         path,
         tag: node.tagName,
         ...(node instanceof HTMLDetailsElement
@@ -121,13 +162,13 @@ const HistoryRun = memo(function HistoryRun({
       root.removeEventListener("toggle", retain, true);
       root.removeEventListener("scroll", retain, true);
     };
-  }, [mounted, measure, retainedState]);
+  }, [mounted, measure, retainedStates, run.runId]);
   return (
     <div
       ref={bind}
       data-history-run={run.runId}
       data-history-mounted={mounted}
-      style={mounted ? undefined : { height: height.current }}
+      style={mounted ? undefined : { height: measuredHeights.get(run.runId) ?? estimatedRunHeight }}
     >
       {mounted ? renderRun(run) : null}
     </div>
@@ -137,22 +178,31 @@ const HistoryRun = memo(function HistoryRun({
 const WindowedHistory = memo(function WindowedHistory({
   runs,
   root,
-  windowed,
+  live = true,
+  jumpChecks,
   initialRunId,
   pinnedRunIds,
   renderRun,
   retainedStates,
   measuredHeights,
-}: CachedHistoryProps) {
+}: CachedHistoryProps & { live?: boolean }) {
+  const ordered = useRef(runs);
   const nodes = useRef(new Map<string, { node: HTMLDivElement; measure: () => void }>());
   const observer = useRef<IntersectionObserver | null>(null);
   const intersecting = useRef(new Set<string>());
+  // 首次观察在绘制后才送达。先填满书签或末尾附近，之后完全交给像素缓冲区。
   const [visible, setVisible] = useState(() => {
-    const index = runs.findIndex((run) => run.runId === initialRunId);
-    return new Set(index < 0 ? [] : runs.slice(Math.max(0, index - 4), index + 5).map((run) => run.runId));
+    const saved = initialRunId ? runs.findIndex((run) => run.runId === initialRunId) : -1;
+    const index = saved >= 0 ? saved : live ? runs.length - 1 : -1;
+    return new Set(
+      index < 0
+        ? []
+        : runs
+            .slice(Math.max(0, index - initialNeighbors), index + initialNeighbors + 1)
+            .map((run) => run.runId),
+    );
   });
   const mounted = useRef(new Set<string>());
-  const wasWindowed = useRef(windowed);
   const register = useCallback<Register>((id, node, measure) => {
     const previous = nodes.current.get(id);
     if (previous) observer.current?.unobserve(previous.node);
@@ -164,11 +214,37 @@ const WindowedHistory = memo(function WindowedHistory({
       intersecting.current.delete(id);
     }
   }, []);
+  const reveal = useCallback<JumpCheck>((viewport) => {
+    const rows = ordered.current;
+    const at = (index: number) => nodes.current.get(rows[index].runId)?.node;
+    let low = 0,
+      high = rows.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if ((at(mid)?.getBoundingClientRect().bottom ?? 0) <= viewport.top) low = mid + 1;
+      else high = mid;
+    }
+    const missing: string[] = [];
+    for (let index = low; index < rows.length; index++) {
+      const node = at(index);
+      if (!node || node.getBoundingClientRect().top >= viewport.bottom) break;
+      if (node.dataset.historyMounted === "false") missing.push(rows[index].runId);
+    }
+    if (!missing.length) return;
+    return () => setVisible((current) => new Set([...current, ...missing]));
+  }, []);
+  // 跨分块跳转时，新分块的观察器要到下一帧才能报告相交的行。
+  useLayoutEffect(() => {
+    const scroll = root.current;
+    if (!live && scroll?.clientHeight) reveal(scroll.getBoundingClientRect())?.();
+  }, [live, root, reveal]);
   useEffect(() => {
     // 父级滚动容器的 ref 在子组件 layout effect 之后才挂好，必须等提交完成再观察。
     const scroll = root.current;
-    if (!windowed || !scroll) return;
+    if (!scroll) return;
+    let observed = false;
     const update = () => {
+      if (!observed) return;
       const next = new Set(intersecting.current);
       const selection = scroll.ownerDocument.getSelection();
       for (const id of mounted.current) {
@@ -182,6 +258,7 @@ const WindowedHistory = memo(function WindowedHistory({
     };
     const intersection = new IntersectionObserver(
       (entries) => {
+        observed = true;
         for (const entry of entries) {
           const id = (entry.target as HTMLElement).dataset.historyRun;
           if (!id) continue;
@@ -193,79 +270,62 @@ const WindowedHistory = memo(function WindowedHistory({
         }
         update();
       },
-      { root: scroll, rootMargin: "1200px 0px" },
+      { root: scroll, rootMargin: `${historyBuffer}px 0px` },
     );
     observer.current = intersection;
     for (const { node } of nodes.current.values()) intersection.observe(node);
-    scroll.ownerDocument.addEventListener("selectionchange", update);
-    scroll.ownerDocument.addEventListener("focusin", update);
-    scroll.ownerDocument.addEventListener("focusout", update);
+    jumpChecks.add(reveal);
+    const stopInteraction = onHistoryInteraction(scroll.ownerDocument, update);
     return () => {
+      stopInteraction();
+      jumpChecks.delete(reveal);
       intersection.disconnect();
       observer.current = null;
       intersecting.current.clear();
-      scroll.ownerDocument.removeEventListener("selectionchange", update);
-      scroll.ownerDocument.removeEventListener("focusin", update);
-      scroll.ownerDocument.removeEventListener("focusout", update);
     };
-  }, [root, windowed]);
-  const partition = conversationRunPartition(runs);
-  const renderHistory = useMemo(() => {
-    const retained = new Set<string>();
-    const rows = partition.history.map((run, index) => {
-      const show =
-        !windowed ||
-        run.status === "running" ||
-        index >= runs.length - retainedTailRuns ||
-        (!wasWindowed.current && mounted.current.has(run.runId)) ||
-        visible.has(run.runId) ||
-        pinnedRunIds?.has(run.runId) === true;
-      if (show) retained.add(run.runId);
-      return (
-        <HistoryRun
-          key={run.runId}
-          run={run}
-          mounted={show}
-          register={register}
-          renderRun={renderRun}
-          retainedStates={retainedStates}
-          measuredHeights={measuredHeights}
-        />
-      );
-    });
-    return { rows, retained };
-  }, [
-    partition.history,
-    windowed,
-    visible,
-    pinnedRunIds,
-    register,
-    renderRun,
-    runs.length,
-    retainedStates,
-    measuredHeights,
-  ]);
-  const nextMounted = new Set(renderHistory.retained);
-  const tail = partition.tail;
-  if (tail) nextMounted.add(tail.runId);
-  useLayoutEffect(() => {
-    mounted.current = nextMounted;
-    wasWindowed.current = windowed;
-  });
-  return [
-    ...renderHistory.rows,
-    tail && (
+  }, [root, reveal, jumpChecks]);
+  // 只有最后一个分块有常驻尾轮。流式更新时其余行继续复用历史切片。
+  const { history, tail } = live ? conversationRunPartition(runs) : { history: runs, tail: undefined };
+  const row = useCallback(
+    (run: RunView, show: boolean) => (
       <HistoryRun
-        key={tail.runId}
-        run={tail}
-        mounted
+        key={run.runId}
+        run={run}
+        mounted={show}
         register={register}
         renderRun={renderRun}
         retainedStates={retainedStates}
         measuredHeights={measuredHeights}
       />
     ),
-  ];
+    [register, renderRun, retainedStates, measuredHeights],
+  );
+  const tailId = tail?.runId;
+  const { rows, retained } = useMemo(() => {
+    const retained = new Set<string>();
+    if (tailId) retained.add(tailId);
+    // 向上翻页时在父组件恢复锚点前测出相邻新行的高度，避免下一帧占位符换成正文时跳动。
+    const first = ordered.current[0]?.runId;
+    const boundary =
+      first && first !== history[0]?.runId && mounted.current.has(first)
+        ? history.findIndex((run) => run.runId === first)
+        : -1;
+    const rows = history.map((run, index) => {
+      const show =
+        (index < boundary && index >= boundary - initialNeighbors) ||
+        run.status === "running" ||
+        visible.has(run.runId) ||
+        pinnedRunIds?.has(run.runId) === true;
+      if (show) retained.add(run.runId);
+      return row(run, show);
+    });
+    return { rows, retained };
+  }, [history, tailId, visible, pinnedRunIds, row]);
+  useLayoutEffect(() => {
+    ordered.current = runs;
+    mounted.current = retained;
+  }, [runs, retained]);
+  return tail ? [...rows, row(tail, true)] : rows;
 });
 
 // Large histories retain one lightweight placeholder per chunk instead of one per run.
@@ -326,40 +386,44 @@ const HistoryChunk = memo(function HistoryChunk({
   index,
   start,
   live,
+  jumpChecks,
   retainedStates,
   measuredHeights,
   transitionRunIds,
 }: CachedHistoryProps & { index: number; start: number; live: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  const height = useRef(
-    runs.reduce((total, run) => total + (measuredHeights.get(run.runId) ?? estimatedRunHeight), 0),
-  );
-  const previousCount = useRef(runs.length);
-  if (previousCount.current !== runs.length) {
-    height.current = runs.reduce(
-      (total, run) => total + (measuredHeights.get(run.runId) ?? estimatedRunHeight),
-      0,
-    );
-    previousCount.current = runs.length;
+  const size = useRef({ count: 0, height: 0 });
+  if (size.current.count !== runs.length) {
+    size.current = {
+      count: runs.length,
+      height: runs.reduce((total, run) => total + (measuredHeights.get(run.runId) ?? estimatedRunHeight), 0),
+    };
   }
   const [observed, setObserved] = useState(false);
   const [near, setNear] = useState(false);
   const [interaction, setInteraction] = useState(false);
-  const forced =
-    live ||
-    runs.some(
-      (run) =>
-        run.status === "running" ||
-        run.runId === initialRunId ||
-        pinnedRunIds?.has(run.runId) ||
-        (!observed && transitionRunIds?.has(run.runId)),
-    );
-  const active = near || interaction || forced;
   const pinned = useMemo(
     () =>
       !observed && transitionRunIds ? new Set([...(pinnedRunIds ?? []), ...transitionRunIds]) : pinnedRunIds,
     [observed, transitionRunIds, pinnedRunIds],
   );
+  const active =
+    near ||
+    interaction ||
+    live ||
+    runs.some((run) => run.status === "running" || run.runId === initialRunId || pinned?.has(run.runId));
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || active) return;
+    const reveal: JumpCheck = (viewport) => {
+      const bounds = node.getBoundingClientRect();
+      if (bounds.bottom > viewport.top && bounds.top < viewport.bottom) return () => setNear(true);
+    };
+    jumpChecks.add(reveal);
+    return () => {
+      jumpChecks.delete(reveal);
+    };
+  }, [jumpChecks, active]);
   useEffect(() => {
     const node = ref.current;
     const scroll = root.current;
@@ -369,26 +433,23 @@ const HistoryChunk = memo(function HistoryChunk({
         setNear(entries.some((entry) => entry.isIntersecting));
         setObserved(true);
       },
-      { root: scroll, rootMargin: "1200px 0px" },
+      { root: scroll, rootMargin: `${historyBuffer}px 0px` },
     );
     observer.observe(node);
-    const update = () => setInteraction(hasHistoryInteraction(node));
-    node.ownerDocument.addEventListener("selectionchange", update);
-    node.ownerDocument.addEventListener("focusin", update);
-    node.ownerDocument.addEventListener("focusout", update);
+    const stopInteraction = onHistoryInteraction(node.ownerDocument, () =>
+      setInteraction(hasHistoryInteraction(node)),
+    );
     return () => {
       observer.disconnect();
-      node.ownerDocument.removeEventListener("selectionchange", update);
-      node.ownerDocument.removeEventListener("focusin", update);
-      node.ownerDocument.removeEventListener("focusout", update);
+      stopInteraction();
     };
   }, [root]);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node || !active) return;
-    const measure = () => {
-      const value = node.getBoundingClientRect().height;
-      if (value > 0) height.current = value;
+    const measure = (entries?: ResizeObserverEntry[]) => {
+      const value = measuredHeight(node, entries);
+      if (value > 0) size.current.height = value;
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -407,13 +468,14 @@ const HistoryChunk = memo(function HistoryChunk({
       data-history-chunk={index}
       data-history-start={start}
       data-history-end={start + runs.length}
-      style={active ? undefined : { height: height.current, overflowAnchor: "none" }}
+      style={active ? undefined : { height: size.current.height, overflowAnchor: "none" }}
     >
       {active && (
         <WindowedHistory
           runs={runs}
           root={root}
-          windowed
+          live={live}
+          jumpChecks={jumpChecks}
           initialRunId={initialRunId}
           pinnedRunIds={pinned}
           renderRun={renderRun}
@@ -426,25 +488,24 @@ const HistoryChunk = memo(function HistoryChunk({
 });
 
 export const ConversationHistory = memo(function ConversationHistory(props: HistoryProps) {
-  const { runs, windowed } = props;
+  const { runs } = props;
   const [layoutLocked, setLayoutLocked] = useState(false);
   const chunked = useRef(false);
+  const jumpChecks = useRef(new Set<JumpCheck>()).current;
   useEffect(() => {
     const root = props.root.current;
     if (!root) return;
     const update = () => setLayoutLocked(hasHistoryInteraction(root));
     update();
-    root.ownerDocument.addEventListener("selectionchange", update);
-    root.ownerDocument.addEventListener("focusin", update);
-    root.ownerDocument.addEventListener("focusout", update);
+    const stopJump = onScrollJump(root, jumpChecks);
+    const stopInteraction = onHistoryInteraction(root.ownerDocument, update);
     return () => {
-      root.ownerDocument.removeEventListener("selectionchange", update);
-      root.ownerDocument.removeEventListener("focusin", update);
-      root.ownerDocument.removeEventListener("focusout", update);
+      stopJump();
+      stopInteraction();
     };
-  }, [props.root]);
-  const layoutAnchor = useRef<{ id: string; top: number } | null>(null);
-  const nextChunked = layoutLocked ? chunked.current : windowed && runs.length >= chunkThreshold;
+  }, [props.root, jumpChecks]);
+  const layoutAnchor = useRef<ReadingAnchor | null>(null);
+  const nextChunked = layoutLocked ? chunked.current : runs.length >= chunkThreshold;
   if (nextChunked !== chunked.current) {
     const root = props.root.current;
     const top = root?.getBoundingClientRect().top ?? 0;
@@ -452,7 +513,7 @@ export const ConversationHistory = memo(function ConversationHistory(props: Hist
       root?.querySelectorAll<HTMLElement>('[data-history-mounted="true"]') ?? [],
     ).find((node) => node.getBoundingClientRect().bottom > top);
     layoutAnchor.current = anchor?.dataset.historyRun
-      ? { id: anchor.dataset.historyRun, top: anchor.getBoundingClientRect().top }
+      ? { runId: anchor.dataset.historyRun, offset: top - anchor.getBoundingClientRect().top }
       : null;
     chunked.current = nextChunked;
   }
@@ -460,15 +521,21 @@ export const ConversationHistory = memo(function ConversationHistory(props: Hist
     const root = props.root.current;
     const anchor = layoutAnchor.current;
     layoutAnchor.current = null;
-    if (!root || !anchor) return;
-    const node = Array.from(root.querySelectorAll<HTMLElement>("[data-history-run]")).find(
-      (node) => node.dataset.historyRun === anchor.id,
-    );
-    if (node) root.scrollTop += node.getBoundingClientRect().top - anchor.top;
+    if (root && anchor) restoreReadingAnchor(root, anchor);
   });
-  const partition = conversationRunPartition(runs);
   const savedStates = useRef<SavedStates>(new Map());
   const heights = useRef(new Map<string, number>());
+  const shared = {
+    ...props,
+    jumpChecks,
+    retainedStates: savedStates.current,
+    measuredHeights: heights.current,
+  };
+  return chunked.current ? <ChunkedHistory {...shared} /> : <WindowedHistory {...shared} />;
+});
+
+function ChunkedHistory(props: CachedHistoryProps) {
+  const partition = conversationRunPartition(props.runs);
   const transitionRunIds = useMemo(
     () =>
       new Set(
@@ -478,12 +545,6 @@ export const ConversationHistory = memo(function ConversationHistory(props: Hist
       ),
     [partition.history, props.root],
   );
-  const shared = {
-    ...props,
-    retainedStates: savedStates.current,
-    measuredHeights: heights.current,
-    transitionRunIds,
-  };
   const previousGroups = useRef<{ runs: readonly RunView[]; groups: HistoryGroup[] }>({
     runs: [],
     groups: [],
@@ -503,7 +564,6 @@ export const ConversationHistory = memo(function ConversationHistory(props: Hist
     }
     return groups;
   }, [historyChunks, partition.tail]);
-  if (!chunked.current) return <WindowedHistory {...shared} />;
   let start = 0;
   return (
     <>
@@ -512,7 +572,8 @@ export const ConversationHistory = memo(function ConversationHistory(props: Hist
         start += group.runs.length;
         return (
           <HistoryChunk
-            {...shared}
+            {...props}
+            transitionRunIds={transitionRunIds}
             key={group.key}
             runs={group.runs}
             index={index}
@@ -523,4 +584,4 @@ export const ConversationHistory = memo(function ConversationHistory(props: Hist
       })}
     </>
   );
-});
+}

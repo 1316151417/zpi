@@ -8,6 +8,7 @@ import {
   type FileLocation,
   type FileOpenOrigin,
   Notice,
+  type SessionView,
   type SubagentTask,
   TaskFindBar,
   type WebOpenOptions,
@@ -206,6 +207,29 @@ function openLink(url: string, options?: WebOpenOptions): void {
 function showSubagent(task: SubagentTask) {
   paneTask(openSubagent(task));
 }
+function navigateOrigin(origin: NonNullable<SessionView["forkOrigin"]>) {
+  void (async () => {
+    if (!useStore.getState().sessions.has(origin.sessionId)) throw new Error("原任务已不存在");
+    const navigation = beginNavigation();
+    const current = () => navigation.current() && useStore.getState().selected === origin.sessionId;
+    await selectSession(origin.sessionId, navigation);
+    while (
+      !useStore
+        .getState()
+        .views.get(origin.sessionId)
+        ?.runs.some((run) => run.runId === origin.runId) &&
+      useStore.getState().historyCursors.get(origin.sessionId) != null
+    ) {
+      if (!current()) return;
+      const cursor = useStore.getState().historyCursors.get(origin.sessionId);
+      await loadEarlier(origin.sessionId);
+      if (useStore.getState().historyCursors.get(origin.sessionId) === cursor) break;
+    }
+    requestAnimationFrame(() => {
+      if (current()) window.dispatchEvent(new CustomEvent("zpi:scroll-to-run", { detail: origin }));
+    });
+  })().catch(report);
+}
 export function App() {
   const state = useStore(useShallow(selectAppState));
   const records = useStore(useShallow(selectTaskRecords));
@@ -279,11 +303,7 @@ export function App() {
     ? sidebarLimits.collapsed
     : boundedWidth(dragWidth ?? prefs?.sidebarWidth ?? sidebarLimits.default);
   const updatePrefs = (input: Partial<InterfacePreferences>) => {
-    void window.zpi
-      .updatePreferences(input)
-      .then(unwrap)
-      .then((settings) => useStore.setState({ settings }))
-      .catch(report);
+    void window.zpi.updatePreferences(input).then(unwrap).catch(report);
   };
   useEffect(() => {
     const resize = () => setViewport(window.innerWidth);
@@ -343,17 +363,12 @@ export function App() {
     const offNotificationSound = window.zpi.onTaskNotificationSound(() => {
       void playTaskNotificationSound();
     });
-    const offSettings = window.zpi.onSettings((settings) => {
-      useStore.setState({ settings });
-      void refresh().catch(report);
-    });
     void initialize();
     return () => {
       unsubscribe();
       offPanes();
       offNotificationClick();
       offNotificationSound();
-      offSettings();
     };
   }, [leaveAutomations]);
   const selected = state.selected;
@@ -415,6 +430,13 @@ export function App() {
       void window.zpi.abortRun({ sessionId: selected, runId: activeRun.runId }).then(unwrap).catch(report);
   }, [selected, activeRun?.runId]);
   useStopOnEscape(automationsOpen ? undefined : stop);
+  const retryModel = useCallback(
+    (runId: string) => {
+      if (!selected) return Promise.reject(new Error("任务未选中"));
+      return window.zpi.retryModelRequest({ sessionId: selected, runId }).then(unwrap);
+    },
+    [selected],
+  );
   const copyCode = useCallback((text: string) => window.zpi.copyText(text).then(unwrap), []);
   const openFile = useCallback(
     (path: string, location?: FileLocation, origin?: FileOpenOrigin) => {
@@ -1004,9 +1026,7 @@ export function App() {
               />
               <Conversation
                 renderToolResult={renderToolResult}
-                onRetryModel={(runId) =>
-                  window.zpi.retryModelRequest({ sessionId: view.sessionId, runId }).then(unwrap)
-                }
+                onRetryModel={retryModel}
                 suggestions={state.activeSuggestions}
                 onOpenSubagent={showSubagent}
                 visualizationServices={visualizationServices}
@@ -1029,32 +1049,7 @@ export function App() {
                 }
                 workspace={workspace}
                 view={view}
-                onNavigateOrigin={(origin) => {
-                  void (async () => {
-                    if (!useStore.getState().sessions.has(origin.sessionId))
-                      throw new Error("原任务已不存在");
-                    const navigation = beginNavigation();
-                    const current = () =>
-                      navigation.current() && useStore.getState().selected === origin.sessionId;
-                    await selectSession(origin.sessionId, navigation);
-                    while (
-                      !useStore
-                        .getState()
-                        .views.get(origin.sessionId)
-                        ?.runs.some((run) => run.runId === origin.runId) &&
-                      useStore.getState().historyCursors.get(origin.sessionId) != null
-                    ) {
-                      if (!current()) return;
-                      const cursor = useStore.getState().historyCursors.get(origin.sessionId);
-                      await loadEarlier(origin.sessionId);
-                      if (useStore.getState().historyCursors.get(origin.sessionId) === cursor) break;
-                    }
-                    requestAnimationFrame(() => {
-                      if (current())
-                        window.dispatchEvent(new CustomEvent("zpi:scroll-to-run", { detail: origin }));
-                    });
-                  })().catch(report);
-                }}
+                onNavigateOrigin={navigateOrigin}
                 onAddSelection={view.question ? undefined : addSelection}
                 onSideChat={
                   canOpenSideChat(record) && !view.question
@@ -1189,6 +1184,7 @@ export function App() {
           onSettings={() => setSettingsOpen(true)}
           workspaceVisible={!settingsOpen && !automationsOpen}
           available={viewport - width}
+          leftCollapsed={collapsed}
           sessionId={selected}
           findRequest={find.open && find.scope === "changes" ? find.request : undefined}
           onFindStateChange={find.update}

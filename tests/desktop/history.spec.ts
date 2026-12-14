@@ -24,30 +24,31 @@ test("packaged ten complete Agent calls, upward paging, reading position and res
     app = await launchDesktop({ dir, windowWidth: 800, url: server.url, packaged: true });
     let page = await app.firstWindow();
     await expect.poll(() => page.locator(".conversation").evaluate((el) => el.clientWidth)).toBeLessThan(864);
-    await expect(page.getByTestId("run")).toHaveCount(10);
-    const first = page.getByTestId("run").filter({ hasText: "用户上下文 20" });
+    await expect(page.locator("[data-history-run]")).toHaveCount(10);
+    const readingOffset = () =>
+      page.locator('[data-run-id="run-20"]').evaluate((row) => {
+        const root = row.closest(".conversation");
+        if (!root) throw Error("Missing conversation");
+        return row.getBoundingClientRect().top - root.getBoundingClientRect().top;
+      });
     const before = await page.locator(".conversation").evaluate((el) => {
       el.scrollTop = 0;
-      return el.querySelector('[data-run-id="run-20"]')?.getBoundingClientRect().y;
+      const row = el.querySelector('[data-history-run="run-20"]');
+      if (!row) throw Error("Missing first history row");
+      return row.getBoundingClientRect().top - el.getBoundingClientRect().top;
     });
-    await expect(page.getByTestId("run")).toHaveCount(20);
-    await expect
-      .poll(async () => Math.abs(((await first.boundingBox())?.y ?? 0) - (before ?? 0)))
-      .toBeLessThan(4);
-    const scroll = await page.locator(".conversation").evaluate((el) => el.scrollTop);
+    await expect(page.locator("[data-history-run]")).toHaveCount(20);
+    await expect(page.locator('[data-run-id="run-20"]')).toContainText("用户上下文 20");
+    await expect.poll(readingOffset).toBeCloseTo(before, 0);
     await create(page);
     await select(page, seed.id);
-    await expect(page.getByTestId("run")).toHaveCount(20);
-    await expect
-      .poll(() => page.locator(".conversation").evaluate((el) => el.scrollTop))
-      .toBeCloseTo(scroll, 0);
+    await expect(page.locator("[data-history-run]")).toHaveCount(20);
+    await expect.poll(readingOffset).toBeCloseTo(before, 0);
     await app.close();
     app = await launchDesktop({ dir, windowWidth: 800, url: server.url, packaged: true });
     page = await app.firstWindow();
-    await expect(page.getByTestId("run")).toHaveCount(20);
-    await expect
-      .poll(() => page.locator(".conversation").evaluate((el) => el.scrollTop))
-      .toBeCloseTo(scroll, 0);
+    await expect(page.locator("[data-history-run]")).toHaveCount(20);
+    await expect.poll(readingOffset).toBeCloseTo(before, 0);
     await page.screenshot({ path: "test-results/desktop-history-paged.png" });
     const latest = page.getByRole("button", { name: "回到最新" });
     await expect(latest).toHaveText("");

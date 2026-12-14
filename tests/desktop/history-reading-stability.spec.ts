@@ -41,7 +41,7 @@ test("native reading anchors survive delayed images above a partial turn while i
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator('[data-run-id="run-59"]')).toBeAttached();
     await page.addInitScript(
       (id) =>
         localStorage.setItem(

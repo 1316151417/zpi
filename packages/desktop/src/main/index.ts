@@ -1241,7 +1241,7 @@ async function launch(): Promise<void> {
           shortcuts.setCapture(args[0] as boolean);
           break;
         case "updatePreferences": {
-          value = settings.updatePreferences(
+          const updated = settings.updatePreferences(
             object(0, [
               "theme",
               "fontSize",
@@ -1262,9 +1262,12 @@ async function launch(): Promise<void> {
               "tasksCollapsed",
             ]) as Partial<InterfacePreferences>,
           );
-          const preferences = settings.get().interface;
-          nativeTheme.themeSource = preferences.theme;
-          keepAwake(preferences.keepAwakeWhileRunning);
+          if (nativeTheme.themeSource !== updated.interface.theme)
+            nativeTheme.themeSource = updated.interface.theme;
+          keepAwake(updated.interface.keepAwakeWhileRunning);
+          // 界面偏好已随事件送达，侧栏开合无需再拉取项目、任务及设置。
+          window.webContents.send("zpi:settings", updated, false);
+          value = updated;
           break;
         }
         case "setSessionSelection":
@@ -1473,7 +1476,6 @@ async function launch(): Promise<void> {
         [
           "updateShortcuts",
           "updateAutoArchive",
-          "updatePreferences",
           "saveWebSearch",
           "saveProvider",
           "deleteProvider",

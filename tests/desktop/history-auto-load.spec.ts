@@ -17,10 +17,14 @@ test("scrolling near older messages loads one page, preserves the anchor and can
     app = await launchDesktop({ dir, windowWidth: 800, url: "" });
     let page = await app.firstWindow();
     await expect.poll(() => page.locator(".conversation").evaluate((el) => el.clientWidth)).toBeLessThan(864);
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator("[data-history-run]")).toHaveCount(10);
     await expect(page.getByRole("button", { name: "回到最新" })).toBeHidden();
     // The first run may be a continuation whose user header arrives in the next page.
-    const anchorId = await page.getByTestId("run").nth(1).getAttribute("data-run-id");
+    await page.locator(".conversation").evaluate((root) => {
+      root.scrollTop = 260;
+    });
+    await expect(page.locator('[data-run-id="run-20"]')).toBeAttached();
+    const anchorId = await page.locator("[data-history-run]").nth(1).getAttribute("data-history-run");
     if (!anchorId) throw new Error("Missing initial history anchor");
     const anchor = page.locator(`[data-run-id="${anchorId}"]`);
     const before = await page.locator(".conversation").evaluate((el, id) => {
@@ -29,25 +33,27 @@ test("scrolling near older messages loads one page, preserves the anchor and can
       if (!anchor) throw new Error("Initial history anchor is not loaded");
       return anchor.getBoundingClientRect().y;
     }, anchorId);
-    await expect(page.getByTestId("run")).toHaveCount(20);
+    await expect(page.locator("[data-history-run]")).toHaveCount(20);
     await expect
       .poll(async () => Math.abs(((await anchor.boundingBox())?.y ?? 0) - (before ?? 0)))
       .toBeLessThan(4);
     await expect(page.getByRole("button", { name: "回到最新" })).toBeVisible();
-    const scroll = await page.locator(".conversation").evaluate((el) => el.scrollTop);
+    // Unmeasured placeholders can change the absolute scrollTop. Preserve the visible message offset.
     await page.getByLabel("消息", { exact: true }).focus();
     await app.close();
     app = await launchDesktop({ dir, windowWidth: 800, url: "" });
     page = await app.firstWindow();
     await expect(page.locator(`.session-row[data-session-id="${seed.id}"]`)).toBeVisible();
-    await expect(page.getByTestId("run")).toHaveCount(20);
+    await expect(page.locator("[data-history-run]")).toHaveCount(20);
     await expect
-      .poll(() => page.locator(".conversation").evaluate((el) => el.scrollTop))
-      .toBeCloseTo(scroll, 0);
+      .poll(() =>
+        page.locator(`[data-run-id="${anchorId}"]`).evaluate((node) => node.getBoundingClientRect().y),
+      )
+      .toBeCloseTo(before, 0);
     await page.locator(".conversation").evaluate((el) => {
       el.scrollTop = 0;
     });
-    await expect(page.getByTestId("run")).toHaveCount(30);
+    await expect(page.locator("[data-history-run]")).toHaveCount(30);
     // A call-bounded page may still omit the first run's user-message prefix.
     await page.locator(".conversation").evaluate((el) => {
       el.scrollTop = 0;
@@ -68,7 +74,7 @@ test("automatic history failure reports an error without looping, and explicit r
     app = await launchDesktop({ dir, url: "" });
     const page = await app.firstWindow();
     await page.setViewportSize({ width: 700, height: 800 });
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator("[data-history-run]")).toHaveCount(10);
     await app.evaluate(({ ipcMain }) => {
       const bus = ipcMain as typeof ipcMain & {
         _invokeHandlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
@@ -90,12 +96,12 @@ test("automatic history failure reports an error without looping, and explicit r
       el.scrollTop = 0;
     });
     await expect(page.locator(".conversation").getByRole("alert")).toContainText("历史暂时不可用");
-    await expect(page.getByTestId("run")).toHaveCount(10);
+    await expect(page.locator("[data-history-run]")).toHaveCount(10);
     const calls = () =>
       app?.evaluate(() => (globalThis as typeof globalThis & { historyCalls(): number }).historyCalls());
     expect(await calls()).toBe(1);
     await page.getByRole("button", { name: "加载失败，点击重试" }).click({ timeout: 5000 });
-    await expect(page.getByTestId("run")).toHaveCount(20);
+    await expect(page.locator("[data-history-run]")).toHaveCount(20);
     await expect(page.locator(".conversation").getByRole("alert")).toHaveCount(0);
     expect(await calls()).toBe(2);
   } finally {

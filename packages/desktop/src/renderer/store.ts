@@ -387,6 +387,12 @@ export function subscribeEvents(): () => void {
   const flush = () => void flushDrafts().catch(report);
   const offBeforeQuit = window.zpi.onBeforeQuit(flushDrafts);
   const offTasks = window.zpi.onTasksChanged?.(() => void refresh().catch(report));
+  const offSettings = window.zpi.onSettings((settings, refreshLists = true) => {
+    // 已在途的列表请求仍可更新任务，但不能用旧设置把刚切换的侧栏弹回去。
+    settingsUpdatedThrough = requestedRefresh;
+    useStore.setState({ settings });
+    if (refreshLists) void refresh().catch(report);
+  });
   window.addEventListener("beforeunload", flush);
   const flushEvents = () => {
     if (frame) cancelAnimationFrame(frame);
@@ -426,6 +432,7 @@ export function subscribeEvents(): () => void {
     flush();
     offBeforeQuit();
     offTasks?.();
+    offSettings();
     window.removeEventListener("beforeunload", flush);
     document.removeEventListener("visibilitychange", visibility);
     off();
@@ -511,6 +518,7 @@ export async function saveDraftWorktree(id: string, enabled: boolean, ref: strin
 }
 let requestedRefresh = 0;
 let appliedRefresh = 0;
+let settingsUpdatedThrough = 0;
 export async function refresh(): Promise<void> {
   const request = ++requestedRefresh;
   const before = useStore.getState().sessions;
@@ -569,7 +577,7 @@ export async function refresh(): Promise<void> {
         ];
       }),
     ),
-    settings,
+    ...(request > settingsUpdatedThrough ? { settings } : {}),
   });
 }
 export function accept(snapshot: SessionSnapshot): void {
@@ -676,13 +684,13 @@ export async function selectSession(id: string, navigation = beginNavigation()):
         cursor = snapshot.historyCursor ?? null;
       try {
         const reading = readReadingBookmark(localStorage.getItem(`zpi.reading.${id}`));
-        while (
-          reading?.following === false &&
-          cursor !== null &&
-          (reading.runId
-            ? !view.runs.some((run) => run.runId === reading.runId)
-            : reading.cursor !== undefined && cursor > reading.cursor)
-        ) {
+        while (reading?.following === false && cursor !== null) {
+          const needsEarlier = reading.cursor !== undefined && cursor > reading.cursor;
+          if (reading.runId) {
+            const index = view.runs.findIndex((run) => run.runId === reading.runId);
+            // 首轮可能只含书签所在轮的后半段。补齐原有上文后才能恢复轮内偏移。
+            if (index > 0 || (index === 0 && (!view.runs[0].historyContinuation || !needsEarlier))) break;
+          } else if (!needsEarlier) break;
           const result = await window.zpi.getHistoryPage(id, cursor);
           if (deletedSessionIds.has(id)) return;
           const page = unwrap(result);

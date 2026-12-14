@@ -18,15 +18,16 @@ test("opening inline message editing reveals the entire composer above the dock"
     const page = await app.firstWindow();
     const composer = page.locator(".composer-container");
     const input = composer.getByLabel("消息", { exact: true });
-    const runs = page.getByTestId("run");
+    const rows = page.locator(".main [data-history-run]");
+    const latestRun = rows.last().getByTestId("run");
     await input.fill("前一条消息");
     await input.press("Enter");
-    await expect(runs).toHaveCount(1);
-    await expect(runs.last()).toHaveAttribute("data-status", "completed");
+    await expect(rows).toHaveCount(1);
+    await expect(latestRun).toHaveAttribute("data-status", "completed");
     await input.fill("第一行\n第二行");
     await input.press("Enter");
-    await expect(runs).toHaveCount(2);
-    await expect(runs.last()).toHaveAttribute("data-status", "completed");
+    await expect(rows).toHaveCount(2);
+    await expect(latestRun).toHaveAttribute("data-status", "completed");
     const edit = page.getByRole("button", { name: "编辑", exact: true });
     await edit.evaluate((button) => {
       const conversation = button.closest(".conversation");
