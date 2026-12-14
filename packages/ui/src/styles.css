@@ -2109,36 +2109,6 @@ small {
   top: 20px;
   right: 20px;
 }
-.diff-layout {
-  grid-template-columns: minmax(140px, 28%) minmax(0, 1fr);
-  gap: 16px;
-  margin-top: 14px;
-  display: grid;
-}
-.diff-layout > .diff-file-list {
-  max-height: 60vh;
-  overflow: auto;
-}
-.diff-layout > .diff-file-list button {
-  text-align: left;
-  overflow-wrap: anywhere;
-  width: 100%;
-  padding: 7px;
-  display: block;
-}
-.diff-layout > .diff-file-list button.selected {
-  background: var(--color-active);
-}
-.diff-detail {
-  min-width: 0;
-  max-height: 65vh;
-  overflow: auto;
-}
-.diff-heading {
-  justify-content: space-between;
-  gap: 10px;
-  display: flex;
-}
 .diff-added {
   color: var(--color-diff-added);
   background: #e8f1e8;
@@ -2147,13 +2117,7 @@ small {
   color: var(--color-diff-removed);
   background: #fae9e4;
 }
-.diff-hunk {
-  color: #54749e;
-}
-.diff-layout.diff-single-file {
-  grid-template-columns: minmax(0, 1fr);
-}
-.diff-layout.diff-preview {
+.diff-preview {
   --color-diff-added: light-dark(#1e8a3e, #46bf72);
   --color-diff-removed: light-dark(#e03131, #ff5c5c);
   --diffs-bg: var(--color-bg);
@@ -2161,25 +2125,7 @@ small {
   --diffs-dark-bg: var(--color-bg);
   --diffs-font-family: var(--font-code);
   --diffs-font-size: 12px;
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  height: 100%;
-  gap: 0;
-  margin-top: 0;
-  overflow: hidden;
   background: var(--color-bg);
-}
-.diff-preview .diff-detail {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  max-height: none;
-  overflow: hidden;
-}
-.diff-preview .diff-content {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2207,11 +2153,11 @@ small {
   min-width: 0;
   width: 100%;
 }
-.diff-layout.diff-wrap .diff-row {
+.diff-preview.diff-wrap .diff-row {
   grid-template-columns: 38px 38px minmax(0, 1fr);
   white-space: pre-wrap;
 }
-.diff-layout.diff-wrap .diff-line-code {
+.diff-preview.diff-wrap .diff-line-code {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -2221,7 +2167,7 @@ small {
 .diff-preview .diff-row.removed {
   box-shadow: inset 3px 0 0 var(--color-diff-removed);
 }
-.diff-preview .diff-plain .diff-hunk-simple {
+.diff-preview .diff-hunk {
   height: 12px;
   padding: 0;
   margin: 0;

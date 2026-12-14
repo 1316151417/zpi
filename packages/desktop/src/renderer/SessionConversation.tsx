@@ -1,7 +1,7 @@
 import { Conversation } from "@zpi-dev/ui";
 import type { ComponentProps } from "react";
 import { inputContext } from "./composer-context.ts";
-import { openChanges, openFile, openWebLink, paneTask } from "./pane-store.ts";
+import { openFile, openFileDiff, openWebLink, paneTask } from "./pane-store.ts";
 import { previewServices } from "./preview-services.ts";
 import { historyRevision, loadAllEarlier, loadEarlier, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
@@ -34,7 +34,7 @@ export function SessionConversation({
       onFileAction={(path, action, location) =>
         window.zpi.fileAction(sessionId, path, action, location).then(unwrap)
       }
-      onChanges={(runId, path, toolCallId) => openChanges(sessionId, runId, path, toolCallId)}
+      onChanges={(runId, path, toolCallId) => openFileDiff(sessionId, runId, path, toolCallId)}
       onLoadToolPatch={(runId, toolCallId) =>
         window.zpi.readPatch(sessionId, runId, `operation:${toolCallId}`).then(unwrap)
       }

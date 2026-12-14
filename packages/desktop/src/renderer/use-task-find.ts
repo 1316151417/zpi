@@ -1,6 +1,6 @@
 import type { FindRequest, FindState } from "@zpi-dev/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { openChanges, usePane } from "./pane-store.ts";
+import { openReview } from "./pane-store.ts";
 
 const emptyRequest = (): FindRequest => ({ query: "", activeIndex: -1, navigationId: 0 });
 const emptyState = (): FindState => ({ total: 0, activeIndex: -1 });
@@ -109,11 +109,7 @@ export function useTaskFind(sessionId: string | undefined, enabled: boolean) {
       navigationId: current.navigationId + 1,
     }));
     setState(emptyState());
-    if (next === "changes" && sessionId) {
-      const pane = usePane.getState();
-      const active = pane.tabs.find((tab) => tab.id === pane.active);
-      if (active?.type !== "changes" || !active.reviewSource) openChanges(sessionId, null);
-    }
+    if (next === "changes" && sessionId) openReview(sessionId);
     setFocusRequestId((id) => id + 1);
   }, [scope, sessionId]);
   return {

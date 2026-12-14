@@ -55,8 +55,8 @@ import {
   paneTask,
   revealSideChat,
   setPaneOpen,
-  openChanges as showChanges,
   openFile as showFile,
+  openFileDiff as showFileDiff,
   togglePaneFullView,
   updatePaneFullView,
   usePane,
@@ -444,9 +444,9 @@ export function App() {
     },
     [selected],
   );
-  const openChanges = useCallback(
-    (runId: string, path?: string, toolCallId?: string) => {
-      if (selected) showChanges(selected, runId, path, toolCallId);
+  const openFileDiff = useCallback(
+    (runId: string, path: string, toolCallId?: string) => {
+      if (selected) showFileDiff(selected, runId, path, toolCallId);
     },
     [selected],
   );
@@ -1067,7 +1067,7 @@ export function App() {
                 onLoadAllEarlier={allEarlier}
                 onLink={openLink}
                 context={inputContext}
-                onChanges={openChanges}
+                onChanges={openFileDiff}
                 onLoadToolPatch={loadToolPatch}
                 onFileAction={fileAction}
                 onCopy={copyCode}

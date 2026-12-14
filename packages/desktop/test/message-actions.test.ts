@@ -210,9 +210,11 @@ it("file reset rejects external changes without pruning history, restores origin
   await f.host.activeRuns.get(parent.id)?.done;
   const totals = f.host.getSessionSnapshot(parent.id).view.modelPerformance;
   const child = await f.host.forkSession(parent.id, first.runId);
-  const changes = await f.host.getChanges(child.id, null);
+  const changes = await f.host.getChanges(child.id, first.runId, "stats");
   expect(changes).toHaveLength(2);
-  expect(changes.find((change) => change.path === existing)?.patch).toContain("-original");
+  const preview = () => f.host.getChanges(child.id, first.runId, { path: existing });
+  const original = await preview();
+  expect(original[0].patch).toContain("-original");
   await writeFile(existing, "external\n");
   const result = await f.host.editUserMessage(parent.id, first.runId, {
     text: "retry",
@@ -231,7 +233,8 @@ it("file reset rejects external changes without pruning history, restores origin
   expect(f.host.getSessionSnapshot(parent.id).view.runs.map((turn) => turn.userMessage)).toEqual(["retry"]);
   expect(f.host.getSessionSnapshot(parent.id).view.modelPerformance).toMatchObject({ turns: 1, steps: 1 });
   await f.host.deleteSession(parent.id);
-  expect(await f.host.getChanges(child.id, null)).toEqual(changes);
+  expect(await f.host.getChanges(child.id, first.runId, "stats")).toEqual(changes);
+  expect(await preview()).toEqual(original);
 });
 
 it("editing only the latest user input stops its running reply, removes old context and preserves a paused queue", async () => {

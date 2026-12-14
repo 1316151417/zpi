@@ -158,3 +158,50 @@ test("source round trips reset expanded files and parent paths retain the refere
   await render("unstaged");
   expect(container.querySelector(".review-file-row")?.getAttribute("aria-expanded")).toBe("false");
 });
+
+test("search starts at the first file even when a later diff loads first", async () => {
+  vi.stubGlobal("Highlight", class extends Set<Range> {});
+  const first = Promise.withResolvers<Awaited<ReturnType<DesktopBridge["readReviewDiff"]>>>();
+  const diff = (path: string) => ({
+    ok: true as const,
+    value: {
+      path,
+      availability: "patch" as const,
+      patch: `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+needle\n`,
+      beforeContent: "",
+      afterContent: "needle\n",
+      summary: null,
+    },
+  });
+  getReview.mockResolvedValue({
+    ok: true,
+    value: { entries: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"].map(entry), isRepository: true },
+  });
+  const readReviewDiff = vi
+    .fn<DesktopBridge["readReviewDiff"]>()
+    .mockReturnValueOnce(first.promise)
+    .mockImplementation(async (_id, _source, path) => diff(path));
+  Object.assign(window.zpi, { readReviewDiff });
+  const onFindStateChange = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(ReviewPane, {
+        sessionId: "session",
+        source: "unstaged",
+        visible: true,
+        onSourceChange: vi.fn(),
+        findRequest: { query: "needle", activeIndex: 0, navigationId: 1 },
+        onFindStateChange,
+      }),
+    ),
+  );
+  const scan = () => act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  await scan();
+  expect(readReviewDiff).toHaveBeenCalledTimes(4);
+  expect(onFindStateChange).toHaveBeenLastCalledWith({ total: 0, activeIndex: -1 });
+  await act(async () => first.resolve(diff("a.txt")));
+  await scan();
+  expect(readReviewDiff).toHaveBeenCalledTimes(5);
+  expect(onFindStateChange).toHaveBeenLastCalledWith({ total: 5, activeIndex: 0 });
+  expect(container.querySelector('.review-file-row[aria-expanded="true"]')?.textContent).toContain("a.txt");
+});

@@ -198,7 +198,7 @@ function PaneTabContent({ tab, unread }: { tab: PaneTab; unread?: boolean }) {
       </span>
       {unread && <span className="task-unread-dot" data-unread-indicator="true" aria-hidden="true" />}
       <span className="pane-tab-title">{tab.title}</span>
-      {tab.type === "changes" && !tab.reviewSource && <span className="pane-tab-diff-badge">Diff</span>}
+      {tab.type === "file-diff" && <span className="pane-tab-diff-badge">Diff</span>}
     </span>
   );
 }

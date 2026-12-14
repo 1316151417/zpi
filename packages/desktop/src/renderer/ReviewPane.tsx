@@ -13,16 +13,19 @@ import {
   useTextFind,
 } from "@zpi-dev/ui";
 import { Check, ChevronDown, ChevronUp, Copy, FileText, FolderOpen, ListTree, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DiffItem } from "../shared/bridge.ts";
-import { type ReviewSnapshot, type ReviewSource, reviewPatchStats, reviewSources } from "../shared/review.ts";
+import { type ReviewSnapshot, type ReviewSource, reviewSources } from "../shared/review.ts";
 import { openFileManager, paneTask } from "./pane-store.ts";
 import { report, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
+import { useChangeRevision } from "./use-change-revision.ts";
 import { useWorkspace } from "./use-workspace.ts";
 import { userErrorMessage } from "./user-error.ts";
 import { getWorkspaceFileRelativePath } from "./workspace-file-tree/model.ts";
 import "./review-pane.css";
+
+const emptyTargets: ReturnType<typeof reviewFindTargets> = [];
 
 export function ReviewPane({
   sessionId,
@@ -42,7 +45,7 @@ export function ReviewPane({
   const workspace = useWorkspace(sessionId);
   const codePreview = useStore((state) => state.settings?.interface.codePreview ?? defaultCodePreview);
   const scope = JSON.stringify([sessionId, workspace?.cwd, source]);
-  const [revision, setRevision] = useState(0);
+  const { revision, refresh } = useChangeRevision(visible, sessionId);
   const [result, setResult] = useState<{
     scope: string;
     snapshot?: ReviewSnapshot;
@@ -72,23 +75,6 @@ export function ReviewPane({
       active = false;
     };
   }, [scope, sessionId, source, visible, revision]);
-  useEffect(() => {
-    if (!visible) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => setRevision((value) => value + 1), 200);
-    };
-    const off = window.zpi.onEvent((event) => {
-      if (event.sessionId === sessionId && ["settled", "tool_end"].includes(event.event.type)) refresh();
-    });
-    window.addEventListener("focus", refresh);
-    return () => {
-      off();
-      clearTimeout(timer);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [sessionId, visible]);
   const snapshot = current?.snapshot;
   const watchSignature = JSON.stringify(snapshot?.watchPaths ?? []);
   useEffect(() => {
@@ -108,7 +94,7 @@ export function ReviewPane({
           const dispose = window.zpi.onWorkspaceDirectoryChange(id, () => {
             // ZCode useGitAutoRefresh：批量写入完成后 60 秒防抖，避免反复扫描整个仓库。
             clearTimeout(timer);
-            timer = setTimeout(() => setRevision((value) => value + 1), 60_000);
+            timer = setTimeout(refresh, 60_000);
           });
           registrations.push({ id, dispose });
         })
@@ -122,11 +108,11 @@ export function ReviewPane({
         void window.zpi.unwatchWorkspaceDirectory(id).then(unwrap).catch(report);
       }
     };
-  }, [watchSignature, sessionId, visible]);
+  }, [watchSignature, sessionId, visible, refresh]);
   const entries = snapshot?.entries ?? [];
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState<{ scope: string; path: string | null }>();
+  const [expanded, setExpanded] = useState<{ scope: string; path: string | null; focusKey?: string }>();
   const expandedPath = expanded?.scope === scope ? expanded.path : null;
   useEffect(() => {
     setExpanded({ scope, path: null });
@@ -179,17 +165,33 @@ export function ReviewPane({
     else if (expandedPath) setExpanded({ scope, path: null });
   }, [entries, expandedPath, load, scope]);
   const searching = Boolean(visible && findRequest?.query.trim());
+  const [search, setSearch] = useState<{
+    snapshot: ReviewSnapshot;
+    targets: ReturnType<typeof reviewFindTargets>;
+  }>();
   useEffect(() => {
-    if (!searching) return;
+    if (!searching || !snapshot) {
+      setSearch(undefined);
+      return;
+    }
     let active = true;
     void (async () => {
-      for (let index = 0; active && index < entries.length; index += 4)
-        await Promise.all(entries.slice(index, index + 4).map(load));
+      let targets: ReturnType<typeof reviewFindTargets> = [];
+      for (let index = 0; index < entries.length; index += 4) {
+        const batch = entries.slice(index, index + 4);
+        const results = await Promise.all(batch.map(load));
+        if (!active) return;
+        // 按文件列表顺序追加，每个补丁只建一次索引。
+        targets = targets.concat(
+          results.flatMap((diff, i) => (diff ? reviewFindTargets(batch[i].id, diff) : [])),
+        );
+        setSearch({ snapshot, targets });
+      }
     })();
     return () => {
       active = false;
     };
-  }, [searching, entries, load]);
+  }, [searching, snapshot, entries, load]);
   const virtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => scroll.current,
@@ -200,17 +202,10 @@ export function ReviewPane({
   useEffect(() => {
     virtualizer.measure();
   }, [virtualizer, expandedPath, scope]);
-  const targets = useMemo(
-    () =>
-      searching
-        ? entries.flatMap((entry) => (diffs[entry.id] ? reviewFindTargets(entry.id, diffs[entry.id]) : []))
-        : [],
-    [searching, entries, diffs],
-  );
   const navigate = useCallback(
-    (match: { path?: string }, range?: Range) => {
+    (match: { path?: string; key: string }, range?: Range) => {
       if (!match.path) return;
-      setExpanded({ scope, path: match.path });
+      setExpanded({ scope, path: match.path, focusKey: match.key });
       const index = entries.findIndex((entry) => entry.path === match.path);
       if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
       range?.startContainer.parentElement?.scrollIntoView({ block: "center", inline: "nearest" });
@@ -222,7 +217,7 @@ export function ReviewPane({
     request: visible ? findRequest : undefined,
     content: diffs,
     scopeKey: scope,
-    targets,
+    targets: search && search.snapshot === snapshot ? search.targets : emptyTargets,
     highlightScope: "changes",
     onStateChange: onFindStateChange,
     onNavigate: navigate,
@@ -231,9 +226,7 @@ export function ReviewPane({
     (entry: DiffItem, expanded: boolean, toggle: () => void) => {
       const path = getWorkspaceFileRelativePath(workspace?.cwd ?? "", entry.path);
       const slash = path.lastIndexOf("/");
-      const stats = reviewPatchStats(entry.patch);
-      const added = entry.added ?? stats.added;
-      const removed = entry.removed ?? stats.removed;
+      const { added = 0, removed = 0 } = entry;
       const action = (action: "reveal" | "copy-absolute" | "copy-relative") => {
         void window.zpi.fileAction(sessionId, entry.path, action).then(unwrap).catch(report);
       };
@@ -335,12 +328,7 @@ export function ReviewPane({
             </Select.Content>
           </Select.Portal>
         </Select.Root>
-        <button
-          type="button"
-          className="review-refresh"
-          disabled={loading}
-          onClick={() => setRevision((value) => value + 1)}
-        >
+        <button type="button" className="review-refresh" disabled={loading} onClick={refresh}>
           <RefreshCw size={14} className={loading ? "review-spinning" : undefined} />
           刷新
         </button>
@@ -369,6 +357,7 @@ export function ReviewPane({
                           diff={diff}
                           id={entry.id}
                           searching={searching}
+                          focusKey={searching ? expanded?.focusKey : undefined}
                           codePreview={codePreview}
                         />
                       ) : (

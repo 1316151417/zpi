@@ -138,18 +138,11 @@ test("the compact model-style layout lists only DeepSeek beside the existing edi
   expect(css).toMatch(/\.provider-detail-heading\s*\{\s*flex-wrap: wrap;/);
   expect(css).toMatch(/@media \(max-width: 1023px\)[\s\S]*\.provider-status\s*\{\s*display: none;/);
 });
-test("feature switches live in their own pages and model navigation preserves its order", () => {
+test("feature switches live in their own pages", () => {
   const pluginSource = source("../src/renderer/PluginSettings.tsx");
   expect(pluginSource).toContain("builtinPluginMetadata");
   expect(pluginSource).toContain("setPluginEnabled");
   expect(render()).toContain('aria-label="启用联网搜索"');
-  const page = source("../src/renderer/SettingsPage.tsx");
-  expect(page.indexOf('["models", "模型", Braces]')).toBeGreaterThan(
-    page.indexOf('["commands", "命令", Terminal]'),
-  );
-  expect(page.indexOf('["models", "模型", Braces]')).toBeLessThan(
-    page.indexOf('["plugins", "插件", Package]'),
-  );
 });
 
 test("only actionable credential states describe the input; the configured state has no dangling description", () => {

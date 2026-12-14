@@ -3,7 +3,7 @@ import { MultiFileDiff, PatchDiff } from "@pierre/diffs/react";
 import { Component, type CSSProperties, memo, type ReactNode, useMemo } from "react";
 import { useAppearance } from "../appearance.ts";
 import { type CodePreviewSettings, defaultCodePreview } from "../code-preview.ts";
-import { getPatchPreviewLineContent, parseTruncatedMarkerOmittedLineCount } from "../patch-preview.ts";
+import { getPatchPreviewLineContent, plainTextPreviewRows } from "../patch-preview.ts";
 import { getGitPaneDiffPreviewPlan, type ReviewDiffData } from "../review-diff.ts";
 import { findHighlightCSS } from "./use-text-find.ts";
 
@@ -25,15 +25,24 @@ function ReviewDiffViewerComponent({
   diff,
   id,
   searching = false,
+  focusKey,
   codePreview = defaultCodePreview,
 }: {
   diff: ReviewDiffData;
   id: string;
   searching?: boolean;
+  focusKey?: string;
   codePreview?: CodePreviewSettings;
 }) {
   const { theme } = useAppearance();
   const plan = useMemo(() => getGitPaneDiffPreviewPlan(diff), [diff]);
+  const plainLines = useMemo(() => {
+    if (plan.kind !== "plain-text") return [];
+    const prefix = `${id}:plain:`;
+    const focus =
+      searching && focusKey?.startsWith(prefix) ? Number(focusKey.slice(prefix.length)) : undefined;
+    return plainTextPreviewRows(plan.lines, focus);
+  }, [plan, searching, id, focusKey]);
   const files = useMemo(
     () => ({
       oldFile: {
@@ -93,14 +102,15 @@ function ReviewDiffViewerComponent({
           data-wrap={codePreview.wrapLongLines || undefined}
           style={{ fontSize: codePreview.fontSizePx }}
         >
-          {plan.lines.map((line, index) => {
-            const omitted = parseTruncatedMarkerOmittedLineCount(line);
-            if (omitted !== null)
+          {plainLines.map((row) => {
+            const { index } = row;
+            if ("omitted" in row)
               return (
                 <div className="review-diff-truncated" key={index}>
-                  Diff 预览已截断：为保持界面流畅，省略了 {omitted} 行。
+                  Diff 预览已截断：为保持界面流畅，省略了 {row.omitted} 行。
                 </div>
               );
+            const { line } = row;
             const kind = line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : "context";
             return (
               <div className={`review-lightweight-line ${kind}`} key={index}>

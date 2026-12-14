@@ -69,6 +69,7 @@ import { parseSelectionPrompt, validSelections } from "@zpi-dev/ui/selections";
 import { readResourceText } from "../../../coding-agent/src/core/resources.ts";
 import type { AutoArchiveResult } from "../shared/auto-archive.ts";
 import type {
+  ChangeRequest,
   CombinedSelection,
   DiffItem,
   EditUserInput,
@@ -85,7 +86,7 @@ import { availablePresets, taskPinLimit, toPreset, toThinking } from "../shared/
 import { updatesTaskRecord } from "../shared/event-batches.ts";
 import { supportsFastMode, withFastMode } from "../shared/fast-mode.ts";
 import type { HooksCatalog, HookTarget, SaveHookInput } from "../shared/hooks.ts";
-import { type ReviewDiffData, reviewPatchStats } from "../shared/review.ts";
+import type { ReviewDiffData } from "../shared/review.ts";
 import { buildTaskSearchSnippets, taskSearchResultLimit } from "../shared/task-search.ts";
 import type { WorkspaceFileSearchInput } from "../shared/workspace-files.ts";
 import { AttachmentStore } from "./attachments.ts";
@@ -102,7 +103,12 @@ import { type CustomCommandShellRunner, runCustomCommandShell } from "./custom-c
 import { CustomCommandsStore } from "./custom-commands.ts";
 import { DraftStore } from "./draft-store.ts";
 import { ErrorLog } from "./error-log.ts";
-import { fileChanges, readFileSnapshot, relocateSnapshotPaths } from "./file-changes.ts";
+import {
+  type FileChangesOptions,
+  fileChanges,
+  readFileSnapshot,
+  relocateSnapshotPaths,
+} from "./file-changes.ts";
 import { readFilePreview } from "./file-preview.ts";
 import { applyFileRewind, planFileRewind } from "./file-rewind.ts";
 import type { OnHistoryReplaced } from "./history-index.ts";
@@ -2368,25 +2374,21 @@ export class SessionHost {
     }
     return undefined;
   }
-  private recordedChanges(id: string, runId: string | null): FileChange[] {
+  private recordedChanges(id: string, runId: string, path?: string): FileChange[] {
     this.record(id);
     const index = this.requiredIndex(id);
-    const boundary = runId ? index.findRun(runId) : undefined;
-    if (runId && !boundary) return [];
-    return Array.from(index.fileChanges(boundary));
+    const boundary = index.findRun(runId);
+    return boundary ? Array.from(index.fileChanges(boundary, path)) : [];
   }
-  private async allChanges(
+  private async turnChanges(
     id: string,
-    runId: string | null,
-    options: { includePatch?: boolean; includeStats?: boolean; maxPatchBytes?: number } = {},
-    changes = this.recordedChanges(id, runId),
+    changes: FileChange[],
+    options: FileChangesOptions = {},
   ): Promise<DiffItem[]> {
-    const job = fileChanges(
-      changes,
-      join(this.dir, "agent", "tool-output", id),
-      runId ? "本轮变更" : "任务变更",
-      { ...options, signal: this.diffAbort.signal },
-    );
+    const job = fileChanges(changes, join(this.dir, "agent", "tool-output", id), "本轮变更", {
+      ...options,
+      signal: this.diffAbort.signal,
+    });
     this.diffJobs.add(job);
     try {
       return await job;
@@ -2394,35 +2396,26 @@ export class SessionHost {
       this.diffJobs.delete(job);
     }
   }
-  getChanges(
-    id: string,
-    runId: string | null,
-    includePatch = true,
-    includeStats = false,
-  ): Promise<DiffItem[]> {
-    return this.allChanges(id, runId, { includePatch, includeStats, maxPatchBytes: 64 * 1024 });
+  getChanges(id: string, runId: string, request: ChangeRequest): Promise<DiffItem[]> {
+    const path = typeof request === "object" ? request.path : undefined;
+    return this.turnChanges(id, this.recordedChanges(id, runId, path), {
+      includePatch: path !== undefined,
+      includeStats: request === "stats",
+      maxPatchBytes: 64 * 1024,
+    });
   }
   async getLastTurnReview(id: string) {
     this.record(id);
     const latest = this.requiredIndex(id).latestRun();
-    const changes = latest ? await this.allChanges(id, latest.runId) : [];
-    const entries = changes.map((entry) => {
-      return {
-        ...entry,
-        ...reviewPatchStats(entry.patch),
-        ...(entry.patch && Buffer.byteLength(entry.patch) > 64 * 1024
-          ? { patch: undefined, patchAvailable: true }
-          : {}),
-      };
-    });
+    const entries = latest ? await this.getChanges(id, latest.runId, "stats") : [];
     return { entries, isRepository: false, runId: latest?.runId };
   }
   async readTurnReviewDiff(id: string, runId: string, path: string): Promise<ReviewDiffData> {
-    const changes = this.recordedChanges(id, runId).filter((change) => change.path === path);
+    const changes = this.recordedChanges(id, runId, path);
     const first = changes[0],
       last = changes.at(-1);
     if (!first || !last) throw new Error("not_found: 此轮文件快照不存在");
-    const entry = (await this.allChanges(id, runId, {}, changes))[0];
+    const entry = (await this.turnChanges(id, changes))[0];
     const root = join(this.dir, "agent", "tool-output", id);
     let beforeContent: string | null = null,
       afterContent: string | null = null;
@@ -2453,7 +2446,7 @@ export class SessionHost {
       summary: entry?.reason ?? null,
     };
   }
-  async readPatch(id: string, runId: string | null, key: string): Promise<string> {
+  async readPatch(id: string, runId: string, key: string): Promise<string> {
     if (key.startsWith("operation:")) {
       // 工具卡片要看本次操作的快照，不能误用同文件整轮累计 diff。
       const change = this.recordedChanges(id, runId).find((entry) => `operation:${entry.toolCallId}` === key);
@@ -2471,8 +2464,8 @@ export class SessionHost {
     }
     if (!key.startsWith("file:")) throw new Error("not_found: 修改记录不存在");
     const path = key.slice("file:".length);
-    const writes = this.recordedChanges(id, runId).filter((entry) => entry.path === path);
-    const change = (await this.allChanges(id, runId, {}, writes)).find((entry) => entry.id === key);
+    const writes = this.recordedChanges(id, runId, path);
+    const change = (await this.turnChanges(id, writes)).find((entry) => entry.id === key);
     if (!change) throw new Error("not_found: 修改记录不存在");
     return change.patch ?? change.reason ?? "";
   }

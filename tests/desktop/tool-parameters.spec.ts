@@ -288,7 +288,7 @@ test("streaming edit previews use the pane height instead of a nested 240-pixel 
     complete.resolve();
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     await expect(pending).toHaveCount(0);
-    await expect(page.locator(".changes-pane [data-diff-id]")).toHaveCount(1);
+    await expect(page.locator(".file-diff-pane [data-diff-id]")).toHaveCount(1);
   } finally {
     replacement.resolve();
     complete.resolve();
@@ -416,7 +416,7 @@ test("write previews hide partial parameters and show streamed content and the f
     await expect(write.locator(".tool-content-preview")).toHaveCount(0);
     await expect(write.locator(".tool-parameters")).toHaveCount(0);
     await expect(pendingPreview).toHaveCount(0);
-    await expect(page.locator(".changes-pane [data-diff-id]")).toHaveCount(1);
+    await expect(page.locator(".file-diff-pane [data-diff-id]")).toHaveCount(1);
     await expect(page.locator(".notice-window")).toHaveCount(0);
     expect(await readFile(join(project, "streamed.ts"), "utf8")).toBe(source);
     finish.resolve();

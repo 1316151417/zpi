@@ -16,8 +16,8 @@ export function PaneTabIcon({ tab }: { tab: PaneTabSummary }) {
   if (tab.type === "subagent") return <Bot size={14} />;
   if (tab.type === "task-directory") return <Activity size={14} />;
   if (tab.type === "side-chat" || tab.type === "side-chat-loading") return <MessageSquareText size={14} />;
-  if (tab.type === "changes")
-    return tab.path ? <FileIcon path={tab.path} size={14} /> : <FileDiff size={14} />;
+  if (tab.type === "review") return <FileDiff size={14} />;
+  if (tab.type === "file-diff") return <FileIcon path={tab.path} size={14} />;
   if (tab.type === "terminal" || tab.type === "background-task") return <SquareTerminal size={14} />;
   if (tab.type === "file") return <FileIcon path={tab.preview.path} size={14} />;
   return <Globe size={14} />;

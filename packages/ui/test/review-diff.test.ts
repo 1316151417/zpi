@@ -1,5 +1,6 @@
 import { createTwoFilesPatch } from "diff";
 import { expect, test } from "vitest";
+import { plainTextPreviewRows } from "../src/patch-preview.ts";
 import { getGitPaneDiffPreviewPlan, type ReviewDiffData } from "../src/review-diff.ts";
 import { reviewFindTargets } from "../src/review-find.ts";
 
@@ -63,14 +64,64 @@ test.each(["pnpm-lock.yaml", "package-lock.json", "build.gradle", "config.zsh"])
     });
   },
 );
+test("metadata-only and raw hunk previews retain their body without file headers", () => {
+  const diff = { ...data("next.txt", "", ""), beforeContent: null, afterContent: null };
+  expect(
+    getGitPaneDiffPreviewPlan({
+      ...diff,
+      patch:
+        "diff --git a/old.txt b/next.txt\nsimilarity index 100%\nrename from old.txt\nrename to next.txt\n",
+    }),
+  ).toEqual({
+    kind: "plain-text",
+    lines: ["similarity index 100%", "rename from old.txt", "rename to next.txt"],
+  });
+  expect(getGitPaneDiffPreviewPlan({ ...diff, patch: "@@ -1 +1 @@\n--- old\n+++ new\n" })).toEqual({
+    kind: "plain-text",
+    lines: ["--- old", "+++ new"],
+  });
+});
+
+test("large preview windows preserve the original indices on both sides of the cut", () => {
+  const lines = Array.from({ length: 1600 }, (_, i) => String(i));
+  const initial = plainTextPreviewRows(lines);
+  expect(initial[400]).toEqual({ index: 400, omitted: 801 });
+  expect(initial[401]).toEqual({ index: 1201, line: "1201" });
+  for (const focus of [399, 400, 1200, 1201]) {
+    const rows = plainTextPreviewRows(lines, focus);
+    expect(rows).toHaveLength(800);
+    expect(rows).toContainEqual({ index: focus, line: String(focus) });
+  }
+});
+
 test("deep hunks and large fallback previews keep the reference 800-line bound and protocol-free text", () => {
   const before = `${"old\n".repeat(1500)}end\n`;
   const diff = data("index.ts", before, before.replace("end", "changed"));
   expect(getGitPaneDiffPreviewPlan(diff).kind).toBe("plain-text");
   const large = getGitPaneDiffPreviewPlan(data("big.txt", "", `${"new\n".repeat(1600)}`));
   expect(large.kind).toBe("plain-text");
-  if (large.kind === "plain-text") expect(large.lines.length).toBeLessThanOrEqual(800);
+  if (large.kind === "plain-text") {
+    expect(large.lines).toHaveLength(1600);
+    expect(plainTextPreviewRows(large.lines)).toHaveLength(800);
+    expect(plainTextPreviewRows(large.lines, 800)).toHaveLength(800);
+  }
   expect(reviewFindTargets("file", diff).some((target) => target.text.startsWith("@@"))).toBe(false);
+});
+
+test("review find keeps stable line keys for deep hunks and truncated patches", () => {
+  const before = `${"context\n".repeat(1500)}old\n`;
+  const deep = data("deep.txt", before, before.replace("old", "changed"));
+  const targets = reviewFindTargets("deep", deep);
+  expect(targets[0].key).toContain(":hidden:");
+  expect(targets[1500]).toMatchObject({ key: "deep:plain:4", text: "old" });
+  expect(targets.at(-1)).toMatchObject({ key: "deep:plain:5", text: "changed" });
+
+  const large = data("large.txt", "old\n".repeat(2200), `${"new\n".repeat(2199)}tail\n`);
+  const plan = getGitPaneDiffPreviewPlan(large);
+  if (plan.kind !== "plain-text") throw new Error("Expected a bounded preview");
+  const matches = reviewFindTargets("large", large);
+  expect(matches[2200]).toMatchObject({ key: "large:plain:2200", text: "new" });
+  expect(matches.at(-1)).toMatchObject({ key: "large:plain:4399", text: "tail" });
 });
 
 test("full-content find follows before/after order and counts unchanged text in both snapshots like ZCode", () => {

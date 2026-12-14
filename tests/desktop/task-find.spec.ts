@@ -320,7 +320,7 @@ test("search loads older history, preserves the active message and ignores tools
   }
 });
 
-test("file scope searches lazy patches across files, highlights split diffs and Escape closes find before stopping", async () => {
+test("file scope opens review, searches its selected source across files and preserves Escape behavior", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-find-changes-")),
     project = join(dir, "project");
   await mkdir(project);
@@ -406,6 +406,18 @@ test("file scope searches lazy patches across files, highlights split diffs and 
     await bar(page).getByRole("button", { name: "搜索文件变更", exact: true }).click();
     input = bar(page).getByRole("textbox");
     await expect(input).toHaveAttribute("placeholder", "搜索文件变更...");
+    const review = page.getByRole("tab", { name: "审查", exact: true });
+    const pane = page.locator(".review-pane:visible");
+    const source = pane.getByRole("combobox", { name: "审查来源" });
+    await expect(review).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "变更", exact: true })).toHaveCount(0);
+    await expect(source).toHaveText("未暂存");
+    await expect(pane.locator(".review-empty")).toContainText("不在 Git 仓库中");
+    await expect(count(page)).toHaveText("0/0");
+    await source.click();
+    await expect(page.getByRole("option")).toHaveText(["未暂存", "已暂存", "全部分支更改", "上一轮更改"]);
+    await page.getByRole("option", { name: "上一轮更改", exact: true }).click();
+    const expanded = pane.locator('.review-file-row[aria-expanded="true"]');
     await expect(count(page)).toHaveText("1/4");
     await expect.poll(() => highlight(page)).toEqual([]);
     await expect
@@ -415,19 +427,24 @@ test("file scope searches lazy patches across files, highlights split diffs and 
     await expect(count(page)).toHaveText("2/4");
     await input.press("Enter");
     await expect(count(page)).toHaveText("3/4");
-    await expect(page.locator(".changes-pane .preview-path-file > strong")).toHaveText("b.txt");
+    await expect(expanded).toContainText("b.txt");
     await expect(page.getByRole("button", { name: "并排", exact: true })).toHaveCount(0);
     await expect
       .poll(() => highlight(page, "changes").then((values) => values.map((value) => value.text)))
       .toEqual(["needle"]);
-    await page.screenshot({ path: "test-results/task-find-changes.png" });
+    await page.screenshot({ path: "test-results/task-find-review.png" });
+    await input.fill("after 1100");
+    await expect(count(page)).toHaveText("1/1");
+    await expect
+      .poll(() => highlight(page, "changes").then((values) => values.map((value) => value.text)))
+      .toEqual(["after 1100"]);
+    expect(await pane.locator(".review-lightweight-lines > div").count()).toBeLessThanOrEqual(800);
     await input.fill("远端命中");
     await expect(count(page)).toHaveText("1/1");
-    await expect(page.locator(".changes-pane .preview-path-file > strong")).toHaveText("large.txt");
+    await expect(expanded).toContainText("large.txt");
     await expect
       .poll(() => highlight(page, "changes").then((values) => values.map((value) => value.text)))
       .toEqual(["远端命中"]);
-    expect(await page.locator(".diff-plain .diff-row").count()).toBeLessThanOrEqual(2000);
     await input.press("Enter");
     await expect(count(page)).toHaveText("1/1");
     await input.fill("needle");
@@ -435,6 +452,12 @@ test("file scope searches lazy patches across files, highlights split diffs and 
     await bar(page).getByRole("button", { name: "搜索消息", exact: true }).click();
     await expect(count(page)).toHaveText("1/2");
     await expect.poll(() => highlight(page, "changes")).toEqual([]);
+    await page.getByRole("button", { name: "收起右侧栏", exact: true }).click();
+    await bar(page).getByRole("button", { name: "搜索文件变更", exact: true }).click();
+    await expect(review).toHaveCount(1);
+    await expect(source).toHaveText("上一轮更改");
+    await expect(input).toBeFocused();
+    await expect(count(page)).toHaveText("1/4");
     await input.press("Escape");
     await editor.fill("继续工作");
     await editor.press("Enter");

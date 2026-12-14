@@ -2,7 +2,7 @@ import type { FindRequest, FindState } from "@zpi-dev/ui";
 import { FolderOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Group, Panel, Separator, useDefaultLayout, usePanelRef } from "react-resizable-panels";
-import { ChangesPane } from "./ChangesPane.tsx";
+import { FileDiffPane } from "./FileDiffPane.tsx";
 import { FilePane } from "./FilePane.tsx";
 import type { FilePaneTab } from "./pane-store.ts";
 import { navigateFileManager, paneTask } from "./pane-store.ts";
@@ -44,8 +44,8 @@ export function FileManagerPane({
 }) {
   const workspace = useWorkspace(tab.cwd ? undefined : tab.sessionId);
   const cwd = tab.cwd ?? workspace?.cwd ?? "";
-  const preview = tab.type === "changes" ? undefined : tab.preview;
-  const path = tab.type === "changes" ? tab.path : preview?.path;
+  const preview = tab.type === "file-diff" ? undefined : tab.preview;
+  const path = tab.type === "file-diff" ? tab.path : preview?.path;
   const canNavigate = Boolean(cwd && (tab.type === "file-manager" || path));
   const container = useRef<HTMLDivElement>(null);
   const [header, setHeader] = useState<HTMLDivElement | null>(null);
@@ -117,8 +117,8 @@ export function FileManagerPane({
         disabled={!navigationOpen}
       >
         <Panel id="preview" minSize={minimumSize} className="file-manager-preview">
-          {tab.type === "changes" ? (
-            <ChangesPane
+          {tab.type === "file-diff" ? (
+            <FileDiffPane
               sessionId={tab.sessionId}
               runId={tab.runId}
               path={tab.path}

@@ -132,7 +132,7 @@ test("chat file previews and single-file diffs share ZCode's file container and 
     await expect
       .poll(() => manager.locator(".file-manager-preview").evaluate((element) => element.clientWidth))
       .toBeGreaterThan(80);
-    await expect(manager.locator(".changes-pane")).toContainText("Unified file preview");
+    await expect(manager.locator(".file-diff-pane")).toContainText("Unified file preview");
     await manager.getByLabel("显示文件导航", { exact: true }).click();
     await dragDirectoryToHalf(page, manager);
     await pane.screenshot({ path: test.info().outputPath("narrow-diff-split.png") });
@@ -161,7 +161,7 @@ test("chat file previews and single-file diffs share ZCode's file container and 
     await expect(diffTab).toHaveAttribute("aria-selected", "true");
     await expect(manager.locator(".file-manager-directory")).toBeHidden();
     await expect(manager.locator(".file-manager-toolbar .preview-source")).toBeVisible();
-    await expect(manager.locator(".changes-pane .preview-header")).toHaveCount(0);
+    await expect(manager.locator(".file-diff-pane .preview-header")).toHaveCount(0);
     await manager.getByLabel("显示文件导航", { exact: true }).click();
     await expect(
       manager.getByRole("treeitem").filter({ hasText: "workspace-notes-sentinel.md" }),

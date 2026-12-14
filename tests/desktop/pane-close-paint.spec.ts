@@ -27,7 +27,7 @@ async function openTaskDirectory(page: Page) {
   await button(page, "已结束 1").click();
 }
 
-type Variant = "loaded file manager" | "file diff" | "review" | "loaded browser";
+type Variant = "loaded file manager" | "loaded browser";
 type PaneCase = { open: (page: Page, project: string) => Promise<void>; content: string };
 const panes = {
   "new-tab": { open: openLauncher, content: ".pane-empty-launcher" },
@@ -59,20 +59,12 @@ const panes = {
   "side-chat": { open: launcherItem("辅助对话"), content: ".side-chat-pane" },
   "side-chat-loading": { open: launcherItem("辅助对话"), content: ".side-chat-loading" },
   review: { open: launcherItem("审查"), content: ".review-pane" },
-  changes: {
-    async open(page) {
-      await editor(page).press(`${primary}+f`);
-      await button(page, "搜索文件变更").click();
-      await button(page, "关闭查找").click();
-    },
-    content: ".changes-pane",
-  },
-  "file diff": {
+  "file-diff": {
     async open(page) {
       await page.locator(".changed-files-summary").click();
       await button(page, "查看修改 changed.txt").click();
     },
-    content: ".file-manager .changes-pane",
+    content: ".file-manager .file-diff-pane",
   },
   "task-directory": { open: openTaskDirectory, content: ".task-directory" },
   "background-task": {
@@ -107,7 +99,7 @@ function modelFor(scenario: Scenario) {
       name: "Agent",
       args: { description: "Paint agent", subagent_type: "Explore", prompt: "Inspect fixture" },
     },
-    "file diff": { name: "write", args: { path: "changed.txt", content: "Changed text" } },
+    "file-diff": { name: "write", args: { path: "changed.txt", content: "Changed text" } },
   };
   return fakeServer((body, response) => {
     const messages = body.messages as { role: string; content: string }[];

@@ -1,7 +1,7 @@
 import { getSingularPatch, parseDiffFromFile } from "@pierre/diffs";
 import type { FindTarget } from "./find.ts";
 import { patchFindTargets } from "./patch-find.ts";
-import { getPatchPreviewLineContent, parseTruncatedMarkerOmittedLineCount } from "./patch-preview.ts";
+import { getPatchPreviewLineContent } from "./patch-preview.ts";
 import { getGitPaneDiffPreviewPlan, type ReviewDiffData } from "./review-diff.ts";
 
 export function reviewFindTargets(id: string, diff: ReviewDiffData): FindTarget[] {
@@ -10,15 +10,9 @@ export function reviewFindTargets(id: string, diff: ReviewDiffData): FindTarget[
   const plain =
     plan.kind === "plain-text"
       ? plan.lines.flatMap((line, index) =>
-          parseTruncatedMarkerOmittedLineCount(line) !== null
+          line.startsWith("\\ ")
             ? []
-            : [
-                {
-                  key: `${id}:plain:${index}`,
-                  path: diff.path,
-                  text: getPatchPreviewLineContent(line),
-                },
-              ],
+            : [{ key: `${id}:plain:${index}`, path: diff.path, text: getPatchPreviewLineContent(line) }],
         )
       : [];
   if (diff.beforeContent === null || diff.afterContent === null)
@@ -36,8 +30,10 @@ export function reviewFindTargets(id: string, diff: ReviewDiffData): FindTarget[
       for (const hunk of patch.hunks) {
         let old = hunk.deletionLineIndex,
           next = hunk.additionLineIndex;
+        // Patch arrays omit unchanged regions between hunks. Snapshot indices include them.
+        const offsets = [hunk.deletionStart - 1 - old, hunk.additionStart - 1 - next];
         const assign = (side: number, line: number, value: string | undefined) => {
-          if (value) keys[side].set(line, value);
+          if (value) keys[side].set(offsets[side] + line, value);
         };
         for (const content of hunk.hunkContent) {
           if (content.type === "context") {

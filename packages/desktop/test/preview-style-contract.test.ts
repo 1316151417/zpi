@@ -8,10 +8,10 @@ function declarations(css: string, selector: string) {
   return [...css.matchAll(new RegExp(`${escaped}\\s*\\{([^}]+)\\}`, "g"))].map((match) => match[1]);
 }
 
-test("diff navigation styles cannot leak into the shared breadcrumb nav", () => {
+test("single-file previews have no file list styles and keep the breadcrumb scrollable", () => {
   for (const css of [workbench, shared]) {
     expect(css).not.toMatch(/\.diff-layout\s+nav\b/);
-    expect(declarations(css, ".diff-layout > .diff-file-list")).toHaveLength(1);
+    expect(css).not.toContain(".diff-file-list");
   }
   const [breadcrumb] = declarations(workbench, ".preview-breadcrumb");
   expect(breadcrumb).toContain("overflow-x: auto");

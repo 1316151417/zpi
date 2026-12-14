@@ -1148,15 +1148,15 @@ export class HistoryIndex implements TranscriptStore {
       .iterate(this.key))
       yield runBoundary(row as Row);
   }
-  *fileChanges(run?: RunBoundary) {
+  *fileChanges(run: RunBoundary, path?: string) {
     const snapshot = this.snapshot();
     const rows = this.db
       .prepare(`SELECT seq,entry_id,offset,length FROM transcript_entries
         WHERE path=? AND file_change=1 AND offset>=? AND offset<? ORDER BY seq`)
-      .iterate(this.key, run?.start.start ?? 0, run?.end?.end ?? this.data.size);
+      .iterate(this.key, run.start.start, run.end?.end ?? this.data.size);
     for (const row of rows) {
       const change = entryFileChange(this.readIndexedEntry(row as Row, snapshot).entry);
-      if (change) yield change;
+      if (change && (path === undefined || change.path === path)) yield change;
     }
   }
   page(

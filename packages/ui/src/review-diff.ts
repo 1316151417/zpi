@@ -1,6 +1,5 @@
 // Adapted from ZCode GitPane/helpers.ts (Apache-2.0).
-import { getFiletypeFromFileName } from "@pierre/diffs";
-import { getPatchContentFileName, getPlainTextPatchFallbackLines } from "./patch-preview.ts";
+import { getPlainTextPatchFallbackLines } from "./patch-preview.ts";
 export interface ReviewDiffData {
   path: string;
   availability: "patch" | "binary" | "truncated" | "unavailable";
@@ -30,11 +29,7 @@ function countLogicalLines(content: string | null): number {
   return lineCount;
 }
 
-export function shouldRenderPatchOnlyGitDiffPreview(diff: ReviewDiffData): boolean {
-  if (diff.availability !== "patch" || !diff.patch) {
-    return false;
-  }
-
+function shouldRenderPatchOnlyGitDiffPreview(diff: ReviewDiffData): boolean {
   // Repo 全文读取失败时 patch 仍然有效，但缺失的一侧不能再补成空文件交给
   // MultiFileDiff。把“不完整内容对”并入既有 patch 安全预检，避免整文件误判为增删。
   if (diff.beforeContent === null || diff.afterContent === null) {
@@ -59,52 +54,8 @@ export function getGitPaneDiffPreviewPlan(diff: ReviewDiffData | null): GitPaneD
     return { kind: "rich" };
   }
 
-  const reviewFallbackLines = shouldRenderPlainTextDiffPreview(diff.patch);
-  if (reviewFallbackLines) {
-    return {
-      kind: "plain-text",
-      lines: reviewFallbackLines,
-    };
-  }
-
-  if (!shouldRenderPatchOnlyGitDiffPreview(diff)) {
-    return { kind: "rich" };
-  }
-
-  const fullPatchFallbackLines = getPlainTextPatchFallbackLines(diff.patch);
-  if (fullPatchFallbackLines) {
-    return {
-      kind: "plain-text",
-      lines: fullPatchFallbackLines,
-    };
-  }
-
-  // Review 面板展开大文件时，MultiFileDiff 会在 React render 阶段同步比较
-  // before/after 整文件，并在初始高亮前构建整文件 plain AST。大文件只需要先看变更 hunk，
-  // 因此超阈值时改走 PatchDiff，保留异步高亮 worker，同时避开整文件主线程开销。
-  return { kind: "patch" };
-}
-
-export function shouldRenderPlainTextDiffPreview(patch: string): string[] | null {
-  const fallbackLines = getPlainTextPatchFallbackLines(patch);
-  if (!fallbackLines) {
-    return null;
-  }
-
-  const lines = patch.split(/\r?\n/);
-  const isCreatedOrDeletedPatch =
-    lines.some((line) => line === "--- /dev/null") || lines.some((line) => line === "+++ /dev/null");
-  if (!isCreatedOrDeletedPatch) {
-    return fallbackLines;
-  }
-
-  const patchFileName = getPatchContentFileName(lines);
-  if (!patchFileName) {
-    return null;
-  }
-
-  // review 面板只该把纯文本新增/删除文件降级成轻量 preview。
-  // 底层通用 fallback 为了避免文件变更展开空白，会覆盖 JSON 等结构化文件；
-  // 这里重新按文件类型收口，避免结构化文件绕过 PatchDiff 的语义化渲染路径。
-  return getFiletypeFromFileName(patchFileName) === "text" ? fallbackLines : null;
+  const patchOnly = shouldRenderPatchOnlyGitDiffPreview(diff);
+  const lines = getPlainTextPatchFallbackLines(diff.patch, patchOnly);
+  if (lines) return { kind: "plain-text", lines };
+  return patchOnly ? { kind: "patch" } : { kind: "rich" };
 }

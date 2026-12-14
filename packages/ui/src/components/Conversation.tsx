@@ -588,7 +588,7 @@ export const RunGroup = memo(function RunGroup({
   sessionId?: string;
   context?: ComposerContext;
   readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
-  onChanges?: (runId: string, path?: string, toolCallId?: string) => void;
+  onChanges?: (runId: string, path: string, toolCallId?: string) => void;
   renderToolResult?: (name: string, output: string) => ReactNode;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
@@ -1059,7 +1059,7 @@ export function Conversation({
   onLink: (url: string, options?: WebOpenOptions) => void;
   context?: ComposerContext;
   readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
-  onChanges?: (runId: string, path?: string, toolCallId?: string) => void;
+  onChanges?: (runId: string, path: string, toolCallId?: string) => void;
   renderToolResult?: (name: string, output: string) => ReactNode;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;

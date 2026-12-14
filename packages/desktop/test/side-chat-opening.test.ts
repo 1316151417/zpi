@@ -136,7 +136,7 @@ it.each(["collapse", "switch", "other-tab"])("does not reopen or steal focus aft
   const opening = f.pane.openSideChat(f.parent.id);
   if (action === "collapse") f.pane.setPaneOpen(false);
   if (action === "switch") f.store.useStore.setState({ selected: "other" });
-  if (action === "other-tab") f.pane.openChanges(f.parent.id, null);
+  if (action === "other-tab") f.pane.openReview(f.parent.id);
   const before = f.pane.usePane.getState();
   created.resolve(ok(f.child));
   await opening;

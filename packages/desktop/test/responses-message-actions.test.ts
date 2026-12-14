@@ -296,7 +296,7 @@ it.each([
       expect((forkRequest.body.input as Item[]).filter((item) => item.type === "reasoning")).toEqual(
         retainedReasoning,
       );
-    expect(await restored.getChanges(child.id, first.runId)).toHaveLength(1);
+    expect(await restored.getChanges(child.id, first.runId, "paths")).toHaveLength(1);
   },
 );
 

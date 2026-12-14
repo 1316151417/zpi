@@ -53,7 +53,7 @@ vi.mock("../src/renderer/pane-store.ts", () => ({ openFile: vi.fn(), paneTask: v
 vi.mock("../src/renderer/PreviewHeader.tsx", () => ({ PreviewHeader: () => null }));
 
 import { DiffView, ToolFilePreview } from "@zpi-dev/ui";
-import { ChangesPane } from "../src/renderer/ChangesPane.tsx";
+import { FileDiffPane } from "../src/renderer/FileDiffPane.tsx";
 
 type Element = ReactElement<Record<string, unknown>>;
 function elements(node: ReactNode): Element[] {
@@ -75,7 +75,7 @@ const initial: ToolBlock = {
 const props = { sessionId: "s", runId: "r", toolCallId: "write", path: "news.json", visible: true };
 function render(overrides: Partial<typeof props> = {}) {
   harness.cursor = 0;
-  return elements(ChangesPane({ ...props, ...overrides }));
+  return elements(FileDiffPane({ ...props, ...overrides }));
 }
 function preview(nodes: Element[]) {
   return nodes.find((node) => node.type === ToolFilePreview);

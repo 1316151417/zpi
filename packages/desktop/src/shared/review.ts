@@ -16,14 +16,3 @@ export interface ReviewSnapshot {
   runId?: string;
   watchPaths?: string[];
 }
-export function reviewPatchStats(patch: string | undefined) {
-  let added = 0;
-  let removed = 0;
-  let hunk = false;
-  for (const line of patch?.split("\n") ?? []) {
-    if (line.startsWith("@@ ")) hunk = true;
-    else if (hunk && line.startsWith("+")) added++;
-    else if (hunk && line.startsWith("-")) removed++;
-  }
-  return { added, removed };
-}

@@ -3,7 +3,7 @@ import { readMarkdownImage } from "./markdown-image.ts";
 import { unwrap } from "./unwrap.ts";
 export const inputContext: ComposerContext = {
   readFileChanges: async (sessionId, runId) =>
-    unwrap(await window.zpi.getChanges(sessionId, runId, false, true)).map((change) => ({
+    unwrap(await window.zpi.getChanges(sessionId, runId, "stats")).map((change) => ({
       path: change.path,
       additions: change.added,
       deletions: change.removed,

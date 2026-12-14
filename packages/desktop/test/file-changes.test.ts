@@ -11,7 +11,7 @@ import { projectEvent } from "../src/main/projection.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
 
-test("non-Git task changes merge original-to-final snapshots and survive archive/restart with drafts", async () => {
+test("non-Git turn changes merge original-to-final snapshots and survive archive/restart with drafts", async () => {
   const f = await fixture((_body, response, index) => {
     if (index < 2) {
       send(
@@ -41,17 +41,16 @@ test("non-Git task changes merge original-to-final snapshots and survive archive
   });
   await writeFile(join(f.workspace, "net.txt"), "original\n");
   await run(f, "change twice");
-  const entries = await f.host.getChanges(f.session.id, null);
+  const runId = f.host.getSessionSnapshot(f.session.id).view.runs[0].runId;
+  const entries = await f.host.getChanges(f.session.id, runId, { path: join(f.workspace, "net.txt") });
   expect(entries).toHaveLength(1);
   expect(entries[0].patch).toContain("-original");
   expect(entries[0].patch).toContain("+final");
   expect(entries[0].patch).not.toContain("intermediate");
-  const runId = f.host.getSessionSnapshot(f.session.id).view.runs[0].runId;
-  expect((await f.host.getChanges(f.session.id, runId))[0].patch).toBe(entries[0].patch);
-  const summary = await f.host.getChanges(f.session.id, runId, false, true);
+  const summary = await f.host.getChanges(f.session.id, runId, "stats");
   expect(summary[0]).toMatchObject({ added: 1, removed: 1 });
   expect(summary[0].patch).toBeUndefined();
-  expect(await f.host.readPatch(f.session.id, null, entries[0].id)).toBe(entries[0].patch);
+  expect(await f.host.readPatch(f.session.id, runId, entries[0].id)).toBe(entries[0].patch);
   const first = await f.host.readPatch(f.session.id, runId, "operation:write-0");
   const second = await f.host.readPatch(f.session.id, runId, "operation:write-1");
   expect(first).toContain("-original");
@@ -60,15 +59,14 @@ test("non-Git task changes merge original-to-final snapshots and survive archive
   expect(second).toContain("-intermediate");
   expect(second).toContain("+final");
   expect(second).not.toContain("-original");
-  expect(await f.host.getLastTurnReview(f.session.id)).toMatchObject({
-    runId,
-    entries: [{ path: entries[0].path, added: 1, removed: 1 }],
-  });
+  expect(await f.host.getLastTurnReview(f.session.id)).toMatchObject({ runId, entries: summary });
   await run(f, "read only followup");
+  expect(await f.host.getChanges(f.session.id, "", "paths")).toEqual([]);
+  await expect(f.host.readPatch(f.session.id, "", entries[0].id)).rejects.toThrow("not_found");
   expect((await f.host.getLastTurnReview(f.session.id)).entries).toEqual([]);
   await expect(f.host.readPatch(f.session.id, runId, "operation:missing")).rejects.toThrow("not_found");
   const otherSession = await f.host.createSession(null);
-  await expect(f.host.readPatch(otherSession.id, null, "operation:write-0")).rejects.toThrow("not_found");
+  await expect(f.host.readPatch(otherSession.id, runId, "operation:write-0")).rejects.toThrow("not_found");
   f.host.saveDraft(f.session.id, { text: "未发送草稿", fileReferences: [], selection: [3, 3], revision: 1 });
   await f.host.archiveSession(f.session.id);
   expect(f.host.listRecentSessions().some((record) => record.id === f.session.id)).toBe(false);
@@ -78,8 +76,10 @@ test("non-Git task changes merge original-to-final snapshots and survive archive
   cleanup.push(() => reopened.close());
   expect(reopened.listRecentSessions().some((record) => record.id === f.session.id)).toBe(false);
   expect((await reopened.getDraft(f.session.id)).text).toBe("未发送草稿");
-  expect((await reopened.getChanges(f.session.id, null))[0].patch).toBe(entries[0].patch);
-  expect(await reopened.getChanges(f.session.id, runId, false, true)).toEqual(summary);
+  expect(
+    (await reopened.getChanges(f.session.id, runId, { path: join(f.workspace, "net.txt") }))[0].patch,
+  ).toBe(entries[0].patch);
+  expect(await reopened.getChanges(f.session.id, runId, "stats")).toEqual(summary);
   expect(await reopened.readPatch(f.session.id, runId, "operation:write-1")).toBe(second);
 });
 
@@ -475,19 +475,26 @@ test("selected file patches only project that file and metadata previews omit pa
     }
   });
   await run(f, "write files");
-  const metadata = await f.host.getChanges(f.session.id, null, false);
+  const runId = f.host.getSessionSnapshot(f.session.id).view.runs[0].runId;
+  const metadata = await f.host.getChanges(f.session.id, runId, "paths");
   expect(metadata).toHaveLength(2);
   expect(metadata.every((entry) => !entry.patch && entry.patchAvailable)).toBe(true);
   const selected = metadata.find((entry) => entry.path.endsWith("selected.txt"));
   if (!selected) throw new Error("selected file missing");
   const project = vi.spyOn(changesModule, "fileChanges");
   try {
-    const patch = await f.host.readPatch(f.session.id, null, selected.id);
+    const preview = await f.host.getChanges(f.session.id, runId, { path: selected.path });
+    expect(preview).toHaveLength(1);
+    const patch = await f.host.readPatch(f.session.id, runId, selected.id);
+    expect(preview[0].patch).toBe(patch);
     expect(patch).toContain("+version 2");
     expect(patch).not.toContain("version 0");
-    expect(project).toHaveBeenCalledTimes(1);
-    expect(project.mock.calls[0][0]).toHaveLength(2);
-    expect(project.mock.calls[0][0].every((entry) => entry.path === selected.path)).toBe(true);
+    expect(project).toHaveBeenCalledTimes(2);
+    for (const [writes] of project.mock.calls) {
+      expect(writes).toHaveLength(2);
+      expect(writes.every((entry) => entry.path === selected.path)).toBe(true);
+    }
+    expect(await f.host.getChanges(f.session.id, runId, { path: "missing.txt" })).toEqual([]);
   } finally {
     project.mockRestore();
   }
@@ -495,6 +502,7 @@ test("selected file patches only project that file and metadata previews omit pa
 
 test.each([
   ["created then edited", null, "a\nb\nc\nd\ne\n", "a\n", 1, 0],
+  ["header-like content", "--old content\n", "intermediate\n", "++new content\n", 1, 1],
   ["edited twice", "original\n", "intermediate\n", "final\n", 1, 1],
   ["restored within the turn", "original\n", "intermediate\n", "original\n", 0, 0],
 ] as const)(

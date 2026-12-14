@@ -111,3 +111,24 @@ test("code preview preferences reach rich shadow hosts and lightweight wrapping/
   expect(html).toContain("font-size:18px");
   expect(html).not.toContain("review-lightweight-number");
 });
+
+test("a search hit in the omitted middle moves the lightweight preview without rendering the whole patch", () => {
+  const lines = Array.from({ length: 2000 }, (_, index) => `+line ${index}`).join("\n");
+  const large = {
+    ...diff,
+    path: "large.txt",
+    beforeContent: null,
+    afterContent: null,
+    patch: `--- /dev/null\n+++ b/large.txt\n@@ -0,0 +1,2000 @@\n${lines}\n`,
+  };
+  const render = (focusKey?: string) =>
+    renderToStaticMarkup(
+      createElement(ReviewDiffViewer, { id: "file", diff: large, searching: Boolean(focusKey), focusKey }),
+    );
+  const middle = render("file:plain:1000");
+  expect(middle).toContain('data-find-key="file:plain:1000">line 1000</code>');
+  expect(middle.match(/class="review-lightweight-line /g)?.length).toBeLessThanOrEqual(800);
+  const initial = render();
+  expect(initial).not.toContain("line 1000</code>");
+  expect(initial).toContain('data-find-key="file:plain:1999">line 1999</code>');
+});

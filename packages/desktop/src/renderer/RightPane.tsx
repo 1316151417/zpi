@@ -4,13 +4,13 @@ import { useLayoutEffect, useRef } from "react";
 import { formatShortcut } from "../shared/shortcuts.ts";
 import { BackgroundTaskPane } from "./BackgroundTaskPane.tsx";
 import { BrowserPane } from "./BrowserPane.tsx";
-import { ChangesPane } from "./ChangesPane.tsx";
 import { FileManagerPane } from "./FileManagerPane.tsx";
 import { PaneLauncher } from "./PaneLauncher.tsx";
 import { PaneTabOverview } from "./PaneTabOverview.tsx";
 import { PaneTabs } from "./PaneTabs.tsx";
 import {
   canOpenSideChat,
+  isFilePaneTab,
   openNewPaneTab,
   paneTask,
   selectReviewSource,
@@ -196,11 +196,9 @@ export function RightPane({
                 <PaneLauncher
                   sessionId={sessionId}
                   sideChatAvailable={sideChatAvailable}
-                  hasReview={tabs.some((tab) => tab.type === "changes" && Boolean(tab.reviewSource))}
+                  hasReview={tabs.some((tab) => tab.type === "review")}
                 />
-              ) : tab.type === "file-manager" ||
-                tab.type === "file" ||
-                (tab.type === "changes" && tab.path) ? (
+              ) : isFilePaneTab(tab) ? (
                 <FileManagerPane
                   tab={tab}
                   visible={tab.id === visibleTabId}
@@ -230,24 +228,14 @@ export function RightPane({
                   visible={tab.id === visibleTabId}
                   onSettings={onSettings}
                 />
-              ) : tab.type === "changes" && tab.reviewSource ? (
+              ) : tab.type === "review" ? (
                 <ReviewPane
                   sessionId={tab.sessionId}
                   visible={tab.id === visibleTabId}
-                  source={tab.reviewSource ?? "unstaged"}
+                  source={tab.reviewSource}
                   onSourceChange={(source) => selectReviewSource(tab.id, source)}
                   findRequest={tab.id === active ? findRequest : undefined}
                   onFindStateChange={onFindStateChange}
-                />
-              ) : tab.type === "changes" ? (
-                <ChangesPane
-                  findRequest={tab.id === active ? findRequest : undefined}
-                  onFindStateChange={onFindStateChange}
-                  sessionId={tab.sessionId}
-                  runId={tab.runId}
-                  path={tab.path}
-                  toolCallId={tab.toolCallId}
-                  visible={tab.id === visibleTabId}
                 />
               ) : tab.type === "terminal" ? (
                 <TerminalPane

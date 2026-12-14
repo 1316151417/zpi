@@ -8,6 +8,7 @@ import { PaneTabIcon } from "./PaneTabIcon.tsx";
 import {
   activatePaneTab,
   closeTab,
+  isFilePaneTab,
   type PaneTabSummary,
   paneTask,
   reopenPaneTab,
@@ -33,8 +34,8 @@ function rank(tabs: PaneTabSummary[], query: string) {
     .map((tab, index) => {
       const title = tab.title.toLocaleLowerCase();
       const hint = (
-        tab.type === "changes"
-          ? (tab.path ?? "")
+        tab.type === "file-diff"
+          ? tab.path
           : tab.type === "browser"
             ? tab.state.url
             : "cwd" in tab
@@ -42,13 +43,13 @@ function rank(tabs: PaneTabSummary[], query: string) {
               : ""
       ).toLocaleLowerCase();
       const typeLabel =
-        tab.type === "changes" && tab.reviewSource
+        tab.type === "review"
           ? "审查"
           : tab.type === "browser"
             ? "浏览器"
             : tab.type === "terminal" || tab.type === "background-task"
               ? "终端"
-              : ["file-manager", "file", "changes"].includes(tab.type)
+              : isFilePaneTab(tab)
                 ? "文件"
                 : tab.type === "new-tab"
                   ? "新标签页"

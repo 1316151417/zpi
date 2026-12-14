@@ -418,7 +418,7 @@
   padding: 24px;
   text-align: center;
 }
-.changes-pane,
+.file-diff-pane,
 .terminal-pane {
   display: flex;
   flex-direction: column;
@@ -446,98 +446,6 @@
 .terminal-surface .xterm {
   height: 100%;
 }
-.diff-layout {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  flex: 1;
-  gap: 0;
-  overflow: hidden;
-}
-.diff-layout > .diff-file-list {
-  width: 100%;
-  max-height: 28%;
-  flex-shrink: 0;
-  overflow: auto;
-  padding: 6px;
-  border-bottom: 1px solid var(--color-border);
-}
-.diff-layout > .diff-file-list button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 9px;
-  border-radius: var(--radius-control);
-  min-width: 0;
-}
-.diff-file-name {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-  text-align: left;
-}
-.diff-file-name strong {
-  font-size: var(--text-body);
-  font-weight: 400;
-}
-.diff-file-name small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-body);
-  color: var(--color-text-subtlest);
-}
-.diff-file-status {
-  color: var(--color-text-muted);
-  font-size: var(--text-body);
-}
-.diff-detail {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  min-width: 0;
-  padding: 0;
-}
-.diff-detail section {
-  border-bottom: 1px solid var(--color-border);
-}
-.diff-mode {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 8px 10px;
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
-}
-.diff-mode span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: var(--text-body);
-}
-.diff-mode button,
-.diff-heading button {
-  font-size: var(--text-body);
-  padding: 4px 6px;
-  color: var(--color-text-muted);
-}
-.diff-mode button[aria-pressed="true"] {
-  background: var(--color-active);
-  color: var(--color-text);
-}
-.diff-heading {
-  padding: 6px 10px;
-  margin: 0;
-}
-.diff-detail [data-diffs] {
-  font-size: var(--text-small);
-}
 .diff-plain {
   font: 12px / 1.6 var(--font-mono);
   overflow: auto;
@@ -562,11 +470,6 @@
 }
 .diff-row.removed {
   background: light-dark(#fae8e7, #40282b);
-}
-.diff-plain .diff-hunk {
-  padding: 5px 10px;
-  background: var(--color-surface-muted);
-  font-size: var(--text-small);
 }
 .modal {
   max-width: calc(100vw - 32px);

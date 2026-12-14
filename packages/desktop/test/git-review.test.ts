@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { gitReview, gitReviewDiff } from "../src/main/git-review.ts";
 import { runGit } from "../src/main/workspace-files.ts";
-import { reviewPatchStats } from "../src/shared/review.ts";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -228,12 +227,6 @@ test("branch renames read the original blob path and ignore later working copy e
     availability: "patch",
     beforeContent: "original\n",
     afterContent: "original\n",
-  });
-});
-test("counts hunk lines beginning with diff header characters", () => {
-  expect(reviewPatchStats("--- old\n+++ new\n@@ -1 +1 @@\n---old content\n+++new content\n")).toEqual({
-    added: 1,
-    removed: 1,
   });
 });
 test("keeps one unresolved merge row and preserves its combined patch for the reference fallback", async () => {

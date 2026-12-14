@@ -22,7 +22,7 @@ const domTests = [
   "packages/desktop/test/auto-archive-settings-dom.test.ts",
   "packages/desktop/test/workspace-editor-dom.test.ts",
   "packages/desktop/test/subagent-settings-dom.test.ts",
-  "packages/desktop/test/changes-pane-dom.test.ts",
+  "packages/desktop/test/file-diff-pane-dom.test.ts",
   "packages/desktop/test/review-pane-dom.test.ts",
   "packages/desktop/test/docx-preview-fit-dom.test.ts",
   "packages/desktop/test/presentation-export-dom.test.ts",

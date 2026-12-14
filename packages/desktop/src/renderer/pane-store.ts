@@ -56,12 +56,19 @@ type PaneTabData<Preview> = (
     }
   | {
       id: string;
-      type: "changes";
+      type: "file-diff";
       sessionId: string;
-      runId: string | null;
-      path?: string;
+      runId: string;
+      path: string;
       toolCallId?: string;
-      reviewSource?: ReviewSource;
+      title: string;
+      cwd?: string;
+    }
+  | {
+      id: string;
+      type: "review";
+      sessionId: string;
+      reviewSource: ReviewSource;
       title: string;
       cwd?: string;
     }
@@ -83,7 +90,12 @@ type PaneTabData<Preview> = (
 export type PaneTab = PaneTabData<FilePreview>;
 export type PaneTabSummary = PaneTabData<Pick<FilePreview, "path" | "location">>;
 type ClosedFileTab = Extract<PaneTabSummary, { type: "file" | "file-manager" }>;
-export type FilePaneTab = Extract<PaneTab, { type: "file-manager" | "file" | "changes" }>;
+export type FilePaneTab = Extract<PaneTab, { type: "file-manager" | "file" | "file-diff" }>;
+export function isFilePaneTab(
+  tab: PaneTabSummary,
+): tab is Extract<PaneTabSummary, { type: FilePaneTab["type"] }> {
+  return tab.type === "file-manager" || tab.type === "file" || tab.type === "file-diff";
+}
 type PaneFullView = "side-pane" | "conversation";
 interface PanePreference {
   open: boolean;
@@ -534,7 +546,7 @@ const fileManagerRequests = new Map<string, number>();
 let fileManagerVersion = 0;
 export async function navigateFileManager(tabId: string, path: string) {
   const tab = usePane.getState().tabs.find((tab) => tab.id === tabId);
-  if (!tab || !["file-manager", "file", "changes"].includes(tab.type) || !tab.sessionId) return;
+  if (!tab || !isFilePaneTab(tab)) return;
   if (tab.type === "file" && pendingFileReads)
     fileOpenVersions.set(`file:${tab.sessionId}:${tab.preview.path}`, ++fileOpenVersion);
   const version = ++fileManagerVersion;
@@ -550,7 +562,7 @@ export async function navigateFileManager(tabId: string, path: string) {
         if (item.id !== tabId) return item;
         const title = preview.path.split(/[\\/]/).at(-1) || "文件";
         if (item.type === "file-manager") return { ...item, preview, title };
-        if (item.type === "file" || item.type === "changes")
+        if (item.type === "file" || item.type === "file-diff")
           return {
             id: item.id,
             type: "file",
@@ -567,57 +579,52 @@ export async function navigateFileManager(tabId: string, path: string) {
     if (fileManagerRequests.get(tabId) === version) fileManagerRequests.delete(tabId);
   }
 }
-export function openChanges(sessionId: string, runId: string | null, path?: string, toolCallId?: string) {
-  path ||= undefined;
-  toolCallId ||= undefined;
-  // 文件名不能只用于标题：同轮的不同文件必须独立，旧内存页签按来源字段继续复用。
+export function openFileDiff(sessionId: string, runId: string, path: string, toolCallId?: string) {
+  if (!path || !runId) return;
   const existing = usePane
     .getState()
     .tabs.find(
       (tab) =>
-        tab.type === "changes" &&
-        !tab.reviewSource &&
+        tab.type === "file-diff" &&
         tab.sessionId === sessionId &&
         tab.runId === runId &&
-        (tab.path || undefined) === path &&
-        (tab.toolCallId || undefined) === toolCallId,
+        tab.path === path &&
+        tab.toolCallId === toolCallId,
     );
-  const id =
-    existing?.id ??
-    availableTabId(`changes:${JSON.stringify([sessionId, runId, toolCallId ?? null, path ?? null])}`);
-  if (existing) fileManagerRequests.delete(existing.id);
+  if (existing) {
+    fileManagerRequests.delete(existing.id);
+    showTab(existing);
+    return;
+  }
   showTab({
-    id,
-    type: "changes",
+    id: availableTabId(`file-diff:${JSON.stringify([sessionId, runId, toolCallId, path])}`),
+    type: "file-diff",
     sessionId,
     runId,
     path,
     toolCallId,
     cwd: useStore.getState().sessions.get(sessionId)?.cwd,
-    title: path ? (path.split(/[\\/]/).at(-1) ?? "变更") : "变更",
+    title: path.split(/[\\/]/).at(-1) || path,
   });
 }
 export function openReview(sessionId: string) {
   const existing = usePane
     .getState()
-    .tabs.find((tab) => tab.type === "changes" && tab.sessionId === sessionId && tab.reviewSource);
-  if (existing) {
-    showTab(existing);
-    return;
-  }
-  showTab({
-    id: `review:${sessionId}`,
-    type: "changes",
-    sessionId,
-    runId: null,
-    reviewSource: "unstaged",
-    title: "审查",
-    cwd: useStore.getState().sessions.get(sessionId)?.cwd,
-  });
+    .tabs.find((tab) => tab.type === "review" && tab.sessionId === sessionId);
+  showTab(
+    existing ?? {
+      id: `review:${sessionId}`,
+      type: "review",
+      sessionId,
+      reviewSource: "unstaged",
+      title: "审查",
+      cwd: useStore.getState().sessions.get(sessionId)?.cwd,
+    },
+  );
 }
 export function selectReviewSource(id: string, reviewSource: ReviewSource) {
   usePane.setState((state) => ({
-    tabs: state.tabs.map((tab) => (tab.id === id && tab.type === "changes" ? { ...tab, reviewSource } : tab)),
+    tabs: state.tabs.map((tab) => (tab.id === id && tab.type === "review" ? { ...tab, reviewSource } : tab)),
   }));
 }
 export async function openTerminal(sessionId: string, ownerSessionId = paneOwner(sessionId)) {
@@ -729,7 +736,7 @@ async function openFileTab(
         (file.path === path ||
           (target?.kind === "file" && pending?.kind === "file" && target.path === pending.path))
       ) {
-        openChanges(sessionId, run.runId, file.path, block.toolCallId);
+        openFileDiff(sessionId, run.runId, file.path, block.toolCallId);
         return true;
       }
     }

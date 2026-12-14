@@ -618,7 +618,7 @@ async function launch(): Promise<void> {
         importAttachment: 2,
         readAttachment: 2,
         removeAttachment: 2,
-        getChanges: 4,
+        getChanges: 3,
         readPatch: 3,
         getReview: 2,
         readReviewDiff: 4,
@@ -1026,11 +1026,17 @@ async function launch(): Promise<void> {
         case "removeAttachment":
           value = await host.removeAttachment(string(0), string(1));
           break;
-        case "getChanges":
-          if (typeof args[2] !== "boolean") throw new Error("invalid_input: 参数必须是布尔值");
-          if (typeof args[3] !== "boolean") throw new Error("invalid_input: 参数必须是布尔值");
-          value = await host.getChanges(string(0), args[1] === null ? null : string(1), args[2], args[3]);
+        case "getChanges": {
+          const request = args[2];
+          if (request === "paths" || request === "stats") {
+            value = await host.getChanges(string(0), string(1), request);
+          } else {
+            const { path } = object(2, ["path"]);
+            if (typeof path !== "string" || !path) throw new Error("invalid_input: 文件路径无效");
+            value = await host.getChanges(string(0), string(1), { path });
+          }
           break;
+        }
         case "getReview": {
           const source = string(1);
           if (!Object.hasOwn(reviewSources, source)) throw new Error("invalid_input: 审查来源无效");
@@ -1050,7 +1056,7 @@ async function launch(): Promise<void> {
           break;
         }
         case "readPatch":
-          value = await host.readPatch(string(0), args[1] === null ? null : string(1), string(2));
+          value = await host.readPatch(string(0), string(1), string(2));
           break;
         case "getCustomCommands":
           value = await host.commandServices(args[0] === undefined ? undefined : string(0)).commands.list();

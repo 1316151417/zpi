@@ -8,8 +8,8 @@ import {
   listenPanes,
   navigateFileManager,
   openBrowser,
-  openChanges,
   openFile,
+  openFileDiff,
   openFileManager,
   openNewPaneTab,
   openReview,
@@ -146,36 +146,41 @@ it("restores task tabs, active tab and explicit collapse preferences while retai
   expect(bridge.closeTerminal).not.toHaveBeenCalled();
 });
 
-it("isolates task and run changes even within the same workspace", async () => {
-  openChanges("A", null);
-  const taskId = usePane.getState().active;
-  openChanges("A", "run-a");
-  const runId = usePane.getState().active;
+it("reopens the same review source from a file diff or collapsed pane, isolated by task", async () => {
+  openReview("A");
+  const review = visiblePaneTabs("A")[0];
+  expect(review).toMatchObject({ type: "review", reviewSource: "unstaged", title: "审查" });
+  selectReviewSource(review.id, "staged");
+  openFileDiff("A", "run-a", file.path);
+  const diff = usePane.getState().active;
+  openReview("A");
+  expect(usePane.getState().active).toBe(review.id);
+  setPaneOpen(false);
+  openReview("A");
+  expect(usePane.getState()).toMatchObject({ open: true, active: review.id });
+  expect(visiblePaneTabs("A")).toMatchObject([
+    { type: "review", reviewSource: "staged" },
+    { type: "file-diff", id: diff, path: file.path },
+  ]);
   select("B");
   expect(visiblePaneTabs("B")).toEqual([]);
-  openChanges("B", null);
-  expect(usePane.getState().active).not.toBe(taskId);
-  await openBrowser();
-  const bActive = usePane.getState().active;
-  select("A");
-  expect(usePane.getState().active).toBe(runId);
-  select("C");
-  expect(visiblePaneTabs("C")).toEqual([]);
-  select("B");
-  expect(usePane.getState().active).toBe(bActive);
-  await closeTab(taskId ?? "");
-  expect(visiblePaneTabs("A").map((tab) => tab.id)).toEqual([runId]);
-  expect(usePane.getState().active).toBe(bActive);
+  openReview("B");
+  const other = visiblePaneTabs("B")[0];
+  expect(other.id).not.toBe(review.id);
+  expect(other).toMatchObject({ type: "review", reviewSource: "unstaged" });
+  await closeTab(review.id);
+  expect(visiblePaneTabs("A").map((tab) => tab.id)).toEqual([diff]);
+  expect(usePane.getState().active).toBe(other.id);
 });
 
-it("keeps individual operation previews distinct from cumulative changes and repeated tool IDs in other runs", () => {
-  openChanges("A", "first", "/shared/a.ts", "edit");
+it("keeps individual operation previews distinct from single-file turn diffs and repeated tool IDs in other runs", () => {
+  openFileDiff("A", "first", "/shared/a.ts", "edit");
   const first = usePane.getState().active;
-  openChanges("A", "first", "/shared/a.ts", "edit");
+  openFileDiff("A", "first", "/shared/a.ts", "edit");
   expect(visiblePaneTabs("A")).toHaveLength(1);
-  openChanges("A", "second", "/shared/a.ts", "edit");
+  openFileDiff("A", "second", "/shared/a.ts", "edit");
   expect(usePane.getState().active).not.toBe(first);
-  openChanges("A", "first", "/shared/a.ts");
+  openFileDiff("A", "first", "/shared/a.ts");
   expect(visiblePaneTabs("A")).toHaveLength(3);
   expect(visiblePaneTabs("A")[0]).toMatchObject({ title: "a.ts", runId: "first", toolCallId: "edit" });
   select("B");
@@ -742,7 +747,7 @@ it("opens streamed file operations from their parameters without reading an unfi
   expect(bridge.createBrowser).not.toHaveBeenCalled();
   expect(visiblePaneTabs("A")).toEqual([
     expect.objectContaining({
-      type: "changes",
+      type: "file-diff",
       runId: "writing",
       toolCallId: "write",
       path: "page.html",
@@ -957,11 +962,11 @@ it("replaces only the active launcher in place and gives each file manager its o
   expect(usePane.getState().active).toBe(active);
 });
 
-it.each(["file", "changes"] as const)(
+it.each(["file", "file-diff"] as const)(
   "navigates a %s tab in place and preserves it when reopening its original source",
   async (kind) => {
     if (kind === "file") await openFile("A", file.path);
-    else openChanges("A", "run-a", file.path);
+    else openFileDiff("A", "run-a", file.path);
     const original = visiblePaneTabs("A")[0];
     const nextFile = { ...file, path: "/shared/next.md", text: "next" };
     bridge.readFilePreview.mockResolvedValueOnce(ok(nextFile));
@@ -979,12 +984,12 @@ it.each(["file", "changes"] as const)(
     });
     expect(usePane.getState().active).toBe(active);
     if (kind === "file") await openFile("A", file.path);
-    else openChanges("A", "run-a", file.path);
+    else openFileDiff("A", "run-a", file.path);
     expect(visiblePaneTabs("A")).toHaveLength(2);
     expect(visiblePaneTabs("A")[0]).toMatchObject({ id: original.id, preview: nextFile });
     expect(visiblePaneTabs("A")[1].id).not.toBe(original.id);
     if (kind === "file") await openFile("A", file.path);
-    else openChanges("A", "run-a", file.path);
+    else openFileDiff("A", "run-a", file.path);
     expect(visiblePaneTabs("A")).toHaveLength(2);
     bridge.readFilePreview.mockResolvedValueOnce(ok(nextFile));
     await openFile("A", nextFile.path);
@@ -1014,17 +1019,17 @@ it("does not let an earlier file refresh overwrite directory navigation or reviv
   expect(visiblePaneTabs("A")).toEqual([]);
 });
 
-it.each(["file", "changes"] as const)(
+it.each(["file", "file-diff"] as const)(
   "reopening the current %s source cancels an older directory read",
   async (kind) => {
     if (kind === "file") await openFile("A", file.path);
-    else openChanges("A", "run-a", file.path);
+    else openFileDiff("A", "run-a", file.path);
     const id = usePane.getState().active ?? "";
     const delayed = Promise.withResolvers<Result<FilePreview>>();
     bridge.readFilePreview.mockReturnValueOnce(delayed.promise);
     const navigating = navigateFileManager(id, "/shared/next.md");
     if (kind === "file") await openFile("A", file.path);
-    else openChanges("A", "run-a", file.path);
+    else openFileDiff("A", "run-a", file.path);
     delayed.resolve(ok({ ...file, path: "/shared/next.md" }));
     await navigating;
     expect(visiblePaneTabs("A")).toHaveLength(1);

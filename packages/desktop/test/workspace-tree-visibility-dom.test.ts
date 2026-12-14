@@ -18,7 +18,7 @@ vi.mock("react-resizable-panels", () => {
   };
 });
 vi.mock("../src/renderer/FilePane.tsx", () => ({ FilePane: () => null }));
-vi.mock("../src/renderer/ChangesPane.tsx", () => ({ ChangesPane: () => null }));
+vi.mock("../src/renderer/FileDiffPane.tsx", () => ({ FileDiffPane: () => null }));
 vi.mock("../src/renderer/TerminalPane.tsx", () => ({ TerminalPane: () => null }));
 vi.mock("../src/renderer/PaneTabs.tsx", () => ({ PaneTabs: () => null }));
 vi.mock("../src/renderer/PaneTabOverview.tsx", () => ({ PaneTabOverview: () => null }));

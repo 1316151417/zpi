@@ -5,6 +5,7 @@ import type { CombinedSelection } from "@zpi-dev/builtin-plugins/types";
 import type { Attachment, DiscoveredSkill, SkillList } from "@zpi-dev/coding-agent";
 import type {
   DesktopEventEnvelope,
+  DiffEntry,
   FileAction,
   InputDelivery,
   InteractionBehavior,
@@ -188,17 +189,10 @@ export interface WorkspaceInfo {
   projectName: string;
   projectId: string | null;
 }
-export interface DiffItem {
-  id: string;
-  path: string;
-  oldPath?: string;
-  status: string;
+export type ChangeRequest = "paths" | "stats" | { path: string };
+export interface DiffItem extends DiffEntry {
   area: string;
-  patch?: string;
-  patchAvailable?: boolean;
-  reason?: string;
   snapshotUnavailable?: boolean;
-  failed?: boolean;
   added?: number;
   removed?: number;
 }
@@ -406,13 +400,8 @@ export interface DesktopBridge {
   importAttachment(sessionId: string, file: File): Promise<Result<Attachment>>;
   readAttachment(sessionId: string, id: string): Promise<Result<{ metadata: Attachment; data: string }>>;
   removeAttachment(sessionId: string, id: string): Promise<Result<void>>;
-  getChanges(
-    sessionId: string,
-    runId: string | null,
-    includePatch?: boolean,
-    includeStats?: boolean,
-  ): Promise<Result<DiffItem[]>>;
-  readPatch(sessionId: string, runId: string | null, id: string): Promise<Result<string>>;
+  getChanges(sessionId: string, runId: string, request: ChangeRequest): Promise<Result<DiffItem[]>>;
+  readPatch(sessionId: string, runId: string, id: string): Promise<Result<string>>;
   getReview(
     sessionId: string,
     source: import("./review.ts").ReviewSource,

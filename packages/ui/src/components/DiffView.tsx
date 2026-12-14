@@ -1,10 +1,10 @@
 import { PatchDiff } from "@pierre/diffs/react";
-import { FileCode2 } from "lucide-react";
 import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppearance } from "../appearance.ts";
 import { toolCodeLanguage } from "../code-language.ts";
 import type { FindMatch, FindRequest, FindState, FindTarget } from "../find.ts";
 import { patchFindTargets } from "../patch-find.ts";
+import { isOversizedPatch } from "../patch-preview.ts";
 import { userErrorMessage } from "../user-error.ts";
 import { useToolTokens } from "./ToolDiff.tsx";
 import { findHighlightCSS, useTextFind } from "./use-text-find.ts";
@@ -13,7 +13,6 @@ export interface DiffEntry {
   path: string;
   oldPath?: string;
   status: string;
-  area: string;
   patch?: string;
   patchAvailable?: boolean;
   reason?: string;
@@ -22,8 +21,7 @@ export interface DiffEntry {
 type SingleSideLine = FindTarget & { lineNumber: number; kind: "added" | "removed" };
 
 /** New/deleted files use ZCode's single-gutter lightweight preview, even for small patches. */
-function singleSidePatchLines(entry: DiffEntry, patch: string): SingleSideLine[] | undefined {
-  const lines = patch.split(/\r?\n/);
+function singleSidePatchLines(entry: DiffEntry, lines: readonly string[]): SingleSideLine[] | undefined {
   const firstHunk = lines.findIndex((line) => line.startsWith("@@ "));
   if (firstHunk < 0) return;
   const headers = lines.slice(0, firstHunk);
@@ -103,17 +101,7 @@ function SingleSidePatch({ lines, focusKey }: { lines: SingleSideLine[]; focusKe
   );
 }
 
-function PlainPatch({
-  patch,
-  id,
-  focusKey,
-  simple,
-}: {
-  patch: string;
-  id: string;
-  focusKey?: string;
-  simple?: boolean;
-}) {
+function PlainPatch({ patch, id, focusKey }: { patch: string; id: string; focusKey?: string }) {
   let old = 0,
     current = 0;
   const targets = patchFindTargets(id, "", patch);
@@ -131,22 +119,15 @@ function PlainPatch({
           old = Number(header[1]);
           current = Number(header[2]);
           if (i < start || i >= end) return null;
-          return simple ? (
-            <hr className="diff-hunk diff-hunk-simple" key={i} aria-label={line} />
-          ) : (
-            <div className="diff-hunk" key={i}>
-              {line}
-            </div>
-          );
+          return <hr className="diff-hunk" key={i} aria-label={line} />;
         }
         if (
           (!target && (line.startsWith("--- ") || line.startsWith("+++ "))) ||
           line.startsWith("Index:") ||
           /^=+$/.test(line) ||
-          (simple &&
-            /^(diff --git |index |(?:old|new) mode |(?:new|deleted) file mode |(?:rename|copy) (?:from|to) |similarity index )/.test(
-              line,
-            ))
+          /^(diff --git |index |(?:old|new) mode |(?:new|deleted) file mode |(?:rename|copy) (?:from|to) |similarity index )/.test(
+            line,
+          )
         )
           return null;
         const kind = line[0],
@@ -172,7 +153,7 @@ function PlainPatch({
   );
 }
 class PatchBoundary extends Component<
-  { patch: string; id: string; focusKey?: string; simple?: boolean; children: ReactNode },
+  { patch: string; id: string; focusKey?: string; children: ReactNode },
   { failed: boolean }
 > {
   state = { failed: false };
@@ -181,58 +162,44 @@ class PatchBoundary extends Component<
   }
   render() {
     return this.state.failed ? (
-      <PlainPatch
-        patch={this.props.patch}
-        id={this.props.id}
-        focusKey={this.props.focusKey}
-        simple={this.props.simple}
-      />
+      <PlainPatch patch={this.props.patch} id={this.props.id} focusKey={this.props.focusKey} />
     ) : (
       this.props.children
     );
   }
 }
+const emptyPatches: Record<string, string> = {};
+
+/** A single file can have multiple operation patches in older sessions. */
 export function DiffView({
   entries,
-  initialPath,
   loadPatch,
-  openFile,
   findRequest,
   onFindStateChange,
-  renderHeader,
   wrap = false,
 }: {
   findRequest?: FindRequest;
   onFindStateChange?: (state: FindState) => void;
   entries: DiffEntry[];
-  initialPath?: string;
   loadPatch: (id: string) => Promise<string>;
-  openFile: (id: string) => void;
-  renderHeader?: (path: string, openFile: () => void) => ReactNode;
   wrap?: boolean;
 }) {
-  const paths = [...new Set(entries.map((entry) => entry.path))];
-  const preview = Boolean(renderHeader);
-  const [selected, setSelected] = useState(initialPath ?? paths[0] ?? ""),
-    [patches, setPatches] = useState<Record<string, string>>({}),
-    [error, setError] = useState(""),
-    [split, setSplit] = useState(false);
+  const [patches, setPatches] = useState(emptyPatches),
+    [error, setError] = useState("");
   const { theme } = useAppearance();
   const root = useRef<HTMLDivElement>(null);
   const [focusKey, setFocusKey] = useState<string>();
   const searching = Boolean(findRequest?.query.trim());
-  const patchScope = searching ? undefined : selected;
   const presentations = useMemo(
     () =>
-      entries
-        .filter((entry) => patchScope === undefined || entry.path === patchScope)
-        .map((entry) => {
-          const patch = entry.patch ?? patches[entry.id] ?? "";
-          const singleSide = preview ? singleSidePatchLines(entry, patch) : undefined;
-          const large = !singleSide && (patch.length > 180000 || patch.split("\n").length > 1200);
-          return { entry, patch, singleSide, large };
-        }),
-    [entries, patches, patchScope, preview],
+      entries.map((entry) => {
+        const patch = entry.patch ?? patches[entry.id] ?? "";
+        const lines = patch.split(/\r?\n/);
+        const singleSide = singleSidePatchLines(entry, lines);
+        const large = !singleSide && isOversizedPatch(patch, lines.length);
+        return { entry, patch, singleSide, large };
+      }),
+    [entries, patches],
   );
   const findTargets = useMemo(
     () =>
@@ -244,7 +211,6 @@ export function DiffView({
     [presentations, searching],
   );
   const navigateFind = useCallback((match: FindMatch, range?: Range) => {
-    if (match.path) setSelected(match.path);
     setFocusKey(match.key);
     const element = range?.startContainer.parentElement;
     element?.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
@@ -252,7 +218,7 @@ export function DiffView({
   useTextFind({
     rootRef: root,
     request: findRequest,
-    content: selected,
+    content: entries,
     scopeKey: "diff",
     targets: findTargets,
     highlightScope: "changes",
@@ -264,24 +230,15 @@ export function DiffView({
     [],
   );
   useEffect(() => {
-    if (initialPath) setSelected(initialPath);
-  }, [initialPath]);
-  useEffect(() => {
-    if (!paths.includes(selected))
-      setSelected(initialPath && paths.includes(initialPath) ? initialPath : (paths[0] ?? ""));
-  }, [entries, selected, initialPath]);
-  useEffect(() => {
-    let active = true;
     setError("");
+    const pending = entries.filter((entry) => entry.patchAvailable && entry.patch === undefined);
+    if (!pending.length) {
+      setPatches(emptyPatches);
+      return;
+    }
+    let active = true;
     void Promise.allSettled(
-      entries
-        .filter(
-          (entry) =>
-            (patchScope === undefined || entry.path === patchScope) &&
-            entry.patchAvailable &&
-            entry.patch === undefined,
-        )
-        .map(async (entry) => [entry.id, await loadPatch(entry.id)] as const),
+      pending.map(async (entry) => [entry.id, await loadPatch(entry.id)] as const),
     ).then((values) => {
       if (!active) return;
       setPatches(
@@ -293,126 +250,59 @@ export function DiffView({
     return () => {
       active = false;
     };
-  }, [entries, patchScope, loadPatch]);
+  }, [entries, loadPatch]);
   const shownReasons = new Set<string>();
   return (
-    <div
-      ref={root}
-      className={`diff-layout${paths.length <= 1 ? " diff-single-file" : ""}${renderHeader ? " diff-preview" : ""}${wrap ? " diff-wrap" : ""}`}
-    >
-      {paths.length > 1 && (
-        <nav className="diff-file-list" aria-label="改动文件">
-          {paths.map((path) => (
-            <button
-              type="button"
-              className={path === selected ? "selected" : ""}
-              key={path}
-              onClick={() => setSelected(path)}
-              title={path}
-            >
-              <FileCode2 size={15} />
-              <span className="diff-file-name">
-                <strong>{path.split("/").at(-1)}</strong>
-                <small>{path.slice(0, path.lastIndexOf("/"))}</small>
-              </span>
-              <span className="diff-file-status">
-                {entries.find((entry) => entry.path === path)?.status === "created" ? "A" : "M"}
-              </span>
-            </button>
-          ))}
-        </nav>
-      )}
-      <div className="diff-detail">
-        {selected &&
-          renderHeader?.(selected, () => {
-            const entry = entries.find((entry) => entry.path === selected);
-            if (entry) openFile(entry.id);
-          })}
-        <div className="diff-content">
-          {!paths.length && <p className="pane-empty">暂无文件变更</p>}
-          {error && <p role="alert">{error}</p>}
-          {selected && !renderHeader && (
-            <div className="diff-mode">
-              <span title={selected}>{selected.split("/").at(-1)}</span>
-              <button aria-pressed={!split} onClick={() => setSplit(false)}>
-                统一
-              </button>
-              <button aria-pressed={split} onClick={() => setSplit(true)}>
-                并排
-              </button>
-            </div>
-          )}
-          {presentations
-            .filter(({ entry }) => entry.path === selected)
-            .map(({ entry, patch, singleSide, large }) => {
-              // A file preview can contain several legacy operation records with the same diagnostic.
-              const reason =
-                preview && entry.reason && shownReasons.has(entry.reason) ? undefined : entry.reason;
-              if (reason) shownReasons.add(reason);
-              return (
-                <section className="diff-entry" key={entry.id} data-diff-id={entry.id}>
-                  {!renderHeader && (
-                    <div className="diff-heading">
-                      <small>
-                        {entry.area}
-                        {entry.failed ? " · 部分修改失败" : ""}
-                      </small>
-                      <button type="button" onClick={() => openFile(entry.id)}>
-                        打开文件
-                      </button>
-                    </div>
-                  )}
-                  {renderHeader && entry.failed && <p className="run-notice">部分修改失败</p>}
-                  {entry.oldPath && (
-                    <p>
-                      {entry.oldPath} → {entry.path}
-                    </p>
-                  )}
-                  {reason && <p className="run-notice">{reason}</p>}
-                  {singleSide ? (
-                    <SingleSidePatch lines={singleSide} focusKey={searching ? focusKey : undefined} />
-                  ) : patch ? (
-                    <PatchBoundary
-                      key={patch}
-                      patch={patch}
-                      id={entry.id}
-                      focusKey={searching ? focusKey : undefined}
-                      simple={Boolean(renderHeader)}
-                    >
-                      {large ? (
-                        <PlainPatch
-                          patch={patch}
-                          id={entry.id}
-                          focusKey={searching ? focusKey : undefined}
-                          simple={Boolean(renderHeader)}
-                        />
-                      ) : (
-                        <PatchDiff
-                          patch={patch}
-                          options={{
-                            diffStyle: !renderHeader && split ? "split" : "unified",
-                            themeType: theme,
-                            disableFileHeader: true,
-                            overflow: wrap ? "wrap" : "scroll",
-                            diffIndicators: "bars",
-                            lineDiffType: "word-alt",
-                            hunkSeparators: renderHeader ? "simple" : "line-info",
-                            enableLineSelection: false,
-                            expandUnchanged: searching,
-                            unsafeCSS: findHighlightCSS,
-                            onPostRender: rendered,
-                          }}
-                        />
-                      )}
-                    </PatchBoundary>
-                  ) : entry.patchAvailable ? (
-                    <p>加载变更…</p>
-                  ) : null}
-                </section>
-              );
-            })}
-        </div>
-      </div>
+    <div ref={root} className={`diff-preview${wrap ? " diff-wrap" : ""}`}>
+      {error && <p role="alert">{error}</p>}
+      {presentations.map(({ entry, patch, singleSide, large }) => {
+        const reason = entry.reason && !shownReasons.has(entry.reason) ? entry.reason : undefined;
+        if (reason) shownReasons.add(reason);
+        return (
+          <section className="diff-entry" key={entry.id} data-diff-id={entry.id}>
+            {entry.failed && <p className="run-notice">部分修改失败</p>}
+            {entry.oldPath && (
+              <p>
+                {entry.oldPath} → {entry.path}
+              </p>
+            )}
+            {reason && <p className="run-notice">{reason}</p>}
+            {singleSide ? (
+              <SingleSidePatch lines={singleSide} focusKey={searching ? focusKey : undefined} />
+            ) : patch ? (
+              <PatchBoundary
+                key={patch}
+                patch={patch}
+                id={entry.id}
+                focusKey={searching ? focusKey : undefined}
+              >
+                {large ? (
+                  <PlainPatch patch={patch} id={entry.id} focusKey={searching ? focusKey : undefined} />
+                ) : (
+                  <PatchDiff
+                    patch={patch}
+                    options={{
+                      diffStyle: "unified",
+                      themeType: theme,
+                      disableFileHeader: true,
+                      overflow: wrap ? "wrap" : "scroll",
+                      diffIndicators: "bars",
+                      lineDiffType: "word-alt",
+                      hunkSeparators: "simple",
+                      enableLineSelection: false,
+                      expandUnchanged: searching,
+                      unsafeCSS: findHighlightCSS,
+                      onPostRender: rendered,
+                    }}
+                  />
+                )}
+              </PatchBoundary>
+            ) : entry.patchAvailable ? (
+              <p>加载变更…</p>
+            ) : null}
+          </section>
+        );
+      })}
     </div>
   );
 }

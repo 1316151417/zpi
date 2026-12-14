@@ -3,11 +3,11 @@ import { act, type ComponentProps, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChangedFiles } from "../../ui/src/components/ChangedFiles.tsx";
-import { ChangesPane } from "../src/renderer/ChangesPane.tsx";
+import { FileDiffPane } from "../src/renderer/FileDiffPane.tsx";
 import {
   activatePaneTab,
   listenPanes,
-  openChanges,
+  openFileDiff,
   usePane,
   visiblePaneTabs,
 } from "../src/renderer/pane-store.ts";
@@ -25,6 +25,11 @@ const entries: DiffItem[] = paths.map((path, index) => ({
   area: "本轮变更",
   patch: patch(path, `file_${index}_only shared_result`),
 }));
+function serveChanges(items: DiffItem[]) {
+  bridge.getChanges.mockImplementation(async (_session, _run, request) =>
+    ok(items.filter((entry) => typeof request === "object" && entry.path === request.path)),
+  );
+}
 const run: RunView = {
   runId: "run-a",
   status: "completed",
@@ -67,17 +72,17 @@ const onFindStateChange = vi.fn<(state: FindState) => void>();
 function Harness({ findRequest }: { findRequest?: FindRequest }) {
   const selected = useStore((state) => state.selected);
   const state = usePane();
-  const tab = state.tabs.find((tab) => tab.id === state.active && tab.type === "changes");
+  const tab = state.tabs.find((tab) => tab.id === state.active && tab.type === "file-diff");
   return createElement(
     "div",
     null,
     createElement(ChangedFiles, {
       run,
       cwd: "/project",
-      onChanges: (runId, path) => openChanges(selected ?? "A", runId, path),
+      onChanges: (runId, path) => openFileDiff(selected ?? "A", runId, path),
     }),
-    tab?.type === "changes"
-      ? createElement(ChangesPane, {
+    tab?.type === "file-diff"
+      ? createElement(FileDiffPane, {
           key: tab.id,
           sessionId: tab.sessionId,
           runId: tab.runId,
@@ -102,7 +107,7 @@ async function settle() {
   await act(async () => new Promise((resolve) => setTimeout(resolve, 25)));
 }
 function preview() {
-  const element = container.querySelector<HTMLElement>(".changes-pane");
+  const element = container.querySelector<HTMLElement>(".file-diff-pane");
   expect(element).not.toBeNull();
   return element as HTMLElement;
 }
@@ -133,7 +138,8 @@ beforeEach(() => {
   window.localStorage.clear();
   window.localStorage.setItem("zpi-last-editor-id", "vscode");
   Object.defineProperty(window, "zpi", { configurable: true, value: bridge });
-  bridge.getChanges.mockReset().mockResolvedValue(ok(entries));
+  bridge.getChanges.mockReset();
+  serveChanges(entries);
   bridge.readPatch
     .mockReset()
     .mockImplementation(async (_session, _run, id) =>
@@ -168,14 +174,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("opens App and index as separate single-file tabs, reuses repeats, and keeps all changes navigable", async () => {
+it("opens separate single-file tabs and reuses the same tab from either summary action", async () => {
   await render();
   await click('[aria-label="查看修改 App.tsx"]');
   const appTab = usePane.getState().active;
   expect(displayedIds()).toEqual([`file:${appPath}`]);
-  expect(preview().querySelector(".diff-file-list")).toBeNull();
   expect(preview().querySelector(".preview-breadcrumb")?.getAttribute("title")).toBe(appPath);
-  expect(preview().querySelector(".diff-mode,.diff-heading")).toBeNull();
+  expect(bridge.getChanges).toHaveBeenCalledExactlyOnceWith("A", "run-a", { path: appPath });
   await click('[aria-label="查看修改 index.ts"]');
   const indexTab = usePane.getState().active;
   expect(indexTab).not.toBe(appTab);
@@ -183,20 +188,14 @@ it("opens App and index as separate single-file tabs, reuses repeats, and keeps 
   await click('[aria-label="审查 App.tsx"]');
   expect(usePane.getState().active).toBe(appTab);
   expect(visiblePaneTabs("A").map((tab) => tab.title)).toEqual(["App.tsx", "index.ts"]);
-  await act(async () => openChanges("A", null));
-  expect(visiblePaneTabs("A")).toHaveLength(3);
-  expect(preview().querySelectorAll(".diff-file-list button")).toHaveLength(4);
-  await click(`.diff-file-list button[title="${paths[1]}"]`);
-  expect(displayedIds()).toEqual([`file:${paths[1]}`]);
+  await act(async () => activatePaneTab(indexTab ?? ""));
+  expect(displayedIds()).toEqual([`file:${paths[0]}`]);
   await act(async () => activatePaneTab(appTab ?? ""));
   expect(displayedIds()).toEqual([`file:${appPath}`]);
-  expect(preview().querySelector(".diff-file-list")).toBeNull();
 });
 
-it("isolates single-file search and lazy patch reads while all changes still searches every file", async () => {
-  bridge.getChanges.mockResolvedValue(
-    ok(entries.map((entry) => ({ ...entry, patch: undefined, patchAvailable: true }))),
-  );
+it("isolates single-file search and lazy patch reads", async () => {
+  serveChanges(entries.map((entry) => ({ ...entry, patch: undefined, patchAvailable: true })));
   bridge.readPatch.mockImplementation(async (_session, _run, id) =>
     ok(entries.find((entry) => entry.id === id)?.patch ?? ""),
   );
@@ -204,73 +203,47 @@ it("isolates single-file search and lazy patch reads while all changes still sea
   await click('[aria-label="查看修改 App.tsx"]');
   expect(await find("file_0_only")).toEqual({ total: 0, activeIndex: -1 });
   expect(await find("shared_result")).toEqual({ total: 1, activeIndex: 0 });
-  expect(bridge.readPatch.mock.calls.every((call) => call[2] === `file:${appPath}`)).toBe(true);
+  expect(bridge.readPatch).toHaveBeenCalledExactlyOnceWith("A", "run-a", `file:${appPath}`);
   expect(displayedIds()).toEqual([`file:${appPath}`]);
-  await act(async () => openChanges("A", null));
-  expect(await find("file_0_only")).toEqual({ total: 1, activeIndex: 0 });
-  expect(displayedIds()).toEqual([`file:${paths[0]}`]);
-  expect(await find("shared_result", 2)).toEqual({ total: 4, activeIndex: 2 });
-  expect(displayedIds()).toEqual([`file:${paths[2]}`]);
 });
 
 it("retains every fallback entry for the selected path and never substitutes a sibling for a missing path", async () => {
   const fallback = { ...entries[3], id: "operation:second", patch: patch(appPath, "second_only") };
-  bridge.getChanges.mockResolvedValue(ok([...entries, fallback]));
+  serveChanges([...entries, fallback]);
   await render();
   await click('[aria-label="查看修改 App.tsx"]');
   expect(displayedIds()).toEqual([`file:${appPath}`, "operation:second"]);
-  expect(preview().querySelector(".diff-file-list")).toBeNull();
-  await act(async () => openChanges("A", "run-a", "/project/missing.ts"));
+  await act(async () => openFileDiff("A", "run-a", "/project/missing.ts"));
   expect(displayedIds()).toEqual([]);
   expect(preview().textContent).toContain("暂无文件变更");
   expect(preview().textContent).not.toContain("shared_result");
 });
 
-it("keeps per-operation patches distinct from aggregate and other-run previews", async () => {
+it("keeps per-operation patches distinct from single-file turn previews and other runs", async () => {
   await render();
   await click('[aria-label="查看修改 App.tsx"]');
-  const aggregateId = usePane.getState().active;
-  await act(async () => openChanges("A", "run-a", appPath, "edit-3"));
+  const turnFileId = usePane.getState().active;
+  await act(async () => openFileDiff("A", "run-a", appPath, "edit-3"));
   const operationId = usePane.getState().active;
-  expect(operationId).not.toBe(aggregateId);
+  expect(operationId).not.toBe(turnFileId);
   expect(bridge.readPatch).toHaveBeenLastCalledWith("A", "run-a", "operation:edit-3");
   expect(displayedIds()).toEqual(["operation:edit-3"]);
   expect(preview().textContent).toContain("operation_only");
   expect(preview().textContent).not.toContain("file_3_only");
-  await act(async () => openChanges("A", "run-a", appPath, "edit-3"));
+  await act(async () => openFileDiff("A", "run-a", appPath, "edit-3"));
   expect(usePane.getState().active).toBe(operationId);
-  await act(async () => openChanges("A", "run-b", appPath, "edit-3"));
+  await act(async () => openFileDiff("A", "run-b", appPath, "edit-3"));
   expect(usePane.getState().active).not.toBe(operationId);
   expect(visiblePaneTabs("A")).toHaveLength(3);
 });
 
-it("restores legacy in-memory IDs by source fields without overwriting another file or all changes", async () => {
-  const legacy = {
-    id: "changes:A:run-a",
-    type: "changes" as const,
-    sessionId: "A",
-    runId: "run-a",
-    path: appPath,
-    title: "App.tsx",
-  };
-  usePane.setState({
-    tabs: [legacy],
-    active: legacy.id,
-    preferences: new Map([["A", { open: true, active: legacy.id }]]),
-  });
+it("restores the selected file diff after switching tasks", async () => {
   await render();
-  expect(preview().querySelector(".diff-file-list")).toBeNull();
   await click('[aria-label="查看修改 App.tsx"]');
-  expect(usePane.getState().active).toBe(legacy.id);
-  expect(visiblePaneTabs("A")).toHaveLength(1);
-  await click('[aria-label="查看修改 index.ts"]');
-  await act(async () => openChanges("A", "run-a"));
-  expect(visiblePaneTabs("A")).toHaveLength(3);
-  expect(preview().querySelectorAll(".diff-file-list button")).toHaveLength(4);
-  await act(async () => activatePaneTab(legacy.id));
+  const id = usePane.getState().active;
   await act(async () => useStore.setState({ selected: "B" }));
   await act(async () => useStore.setState({ selected: "A" }));
-  expect(usePane.getState().active).toBe(legacy.id);
+  expect(usePane.getState().active).toBe(id);
   expect(displayedIds()).toEqual([`file:${appPath}`]);
 });
 
@@ -286,8 +259,8 @@ it.each([
       ok([{ ...entries[0], path: next.path, patch: patch(next.path, "new_scope_only") }]),
     );
   const original = { sessionId: "A", runId: "run-a", path: appPath, visible: true };
-  await act(async () => root.render(createElement(ChangesPane, original)));
-  await act(async () => root.render(createElement(ChangesPane, { ...original, ...next })));
+  await act(async () => root.render(createElement(FileDiffPane, original)));
+  await act(async () => root.render(createElement(FileDiffPane, { ...original, ...next })));
   expect(preview().textContent).toContain("new_scope_only");
   await act(async () => older.resolve(ok(entries)));
   expect(preview().textContent).toContain("new_scope_only");
@@ -297,37 +270,22 @@ it.each([
 
 it("clears an already loaded source immediately while the next source is still loading", async () => {
   const original = { sessionId: "A", runId: "run-a", path: appPath, visible: true };
-  await act(async () => root.render(createElement(ChangesPane, original)));
+  await act(async () => root.render(createElement(FileDiffPane, original)));
   expect(preview().textContent).toContain("file_3_only");
   const next = Promise.withResolvers<Result<DiffItem[]>>();
   bridge.getChanges.mockReturnValueOnce(next.promise);
-  await act(async () => root.render(createElement(ChangesPane, { ...original, path: paths[0] })));
+  await act(async () => root.render(createElement(FileDiffPane, { ...original, path: paths[0] })));
   expect(preview().textContent).toContain("加载变更");
   expect(preview().textContent).not.toContain("file_3_only");
-  await act(async () => next.resolve(ok(entries)));
+  await act(async () => next.resolve(ok([entries[0]])));
   expect(displayedIds()).toEqual([`file:${paths[0]}`]);
 });
 
-it("recovers a missing tool path only from its own operation, and never falls back to all changes", async () => {
-  await act(async () =>
-    root.render(
-      createElement(ChangesPane, { sessionId: "A", runId: "run-a", toolCallId: "edit-3", visible: true }),
-    ),
-  );
-  expect(displayedIds()).toEqual(["operation:edit-3"]);
-  expect(preview().querySelector(".preview-breadcrumb")?.getAttribute("title")).toBe(appPath);
-  await act(async () =>
-    root.render(
-      createElement(ChangesPane, {
-        sessionId: "A",
-        runId: "run-a",
-        toolCallId: "missing-tool",
-        visible: true,
-      }),
-    ),
-  );
-  expect(preview().querySelector('[role="alert"]')?.textContent).toContain("从工具卡片重新打开");
-  expect(displayedIds()).toEqual([]);
+it("cannot open a diff without a file path or a turn", async () => {
+  await render();
+  await act(async () => openFileDiff("A", "run-a", ""));
+  await act(async () => openFileDiff("A", "", appPath));
+  expect(visiblePaneTabs("A")).toEqual([]);
   expect(bridge.getChanges).not.toHaveBeenCalled();
 });
 
@@ -344,7 +302,6 @@ it("renders historical deletion patches without needing the file to exist", asyn
   await render();
   await click('[aria-label="查看修改 App.tsx"]');
   expect(preview().querySelector(".tool-diff-line.removed")?.textContent).toContain("removed_only");
-  expect(preview().querySelector(".diff-file-list")).toBeNull();
   expect(bridge.readFilePreview).not.toHaveBeenCalled();
 });
 
@@ -390,14 +347,14 @@ it("keeps a selected streaming operation mounted through completion, then loads 
       ]),
     });
   update(streaming);
-  const props: ComponentProps<typeof ChangesPane> = {
+  const props: ComponentProps<typeof FileDiffPane> = {
     sessionId: "A",
     runId: "run-a",
     path: appPath,
     toolCallId: "edit-3",
     visible: true,
   };
-  await act(async () => root.render(createElement(ChangesPane, props)));
+  await act(async () => root.render(createElement(FileDiffPane, props)));
   const text = preview().querySelector("code")?.firstChild;
   expect(text).toBeTruthy();
   const range = document.createRange();

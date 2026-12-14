@@ -2,7 +2,7 @@ import { createPreviewLoader } from "@zpi-dev/ui";
 import { unwrap } from "./unwrap.ts";
 export const previewLoader = createPreviewLoader({
   getChangedPaths: async (id, runId) => {
-    const changes = unwrap(await window.zpi.getChanges(id, runId, false));
+    const changes = unwrap(await window.zpi.getChanges(id, runId, "paths"));
     return changes
       .filter(
         (change) =>

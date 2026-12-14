@@ -1,4 +1,4 @@
-import { type ComponentProps, createElement, type ReactElement, type ReactNode } from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { DiffView } from "../src/components/DiffView.tsx";
@@ -56,7 +56,6 @@ it("reuses full single-side lines for find, focus, wrapping and theme while movi
       id: "large",
       path: "large.txt",
       status: "created",
-      area: "working",
       get patch() {
         return readPatch();
       },
@@ -65,8 +64,6 @@ it("reuses full single-side lines for find, focus, wrapping and theme while movi
   const props: ComponentProps<typeof DiffView> = {
     entries,
     loadPatch: async () => "",
-    openFile: vi.fn(),
-    renderHeader: () => createElement("header"),
     findRequest: { query: "content", activeIndex: 0, navigationId: 1 },
   };
   const render = () => {

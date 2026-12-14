@@ -33,7 +33,7 @@ vi.mock("../src/renderer/store.ts", () => ({
   addConversationSelection: vi.fn(),
 }));
 vi.mock("../src/renderer/pane-store.ts", () => ({
-  openChanges: vi.fn(),
+  openFileDiff: vi.fn(),
   openFile: vi.fn(),
   openWebLink: vi.fn(),
   paneTask: vi.fn(),

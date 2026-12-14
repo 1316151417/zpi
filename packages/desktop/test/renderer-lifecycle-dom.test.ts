@@ -23,7 +23,7 @@ vi.mock("../src/renderer/store.ts", () => ({
 }));
 vi.mock("../src/renderer/pane-store.ts", () => ({
   paneTask: vi.fn(),
-  openChanges: vi.fn(),
+  openFileDiff: vi.fn(),
   openFile: vi.fn(),
   openWebLink: vi.fn(),
 }));

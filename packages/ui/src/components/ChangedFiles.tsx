@@ -18,7 +18,7 @@ export function ChangedFiles({
   sessionId?: string;
   readFileChanges?: ComposerContext["readFileChanges"];
   cwd?: string;
-  onChanges?: (runId: string, path?: string) => void;
+  onChanges?: (runId: string, path: string) => void;
   onFile?: (path: string) => void;
   onFileAction?: FileActionHandler;
 }) {
