@@ -68,6 +68,15 @@ test("local plugins share command and prompt assembly, keep imported versions, a
   );
   const plugin = await f.host.localPlugins.import(source);
   f.settings.setPluginEnabled(plugin.id, true);
+  const { skills } = await f.host.getSkillSettings();
+  const guide = skills.find((skill) => skill.name === "example:guide");
+  if (!guide) throw new Error("Missing plugin skill");
+  expect(guide).toMatchObject({ source: "plugin", pluginId: plugin.id, pluginName: "example" });
+  expect(guide).not.toHaveProperty("body");
+  expect(await f.host.readSkill(guide.path)).toBe(
+    "---\ndescription: Plugin skill guide\n---\nFROZEN_SKILL_BODY",
+  );
+  await expect(f.host.setSkillEnabled(guide.path, false)).rejects.toThrow("插件设置");
   expect(f.host.listCommands().map((entry) => entry.name)).toContain("example:review");
   expect((await f.host.previewPrompt()).prompt).toContain("example:guide");
   expect(f.host.listSubagents(null).agents.find((agent) => agent.name === "example:reviewer")?.tools).toEqual(
@@ -83,7 +92,9 @@ test("local plugins share command and prompt assembly, keep imported versions, a
   );
   await writeFile(join(source, "commands", "review.md"), "NEW_REVIEW $ARGUMENTS");
   await f.host.localPlugins.import(source);
+  await expect(f.host.readSkill(guide.path)).rejects.toThrow("invalid_input");
   f.settings.setPluginEnabled(plugin.id, false);
+  expect((await f.host.getSkillSettings()).skills.some((skill) => skill.pluginId === plugin.id)).toBe(false);
   await f.host.close();
   const restored = new SessionHost(f.dir, f.settings, f.resources, f.workspace);
   cleanup.push(() => restored.close());

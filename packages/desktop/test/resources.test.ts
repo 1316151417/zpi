@@ -67,7 +67,7 @@ test("session resources remain bound to the project root after bash changes dire
   }
   expect((await f.host.listSessionSkills(f.session.id)).skills.map((s) => s.name)).toEqual([
     "root-only",
-    "zpi-visualize",
+    "visualize",
   ]);
   expect(f.host.workspaceInfo(f.session.id).cwd).toBe(project.path);
 });
@@ -183,7 +183,7 @@ test("prompt snapshots survive live skill settings and restart; the read-only pr
   const path = (await f.host.getSkillSettings()).skills[0].path;
   await f.host.setSkillEnabled(path, false);
   expect((await f.host.listSessionSkills(configured.id)).skills.map((skill) => skill.name)).toEqual([
-    "zpi-visualize",
+    "visualize",
   ]);
   await run(f, "$review task");
   expect(JSON.stringify(f.server.requests[1])).toContain("MY RULE");
@@ -193,7 +193,7 @@ test("prompt snapshots survive live skill settings and restart; the read-only pr
   );
   f.session = await f.host.createSession(null, { cwd: f.workspace });
   expect((await f.host.listSessionSkills(f.session.id)).skills.map((skill) => skill.name)).toEqual([
-    "zpi-visualize",
+    "visualize",
   ]);
   const linked = `${buildMentionMarkdown("$review", path)} task`;
   await run(f, linked);
@@ -202,7 +202,7 @@ test("prompt snapshots survive live skill settings and restart; the read-only pr
     expect.objectContaining({ role: "user", content: linked }),
   );
   expect(JSON.stringify(f.server.requests[2])).toContain("MY RULE");
-  expect(JSON.stringify(f.server.requests[2])).toContain("<name>zpi-visualize</name>");
+  expect(JSON.stringify(f.server.requests[2])).toContain("<name>visualize</name>");
   expect(JSON.stringify(f.server.requests[2])).not.toContain("<name>review</name>");
   expect(JSON.stringify(f.server.requests[2])).not.toContain("BODY");
   f.session = original;

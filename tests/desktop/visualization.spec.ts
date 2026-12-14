@@ -241,7 +241,7 @@ test("streams an inert widget, folds progress and restores the interactive card 
     const spinner = run.getByRole("status", { name: "加载中" }).locator(".chat-loading-spinner");
     await expect(spinner).toBeVisible();
     await expect(spinner).toHaveCSS("animation-duration", "1s");
-    expect(JSON.stringify(server.requests[0].messages)).toContain("<name>zpi-visualize</name>");
+    expect(JSON.stringify(server.requests[0].messages)).toContain("<name>visualize</name>");
     await page.reload();
     await expect(widget.locator("#first")).toHaveText("第一段");
     expect(server.requests.length).toBe(1);

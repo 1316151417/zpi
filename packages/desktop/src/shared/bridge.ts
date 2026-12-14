@@ -218,7 +218,7 @@ export interface ToolInfo {
   enabled: boolean;
 }
 export interface SkillSettings {
-  skills: DiscoveredSkill[];
+  skills: (DiscoveredSkill & { pluginId?: string; pluginName?: string })[];
   diagnostics: { path: string; message: string }[];
   directories: string[];
 }

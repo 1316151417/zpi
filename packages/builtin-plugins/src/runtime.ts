@@ -335,26 +335,33 @@ export class BuiltinPluginRuntime {
       throw error;
     }
   }
-  withVisualizationSkill(
-    loader: ResourceLoader & Required<Pick<ResourceLoader, "listSkills" | "loadSkill">>,
+  private bundledSkills(
+    loader: Required<Pick<ResourceLoader, "listSkills">>,
     plugins: readonly PluginSnapshot[],
   ) {
     const skill = this.ports.visualization?.skill;
-    if (!skill || !plugins.some((plugin) => plugin.id === desktopPluginIds.visualization)) return loader;
+    const plugin = plugins.find((entry) => entry.id === desktopPluginIds.visualization);
+    if (!skill || !plugin) return [];
     // A bundled default must not collide with a skill the user already enabled.
     if (
       plugins.some((plugin) => plugin.skills?.some((entry) => entry.name === skill.name)) ||
       loader.listSkills().skills.some((entry) => entry.name === skill.name)
     )
-      return loader;
-    return withPluginResources(loader, [skill]);
+      return [];
+    return [{ plugin, skill }];
+  }
+  pluginSkills(loader: Required<Pick<ResourceLoader, "listSkills">>, plugins: readonly PluginSnapshot[]) {
+    return [
+      ...this.bundledSkills(loader, plugins),
+      ...plugins.flatMap((plugin) => (plugin.skills ?? []).map((skill) => ({ plugin, skill }))),
+    ];
   }
   resourceLoader(
     id: string | null,
     config: PluginConfiguration,
     loader: Required<Omit<ResourceLoader, "immutable">> & ResourceLoader,
   ) {
-    return {
+    const resources = {
       immutable: loader.immutable,
       listSkills: () => loader.listSkills(),
       loadSkill: (name: string) => loader.loadSkill(name),
@@ -373,6 +380,11 @@ export class BuiltinPluginRuntime {
           .getInstructions()
           .filter((part) => !config.subagentProfile || !part.startsWith("<project_context")),
     };
+    // Session assembly adds the skills declared in snapshots separately.
+    return withPluginResources(
+      resources,
+      this.bundledSkills(loader, config.plugins).map(({ skill }) => skill),
+    );
   }
   customInstructions(config: PluginConfiguration): string[] {
     return config.subagentProfile?.injectAgentsMd ? [...(config.subagentInstructions ?? [])] : [];

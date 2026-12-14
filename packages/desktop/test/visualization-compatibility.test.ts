@@ -36,12 +36,51 @@ test("old preview sessions become portable on startup, including sessions which 
   await restored.init();
   expect(settings.state.getTask(id)?.frozenConfiguration).toEqual(portable);
   expect(restored.listTools().map((tool) => tool.name)).not.toContain("show_widget");
+  expect((await restored.getSkillSettings()).skills).toEqual([]);
   await restored.startRun({ sessionId: id, text: "continue" });
   await restored.activeRuns.get(id)?.done;
   expect(f.server.requests.at(-1)?.tools).toContainEqual(
     expect.objectContaining({ function: expect.objectContaining({ name: "show_widget" }) }),
   );
-  expect((await restored.listSessionSkills(id)).skills.map((skill) => skill.name)).toContain("zpi-visualize");
+  expect((await restored.listSessionSkills(id)).skills.map((skill) => skill.name)).toContain("visualize");
+});
+
+test("settings expose visualize only while its plugin supplies the global skill", async () => {
+  const f = await fixture();
+  const { skills } = await f.host.getSkillSettings();
+  expect(skills).toMatchObject([
+    {
+      name: "visualize",
+      source: "plugin",
+      enabled: true,
+      pluginId: "zpi.visualize",
+      pluginName: "交互式可视化",
+    },
+  ]);
+  const [bundled] = skills;
+  expect(bundled).not.toHaveProperty("body");
+  expect(await f.host.readSkill(bundled.path)).toContain("name: visualize\n");
+  await expect(f.host.setSkillEnabled(bundled.path, false)).rejects.toThrow("插件设置");
+  expect(f.settings.get().disabledSkillPaths).toEqual([]);
+
+  f.settings.setPluginEnabled("zpi.visualize", false);
+  expect((await f.host.getSkillSettings()).skills).toEqual([]);
+  await expect(f.host.readSkill(bundled.path)).rejects.toThrow("invalid_input");
+  expect((await f.host.listSessionSkills(f.session.id)).skills).toEqual([]);
+  f.settings.setPluginEnabled("zpi.visualize", true);
+  const dir = join(f.resources, ".agents", "skills", "visualize");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "SKILL.md"), "---\ndescription: User diagrams\n---\nUser instructions");
+  const overridden = await f.host.getSkillSettings();
+  expect(overridden.skills).toMatchObject([{ name: "visualize", source: "user" }]);
+  await f.host.setSkillEnabled(overridden.skills[0].path, false);
+  expect((await f.host.getSkillSettings()).skills).toMatchObject([
+    { name: "visualize", source: "user", enabled: false },
+    bundled,
+  ]);
+  expect((await f.host.listSessionSkills(f.session.id)).skills).toMatchObject([
+    { name: "visualize", source: "plugin" },
+  ]);
 });
 
 test("interrupted visualization directory cleanup is retried after restart", async () => {
@@ -63,7 +102,7 @@ test("interrupted visualization directory cleanup is retried after restart", asy
 
 test("a same-name project visualization skill wins while the widget tool remains usable across restart", async () => {
   const f = await fixture();
-  const name = "zpi-visualize";
+  const name = "visualize";
   const description = "Use the project diagram conventions";
   const directory = join(f.workspace, ".agents", "skills", name);
   await mkdir(directory, { recursive: true });
@@ -86,7 +125,7 @@ test("a same-name project visualization skill wins while the widget tool remains
       expect.objectContaining({ function: expect.objectContaining({ name: "show_widget" }) }),
     );
     const messages = JSON.stringify(request?.messages);
-    expect(messages.match(/<name>zpi-visualize<\/name>/g)).toHaveLength(1);
+    expect(messages.match(/<name>visualize<\/name>/g)).toHaveLength(1);
     expect(messages).toContain(description);
   };
 
@@ -106,6 +145,6 @@ test("a same-name project visualization skill wins while the widget tool remains
     "---\ndescription: Use the global diagram conventions\n---\n",
   );
   const preview = await restored.previewPrompt();
-  expect(preview.prompt.match(/<name>zpi-visualize<\/name>/g)).toHaveLength(1);
+  expect(preview.prompt.match(/<name>visualize<\/name>/g)).toHaveLength(1);
   expect(preview.prompt).toContain("Use the global diagram conventions");
 });

@@ -474,7 +474,7 @@ export async function refreshSuggestions(id: string, current = () => true): Prom
         })),
       ...catalog.skills.map((s) => ({
         name: s.name,
-        description: `${s.source === "project" ? "工作区" : s.source === "user" ? "用户" : "附加"} · ${s.description}`,
+        description: `${s.source === "project" ? "工作区" : s.source === "user" ? "用户" : "插件"} · ${s.description}`,
         insert: `${buildMentionMarkdown(`$${s.name}`, s.path)} `,
         group: "Skill" as const,
       })),

@@ -80,6 +80,7 @@ import type {
   SessionControls,
   SessionRecord,
   SessionSnapshot,
+  SkillSettings,
   TaskSearchResult,
 } from "../shared/bridge.ts";
 import { availablePresets, taskPinLimit, toPreset, toThinking } from "../shared/config.ts";
@@ -809,16 +810,15 @@ export class SessionHost {
       (file) => this.historyStorage.forget(file),
     );
   }
+  private enabledPlugins() {
+    const { plugins } = this.settings.get();
+    return [...this.plugins.snapshots(plugins), ...this.localPlugins.enabled(plugins.enabled)];
+  }
   private defaultConfiguration(projectId: string | null = null): SessionConfiguration {
-    const settings = this.settings.get();
     return {
       template: this.settings.getTemplate(),
       pluginsVersion: 3,
-      plugins: snapshotPlugins([
-        ...this.configuredHooks.snapshot(projectId),
-        ...this.plugins.snapshots(settings.plugins),
-        ...this.localPlugins.enabled(settings.plugins.enabled),
-      ]),
+      plugins: snapshotPlugins([...this.configuredHooks.snapshot(projectId), ...this.enabledPlugins()]),
     };
   }
   private configuration(id: string): SessionConfiguration {
@@ -1350,10 +1350,7 @@ export class SessionHost {
       ? sessionResourceLoader(config.resources)
       : this.resourceLoader(id),
   ) {
-    return this.plugins.withVisualizationSkill(
-      this.plugins.resourceLoader(id, config, loader),
-      config.plugins,
-    );
+    return this.plugins.resourceLoader(id, config, loader);
   }
   private async ensureSessionResources(
     id: string,
@@ -2160,8 +2157,8 @@ export class SessionHost {
     await catalog.reload();
     const { plugins } = this.configuration(id);
     return withPluginResources(
-      this.plugins.withVisualizationSkill(catalog, plugins),
-      plugins.flatMap((plugin) => [...(plugin.skills ?? [])]),
+      catalog,
+      this.plugins.pluginSkills(catalog, plugins).map(({ skill }) => skill),
     );
   }
   async listSessionSkills(id: string) {
@@ -2347,23 +2344,46 @@ export class SessionHost {
       enabled: true,
     }));
   }
-  async getSkillSettings() {
+  private async skillSettingsCatalog() {
     const loader = this.resourceLoader(null);
     await loader.reload();
+    const skills = loader.listDiscoveredSkills();
+    const paths = new Set(skills.map((skill) => skill.path));
+    const pluginSkills = this.plugins
+      .pluginSkills(loader, this.enabledPlugins())
+      .filter(({ skill }) => !paths.has(skill.path));
+    return { skills, pluginSkills, diagnostics: loader.getDiagnostics() };
+  }
+  async getSkillSettings(): Promise<SkillSettings> {
+    const { skills, pluginSkills, diagnostics } = await this.skillSettingsCatalog();
     return {
-      skills: loader.listDiscoveredSkills(),
-      diagnostics: loader.getDiagnostics(),
+      skills: [
+        ...skills,
+        ...pluginSkills.map(({ plugin, skill: { body: _body, ...metadata } }) => ({
+          ...metadata,
+          source: "plugin" as const,
+          enabled: true,
+          pluginId: plugin.id,
+          pluginName: plugin.name ?? plugin.id,
+        })),
+      ],
+      diagnostics,
       directories: [join(this.homeDir, ".agents", "skills"), join(this.homeDir, ".zpi", "skills")],
     };
   }
   async readSkill(path: string) {
-    const skills = await this.getSkillSettings();
-    if (!skills.skills.some((s) => s.path === path)) throw new Error("invalid_input: 技能不属于全局目录");
+    const { skills, pluginSkills } = await this.skillSettingsCatalog();
+    const entry = pluginSkills.find(({ skill }) => skill.path === path);
+    if (entry) await this.localPlugins.verify(entry.plugin);
+    else if (!skills.some((skill) => skill.path === path))
+      throw new Error("invalid_input: 技能不属于全局目录或已启用的插件");
     return readResourceText(path);
   }
   async setSkillEnabled(path: string, enabled: boolean) {
-    const skills = await this.getSkillSettings();
-    if (!skills.skills.some((s) => s.path === path)) throw new Error("invalid_input: 技能不属于全局目录");
+    const { skills, pluginSkills } = await this.skillSettingsCatalog();
+    if (pluginSkills.some(({ skill }) => skill.path === path))
+      throw new Error("invalid_input: 请在插件设置中管理此技能");
+    if (!skills.some((skill) => skill.path === path)) throw new Error("invalid_input: 技能不属于全局目录");
     return this.settings.setSkillEnabled(path, enabled);
   }
   /** Authorize icon loading against recorded successful sources, never a renderer-supplied icon URL. */

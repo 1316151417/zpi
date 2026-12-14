@@ -777,7 +777,7 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       });
     // The built-in skill description contains "previews". An exact name must win.
     const skills = page.getByRole("listbox", { name: "技能", exact: true });
-    await expect(skills.getByRole("option").locator("strong")).toHaveText(["review", "zpi-visualize"]);
+    await expect(skills.getByRole("option").locator("strong")).toHaveText(["review", "visualize"]);
     await expect(skills.getByRole("option", { name: /^review 用户/ })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -1234,7 +1234,7 @@ test("sidebar expansion, distinct composer entries and equal-width pane tabs", a
     ]);
     await expect(slash.locator('[role="option"] > strong').filter({ hasText: /^\$/ })).toHaveText([
       "$review",
-      "$zpi-visualize",
+      "$visualize",
     ]);
     await expect(slash.getByRole("option", { name: /^Explore/ })).toBeVisible();
     await expect(slash.getByRole("option", { name: /^general-purpose/ })).toBeVisible();

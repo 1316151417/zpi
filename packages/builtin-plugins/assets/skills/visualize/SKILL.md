@@ -1,5 +1,5 @@
 ---
-name: zpi-visualize
+name: visualize
 description: Create interactive charts, diagrams, simulations, calculators, and interface previews directly in a ZPI conversation.
 ---
 

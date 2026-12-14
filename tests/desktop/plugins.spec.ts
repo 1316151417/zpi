@@ -142,6 +142,11 @@ for (const colorScheme of ["light", "dark"] as const) {
     const source = join(dir, "sample-plugin");
     await mkdir(join(source, ".claude-plugin"), { recursive: true });
     await mkdir(join(source, "commands"));
+    await mkdir(join(source, "skills", "guide"), { recursive: true });
+    await writeFile(
+      join(source, "skills", "guide", "SKILL.md"),
+      "---\ndescription: Guide\n---\nPlugin guide",
+    );
     await writeFile(
       join(source, ".claude-plugin", "plugin.json"),
       JSON.stringify({ name: "sample-plugin", version: "1.0.0", description: "本地插件示例" }),
@@ -210,6 +215,22 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect(commands.ok && commands.value.some((command) => command.name === "sample-plugin:hello")).toBe(
         true,
       );
+      const skillsTab = page.getByRole("button", { name: "技能", exact: true });
+      const local = page.getByRole("region", { name: "sample-plugin插件技能" });
+      const builtin = page.getByRole("region", { name: "交互式可视化插件技能" });
+      await skillsTab.click();
+      await expect(local.getByRole("heading")).toHaveText("sample-plugin 1");
+      await expect(builtin).toBeVisible();
+      await expect(local.getByRole("checkbox")).toHaveCount(0);
+      await local.getByRole("button", { name: /^sample-plugin:guide / }).click();
+      await expect(page.getByRole("dialog").locator("pre")).toContainText("Plugin guide");
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "插件", exact: true }).click();
+      await installed.getByRole("checkbox", { name: "sample-plugin", exact: true }).uncheck();
+      await expect(installed.getByRole("checkbox", { name: "sample-plugin", exact: true })).toBeEnabled();
+      await skillsTab.click();
+      await expect(builtin).toBeVisible();
+      await expect(local).toHaveCount(0);
     } finally {
       await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
     }

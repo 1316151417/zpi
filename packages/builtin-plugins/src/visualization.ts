@@ -75,7 +75,7 @@ export function createVisualizationTool(
     name: visualizationToolName,
     label: "Show Widget",
     description:
-      "Stream an inline card following zpi-visualize. Write the answer paragraph introducing this card in text_before FIRST, then the title and widget_code. Call once per card in reading order. Each returned ::visualize line places both the paragraph and card in the final answer. Do not write a separate HTML file unless requested.",
+      "Stream an inline card following the visualize skill. Write the answer paragraph introducing this card in text_before FIRST, then the title and widget_code. Call once per card in reading order. Each returned ::visualize line places both the paragraph and card in the final answer. Do not write a separate HTML file unless requested.",
     parameters: Type.Object({
       text_before: Type.Optional(
         Type.String({
