@@ -660,10 +660,14 @@ export const RunGroup = memo(function RunGroup({
     ...(run.guides ?? []).map((guide) => ({ kind: "guide" as const, id: guide.id, guide })),
   ];
   const positions = new Map<string, number>();
-  if (boundaries.length)
-    for (const [index, block] of process.entries())
-      for (const id of [block.id, block.lastBlockId])
-        if (id !== undefined && !positions.has(id)) positions.set(id, index + 1);
+  if (boundaries.length) {
+    // 引导和压缩锚定原始块。被合并或隐藏的块（如中断时的空思考）沿用前一可见块的位置。
+    let position = 0;
+    for (const block of run.orderedBlocks) {
+      if (process[position]?.id === block.id) position++;
+      positions.set(block.id, position);
+    }
+  }
   const positioned = boundaries.map((item) => {
     const after = item.kind === "guide" ? item.guide.afterBlockId : item.marker.afterBlockId;
     return { item, position: after ? (positions.get(after) ?? 0) : 0 };

@@ -63,6 +63,41 @@ function fixture(mode: "live" | "restored") {
 }
 
 describe.each(["live", "restored"] as const)("%s replies", (mode) => {
+  it("keeps each guide after the interrupted content even when the last thinking block is empty", () => {
+    const { append, finish } = fixture(mode);
+    const guide = (inputId: string, text: string): Message => ({
+      role: "user",
+      inputId,
+      content: text,
+      timestamp: 5,
+      userGuide: { text, fileReferences: [], attachments: [] },
+    });
+    const interrupted = { stopReason: "aborted", steered: true } as const;
+    const empty = { type: "thinking", thinking: "" } as const;
+    append(assistant([{ type: "thinking", thinking: "分析" }, empty], interrupted));
+    append(guide("g1", "第一次引导"));
+    append(assistant([empty, { type: "text", text: "部分回复" }, empty], interrupted));
+    append(guide("g2", "第二次引导"));
+    const running = append(assistant([{ type: "text", text: "继续回复" }]));
+    const markup = renderToStaticMarkup(
+      createElement(RunGroup, {
+        run: mode === "live" ? running : finish(),
+        onLink: () => {},
+        expanded: true,
+        onToggle: () => {},
+        blocks: {},
+        onBlockToggle: () => {},
+      }),
+    );
+    expect(markup.match(/思考已中断|第一次引导|回复已中断|第二次引导|继续回复/g)).toEqual([
+      "思考已中断",
+      "第一次引导",
+      "回复已中断",
+      "第二次引导",
+      "继续回复",
+    ]);
+  });
+
   it.each([
     { text: "", thinking: "" },
     { text: " \n\t", thinking: "" },
