@@ -111,12 +111,11 @@ test("foreground commands return output and failures; eligible deadline hands of
   await f.invoke({ command: "echo once; sleep 0.15; echo done", timeout: 10 });
   const task = f.runtime.list("owner")[0];
   expect(task.autoBackgrounded).toBe(true);
-  const result = await f.runtime.output("owner", { task_id: task.taskId, timeout: 1000 });
-  expect(result.details).toMatchObject({
-    retrieval_status: "success",
-    task: { output: "once\ndone\n", exitCode: 0 },
+  await expect.poll(() => f.port.notify.mock.calls.length).toBe(1);
+  expect(await f.runtime.read("owner", task.taskId)).toMatchObject({
+    output: "once\ndone\n",
+    task: { exitCode: 0 },
   });
-  expect(f.port.notify).not.toHaveBeenCalled();
   expect(f.port.error).not.toHaveBeenCalled();
 });
 
@@ -221,49 +220,22 @@ test.each([false, true])(
     );
     const task = f.runtime.list("owner")[0];
     abort.abort();
-    const result = await f.runtime.output("owner", { task_id: task.taskId, timeout: 1200 });
-    expect(result.details.retrieval_status).toBe("timeout");
-    expect(result.details.task.output).toBe("ready\n");
+    await expect
+      .poll(() => f.runtime.read("owner", task.taskId))
+      .toMatchObject({ task: { status: "running" }, output: "ready\n" });
     await f.runtime.stop("owner", task.taskId);
     expect(update).not.toHaveBeenCalled();
     expect(f.port.error).not.toHaveBeenCalled();
   },
 );
 
-test("TaskOutput supports nonblocking reads, timed waits and aborts without stopping the task", async () => {
-  const f = await fixture();
-  const task = await f.launch();
-  expect(
-    (await f.runtime.output("owner", { task_id: task.taskId, block: false })).details.retrieval_status,
-  ).toBe("not_ready");
-  expect(
-    (await f.runtime.output("owner", { task_id: task.taskId, timeout: 5 })).details.retrieval_status,
-  ).toBe("timeout");
-  const abort = new AbortController();
-  const wait = f.runtime.output("owner", { task_id: task.taskId }, abort.signal);
-  abort.abort();
-  await expect(wait).rejects.toThrow();
-  expect(f.runtime.list("owner")[0].status).toBe("running");
-});
-
-test("unclaimed completion notifies exactly once, including failed background commands", async () => {
+test("completion notifies exactly once, including failed background commands", async () => {
   const f = await fixture();
   const task = await f.launch("echo failure >&2; exit 6");
   await expect.poll(() => f.port.notify.mock.calls.length).toBe(1);
   expect(f.port.notify).toHaveBeenCalledWith(expect.objectContaining({ status: "failed", exitCode: 6 }));
-  const result = await f.runtime.output("owner", { task_id: task.taskId });
-  expect(result.details.task.output).toBe("failure\n");
+  expect((await f.runtime.read("owner", task.taskId)).output).toBe("failure\n");
   expect(f.port.notify).toHaveBeenCalledTimes(1);
-});
-
-test("aborted output wait does not consume later completion notification", async () => {
-  const f = await fixture();
-  const task = await f.launch("sleep 0.15; echo done");
-  const abort = new AbortController();
-  const waiting = f.runtime.output("owner", { task_id: task.taskId }, abort.signal);
-  abort.abort();
-  await expect(waiting).rejects.toThrow();
-  await expect.poll(() => f.port.notify.mock.calls.length).toBe(1);
 });
 
 test("retains descendants after their launching shell exits and stops them on shutdown", async () => {
@@ -286,7 +258,7 @@ test("retains descendants after their launching shell exits and stops them on sh
   expect(f.runtime.list("owner")[0].status).toBe("cancelled");
 });
 
-test("large output uses running prefix and bounded UI tail, retaining a complete file", async () => {
+test("large output uses a bounded UI tail, retaining a complete file", async () => {
   const f = await fixture();
   const task = await f.launch();
   await expect.poll(async () => (await f.runtime.read("owner", task.taskId)).output).toContain("ready");
@@ -295,10 +267,6 @@ test("large output uses running prefix and bounded UI tail, retaining a complete
   expect(preview.output).toHaveLength(65536);
   expect(preview.output).toMatch(/TAIL$/);
   expect(preview.truncated).toBe(true);
-  const output = await f.runtime.output("owner", { task_id: task.taskId, block: false });
-  expect(output.details.task.output).toMatch(/^HEAD/);
-  expect(output.details.task.output).toContain("Output truncated");
-  expect(output.details.task.output).not.toContain("TAIL");
   expect((await readFile(task.outputPath)).length).toBe(100008);
 });
 
@@ -310,7 +278,7 @@ test("running and settled Bash readers reject same-name log replacements", async
   await writeFile(task.outputPath, "unrelated");
   await expect(f.runtime.read("owner", task.taskId)).rejects.toThrow();
   await f.runtime.stop("owner", task.taskId);
-  await expect(f.runtime.output("owner", { task_id: task.taskId })).rejects.toThrow();
+  await expect(f.runtime.read("owner", task.taskId)).rejects.toThrow();
   expect(await readFile(task.outputPath, "utf8")).toBe("unrelated");
 });
 
@@ -422,7 +390,7 @@ test("truncated foreground output retains the full log and gives its path", asyn
 });
 
 test.each([70000, 8 * 1024 ** 2 + 1024])(
-  "completed TaskOutput retains final errors when the log contains %i padding bytes",
+  "completed task preview retains final errors when the log contains %i padding bytes",
   async (paddingBytes) => {
     const f = await fixture();
     const outputPath = join(f.dir, "completed.log");
@@ -439,13 +407,10 @@ test.each([70000, 8 * 1024 ** 2 + 1024])(
       exitCode: 7,
       outputPath,
     });
-    const result = await f.runtime.output("owner", { task_id: "exec_completed" });
-    expect(result.details.retrieval_status).toBe("success");
-    expect(result.details.task.output).not.toContain("HEAD");
-    expect(result.details.task.output).toContain("FINAL_ERROR: compiler failed\n");
-    expect(result.details.task.output).toContain(`Full output: ${outputPath}`);
-    expect(result.details.task.output.length).toBeLessThan(33000);
-    expect(result.content[0].text).toContain("FINAL_ERROR: compiler failed\n");
+    const result = await f.runtime.read("owner", "exec_completed");
+    expect(result.truncated).toBe(true);
+    expect(result.output).not.toContain("HEAD");
+    expect(result.output).toContain("FINAL_ERROR: compiler failed\n");
   },
 );
 

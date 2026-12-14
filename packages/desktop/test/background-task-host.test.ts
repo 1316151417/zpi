@@ -52,7 +52,6 @@ test("desktop Bash and shared controls work with subagents disabled; services ou
     "write",
     "AskUserQuestion",
     "show_widget",
-    "TaskOutput",
     "TaskStop",
     "CronCreate",
     "CronList",
@@ -69,17 +68,8 @@ test("desktop Bash and shared controls work with subagents disabled; services ou
     isIdle: () => true,
     getSystemPrompt: () => "",
   };
-  const outputTool = controls.find((tool) => tool.name === "TaskOutput");
   const stopTool = controls.find((tool) => tool.name === "TaskStop");
-  if (!outputTool || !stopTool) throw new Error("Missing task controls");
-  const output = await outputTool.execute(
-    "read",
-    { task_id: task.taskId, block: false },
-    undefined,
-    undefined,
-    context,
-  );
-  expect(output.details).toMatchObject({ retrieval_status: "not_ready", task: { task_type: "local_bash" } });
+  if (!stopTool) throw new Error("Missing task controls");
   await expect
     .poll(async () => (await f.host.plugins.background.read(f.session.id, task.taskId)).output)
     .toContain("ready");
@@ -99,6 +89,25 @@ test("desktop Bash and shared controls work with subagents disabled; services ou
 test("completion wakes an idle owner with a model-only task notification", async () => {
   const f = await fixture((body, response) => {
     const messages = body.messages as { role: string; content: string }[];
+    const notification = messages.find((message) => message.content?.includes("<task-notification>"));
+    const path = notification?.content.match(/Output file: ([^\n]+)/)?.[1];
+    if (path && messages.filter((message) => message.role === "tool").length === 1) {
+      send(
+        response,
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: "read-log",
+              type: "function",
+              function: { name: "read", arguments: JSON.stringify({ path }) },
+            },
+          ],
+        }),
+      );
+      done(response, "tool_calls");
+      return;
+    }
     if (!messages.some((message) => message.role === "tool")) {
       send(
         response,
@@ -141,6 +150,9 @@ test("completion wakes an idle owner with a model-only task notification", async
   const snapshot = f.host.getSessionSnapshot(f.session.id).view;
   expect(snapshot.backgroundTasks?.[0].status).toBe("completed");
   expect(snapshot.runs.at(-1)).toMatchObject({ subagentNotification: { agentType: "bash" } });
+  expect(JSON.stringify(f.server.requests)).not.toContain("TaskOutput");
+  const messages = f.server.requests.at(-1)?.messages as { role: string; content: string }[];
+  expect(messages.filter((message) => message.role === "tool").at(-1)?.content).toContain("built");
   expect(JSON.stringify(f.server.requests.at(-1))).toContain("task-notification");
 });
 

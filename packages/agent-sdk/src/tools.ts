@@ -93,7 +93,7 @@ export function canonicalTools(
       name: "Bash",
       label: "Bash",
       description:
-        "Run a shell command. timeout is in milliseconds. Background commands return a task ID for TaskOutput and TaskStop.",
+        "Run a shell command. timeout is in milliseconds. Run in the foreground if you need the result. Background commands return a task ID for TaskStop.",
       parameters: Type.Object({
         command: Type.String(),
         timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 600000 })),

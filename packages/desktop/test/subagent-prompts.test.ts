@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import type { SubagentSummary } from "@zpi-dev/builtin-plugins/collaboration/types";
-import { prepareTaskOutputArguments } from "@zpi-dev/builtin-plugins/tasks/controls";
 import { type PluginSnapshot, SessionManager } from "@zpi-dev/coding-agent";
 import { expect, test } from "vitest";
 import { chunk, done, fakeModel, send } from "../../../tests/fake-server.ts";
@@ -20,10 +19,6 @@ const adapt = (text: string) =>
     .replaceAll("ZCode CLI", "ZPI")
     .replaceAll("ZCode Explore", "ZPI Explore")
     .replaceAll(".zcode/agents/", ".zpi/agents/")
-    .replace(
-      " Do NOT Read the .output file — it is a symlink to the full subagent conversation transcript (JSONL) and will overflow your context window.",
-      "",
-    )
     .replaceAll("Use Read", "Use read")
     .replaceAll("Use Bash ONLY", "Use bash ONLY")
     .replaceAll("Write report/", "write report/");
@@ -102,7 +97,6 @@ test.each(["general-purpose", "Explore"])(
       "subagent_type",
       ".zpi/agents/*.md",
       "SendMessage",
-      "TaskOutput",
       "agents share the workspace",
     ])
       expect(description).toContain(capability);
@@ -113,9 +107,9 @@ test.each(["general-purpose", "Explore"])(
     for (const [tool, key] of [
       ["SendMessage", "sendMessage"],
       ["TaskStop", "taskStop"],
-      ["TaskOutput", "taskOutput"],
     ])
       expect(parentTools.find((entry) => entry.name === tool)?.description).toBe(adapt(reference[key]));
+    expect(JSON.stringify(parentTools)).not.toContain("TaskOutput");
     for (const [name, { $schema: _version, ...schema }] of Object.entries(schemas)) {
       if (name !== "RespondToCoordinator")
         expect(parentTools.find((entry) => entry.name === name)?.parameters).toEqual(schema);
@@ -125,6 +119,7 @@ test.each(["general-purpose", "Explore"])(
         function: { name: string; description: string; parameters: Record<string, unknown> };
       }[]
     ).map((entry) => entry.function);
+    expect(JSON.stringify(childTools)).not.toContain("TaskOutput");
     expect(childTools.find((entry) => entry.name === "RespondToCoordinator")?.description).toBe(
       reference.respondToCoordinator,
     );
@@ -134,11 +129,6 @@ test.each(["general-purpose", "Explore"])(
     );
     expect(JSON.stringify(parent.messages)).toContain(reference.concurrency);
     expect(JSON.stringify(parent.messages)).toContain("<system-reminder>");
-    expect(parentTools.find((entry) => entry.name === "TaskOutput")?.parameters.required).toEqual([
-      "task_id",
-      "block",
-      "timeout",
-    ]);
     const agentSchema = parentTools.find((entry) => entry.name === "Agent")?.parameters;
     expect(agentSchema?.required).toEqual(["description", "prompt"]);
     const rows = f.server.requests.at(-1)?.messages as { role: string; content: string }[];
@@ -165,20 +155,6 @@ test.each(["general-purpose", "Explore"])(
     ]);
   },
 );
-
-test("TaskOutput applies ZCode runtime defaults and semantic booleans without accepting invalid nulls", () => {
-  expect(prepareTaskOutputArguments({ task_id: "id" })).toEqual({
-    task_id: "id",
-    block: true,
-    timeout: 30000,
-  });
-  expect(prepareTaskOutputArguments({ task_id: "id", block: "false", timeout: 0 })).toEqual({
-    task_id: "id",
-    block: false,
-    timeout: 0,
-  });
-  expect(prepareTaskOutputArguments({ task_id: "id", timeout: null })).toMatchObject({ timeout: null });
-});
 
 test("new installations use Codex guidance without a saved preset", async () => {
   const f = await fixture();

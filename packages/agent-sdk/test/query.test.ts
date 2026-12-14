@@ -1855,7 +1855,7 @@ test("query stopTask cancels the exact background Bash and reports linked lifecy
   cleanup.push(() => server.close());
   const run = query({
     prompt: "run task",
-    options: { ...structuredOptions(f.options, server.url), tools: ["Bash", "TaskOutput", "TaskStop"] },
+    options: { ...structuredOptions(f.options, server.url), tools: ["Bash", "TaskStop"] },
   });
   const events: SDKMessage[] = [];
   for await (const event of run) {

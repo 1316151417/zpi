@@ -233,7 +233,6 @@ test("prompt snapshots survive live skill settings and restart; the read-only pr
     "Agent",
     "SendMessage",
     "show_widget",
-    "TaskOutput",
     "TaskStop",
     "CronCreate",
     "CronList",

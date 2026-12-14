@@ -313,21 +313,13 @@ it("hands a blocked shell to the background so guidance can continue the same ru
     const task = f.host.plugins.background.list(id)[0];
     expect(task).toMatchObject({ status: "running", autoBackgrounded: true });
     expect(JSON.stringify(f.server.requests[1].messages)).toContain(task.taskId);
-    const steering = new AbortController();
-    const waiting = f.host.plugins.background.output(
-      id,
-      { task_id: task.taskId },
-      undefined,
-      steering.signal,
-    );
-    steering.abort();
-    expect((await waiting).details.retrieval_status).toBe("not_ready");
     await writeFile(join(f.dir, "a", "release"), "");
-    const completed = await f.host.plugins.background.output(id, { task_id: task.taskId });
-    expect(completed.details).toMatchObject({
-      retrieval_status: "success",
-      task: { status: "completed", output: expect.stringContaining("finished") },
-    });
+    await expect
+      .poll(() => f.host.plugins.background.read(id, task.taskId))
+      .toMatchObject({
+        task: { status: "completed" },
+        output: expect.stringContaining("finished"),
+      });
   } finally {
     await writeFile(join(f.dir, "a", "release"), "");
   }

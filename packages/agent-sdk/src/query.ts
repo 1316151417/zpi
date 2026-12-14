@@ -686,7 +686,8 @@ class AgentQuery implements Query {
     return {
       name: "Agent",
       label: "Agent",
-      description: "Delegate a task to one of the configured agents. Background runs return task_id.",
+      description:
+        "Delegate a task to one of the configured agents. Run in the foreground if you need the result. Background runs return task_id for TaskStop.",
       parameters: Type.Object({
         description: Type.String(),
         prompt: Type.String(),

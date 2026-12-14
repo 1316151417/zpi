@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolDefinition } from "@zpi-dev/coding-agent";
 import { Type } from "typebox";
-import type { TaskBackend, TaskOutputInput } from "../tasks/controls.ts";
+import type { TaskBackend } from "../tasks/controls.ts";
 import { assertToolArguments, validateToolArguments } from "../tool-validation.ts";
 import type { CombinedSelection, SubagentTask } from "../types.ts";
 import { SubagentArtifacts, textResult } from "./artifacts.ts";
@@ -17,10 +17,8 @@ import {
   formatCoordinatorSteer,
   formatRespondToCoordinatorModelContent,
   formatSendMessageModelContent,
-  formatTaskOutputModelContent,
   providerTaskStatus,
   type SendMessageOutput,
-  type TaskOutputResult,
 } from "./protocol.ts";
 import { type SubagentProfile, type SubagentSummary, summarizeSubagent } from "./types.ts";
 
@@ -100,7 +98,6 @@ export class SubagentPlugin {
   private jobs = new Map<string, Promise<void>>();
   private pendingRuns = new Map<string, number>();
   private stopping = new Map<string, Promise<void>>();
-  private outputWaiters = new Map<string, Set<() => void>>();
   private notified = new WeakSet<SubagentTask>();
   private closing = false;
   private cancellations = new Map<string, number>();
@@ -241,9 +238,6 @@ export class SubagentPlugin {
         this.tasks.delete(task.agentId);
         this.childAgents.delete(task.childSessionId);
         this.cancellations.delete(task.agentId);
-        this.outputWaiters.get(task.agentId)?.forEach((wake) => {
-          wake();
-        });
       }
   }
   update(agentId: string, fields: Partial<SubagentTask>) {
@@ -260,16 +254,9 @@ export class SubagentPlugin {
     if (Object.entries(fields).every(([key, value]) => previous[key as keyof SubagentTask] === value)) return;
     const next = { ...previous, ...fields };
     this.tasks.set(agentId, next);
-    try {
-      // A completed UI card must not precede its output files and durable inbox delivery.
-      // Stops remain synchronous so a publication failure cannot skip cancellation.
-      if (!this.jobs.has(agentId) || !["completed", "error"].includes(next.status)) this.port.publish(next);
-    } finally {
-      // Readers observe the terminal in-memory owner even if persistence failed.
-      this.outputWaiters.get(agentId)?.forEach((wake) => {
-        wake();
-      });
-    }
+    // A completed UI card must not precede its output files and durable inbox delivery.
+    // Stops remain synchronous so a publication failure cannot skip cancellation.
+    if (!this.jobs.has(agentId) || !["completed", "error"].includes(next.status)) this.port.publish(next);
   }
   private owned(parentId: string, agentId: string) {
     this.port.loadTasks?.(parentId);
@@ -475,39 +462,6 @@ export class SubagentPlugin {
     void done.catch(() => {});
     return done;
   }
-  private waitForOutput(
-    parentId: string,
-    agentId: string,
-    timeout: number,
-    signal?: AbortSignal,
-    steering?: AbortSignal,
-  ) {
-    signal?.throwIfAborted();
-    if (this.owned(parentId, agentId).status !== "running" || timeout === 0 || steering?.aborted)
-      return Promise.resolve();
-    return new Promise<void>((resolve, reject) => {
-      const listeners = this.outputWaiters.get(agentId) ?? new Set<() => void>();
-      this.outputWaiters.set(agentId, listeners);
-      const finish = (error?: unknown) => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", abort);
-        steering?.removeEventListener("abort", yieldWait);
-        listeners.delete(wake);
-        if (!listeners.size) this.outputWaiters.delete(agentId);
-        if (error) reject(error);
-        else resolve();
-      };
-      const wake = () => {
-        if (this.tasks.get(agentId)?.status !== "running") finish();
-      };
-      const abort = () => finish(signal?.reason ?? new Error("TaskOutput cancelled"));
-      const yieldWait = () => finish();
-      const timer = setTimeout(finish, timeout);
-      listeners.add(wake);
-      signal?.addEventListener("abort", abort, { once: true });
-      steering?.addEventListener("abort", yieldWait, { once: true });
-    });
-  }
   taskBackend(): TaskBackend {
     return {
       kind: "local_agent",
@@ -515,63 +469,8 @@ export class SubagentPlugin {
         this.port.loadTasks?.(sessionId);
         return this.tasks.get(taskId)?.parentSessionId === sessionId;
       },
-      output: (parentId, callId, input, signal, steering) =>
-        this.taskOutput(parentId, callId, input, signal, steering),
       stop: (parentId, callId, taskId, signal) => this.taskStop(parentId, callId, taskId, signal),
     };
-  }
-  private async taskOutput(
-    parentId: string,
-    _id: string,
-    params: TaskOutputInput,
-    signal?: AbortSignal,
-    steering?: AbortSignal,
-  ) {
-    signal?.throwIfAborted();
-    if (!params.task_id) throw new Error("<tool_use_error>Task ID is required</tool_use_error>");
-    const owned = this.tasks.get(params.task_id);
-    if (!owned || owned.parentSessionId !== parentId)
-      throw new Error(`<tool_use_error>No task found with ID: ${params.task_id}</tool_use_error>`);
-    if (params.block) await this.waitForOutput(parentId, params.task_id, params.timeout, signal, steering);
-    signal?.throwIfAborted();
-    const task = this.tasks.get(params.task_id);
-    if (!task) {
-      const output: TaskOutputResult = { retrieval_status: "timeout", task: null };
-      return this.artifacts.result(parentId, _id, "TaskOutput", formatTaskOutputModelContent(output), output);
-    }
-    const diskOutput = await this.artifacts.read(task.outputFile, signal);
-    const clean = task.status === "completed" ? task.result : undefined;
-    const text = clean || diskOutput;
-    const output: TaskOutputResult = {
-      retrieval_status:
-        task.status === "running"
-          ? params.block && !steering?.aborted
-            ? "timeout"
-            : "not_ready"
-          : "success",
-      task: {
-        task_id: task.agentId,
-        task_type: "local_agent",
-        status: providerTaskStatus(task),
-        description: task.description,
-        output: text,
-        ...(task.outputFile ? { outputFile: task.outputFile } : {}),
-        ...(task.prompt ? { prompt: task.prompt } : {}),
-        ...(text ? { result: text } : {}),
-        ...(task.error ? { error: task.error } : {}),
-      },
-    };
-    signal?.throwIfAborted();
-    const projected = await this.artifacts.result(
-      parentId,
-      _id,
-      "TaskOutput",
-      formatTaskOutputModelContent(output),
-      output,
-    );
-    signal?.throwIfAborted();
-    if (output.retrieval_status === "success") this.notified.add(task);
-    return projected;
   }
   private async taskStop(parentId: string, _id: string, taskId: string, signal?: AbortSignal) {
     signal?.throwIfAborted();

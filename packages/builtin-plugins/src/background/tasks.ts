@@ -1,4 +1,4 @@
-// Local Bash lifecycle and TaskOutput semantics follow ZCode (Apache-2.0).
+// Local Bash lifecycle follows ZCode (Apache-2.0).
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
@@ -24,9 +24,6 @@ interface Execution {
   background: boolean;
   done: Promise<void>;
   stop(): void;
-  readers: number;
-  notified: boolean;
-  waiters: Set<() => void>;
 }
 const parameters = Type.Object(
   {
@@ -108,12 +105,9 @@ export class BackgroundTasks {
       !execution.background ||
       execution.task.status === "running" ||
       execution.task.status === "cancelled" ||
-      execution.readers ||
-      execution.notified ||
       this.closing
     )
       return;
-    execution.notified = true;
     void this.port.notify({ ...execution.task }).catch((error) => this.port.error(error));
   }
   taskBackend(): TaskBackend {
@@ -123,8 +117,6 @@ export class BackgroundTasks {
         this.port.loadTasks?.(sessionId);
         return this.tasks.get(taskId)?.sessionId === sessionId;
       },
-      output: (sessionId, _callId, input, signal, steering) =>
-        this.output(sessionId, input, signal, steering),
       stop: async (sessionId, _callId, taskId, signal) => {
         signal?.throwIfAborted();
         await this.stop(sessionId, taskId, true);
@@ -146,7 +138,7 @@ export class BackgroundTasks {
       label: "Bash",
       parameters,
       description:
-        "Execute a shell command. timeout is in milliseconds (default 120000, max 600000). Use run_in_background for servers, watchers and long-running work. Eligible foreground commands automatically continue in the background at the timeout; plain sleep commands time out instead. Background tasks survive the current turn and can be read with TaskOutput or stopped with TaskStop. Completion is delivered automatically; do not poll. Output is persisted to a file and previews are bounded.",
+        "Execute a shell command. timeout is in milliseconds (default 120000, max 600000). Use run_in_background for servers, watchers and long-running work. Eligible foreground commands automatically continue in the background at the timeout; plain sleep commands time out instead. Background tasks survive the current turn. Completion is delivered automatically; do not poll. Use read on the output file if needed or TaskStop to stop a running command.",
       promptSnippet: "Run shell commands, including persistent background servers and watchers",
       execute: async (callId, params, signal, update, context) => {
         if (!Value.Check(parameters, params)) throw new Error("invalid_input: bash 参数无效");
@@ -249,9 +241,6 @@ export class BackgroundTasks {
             outputPath,
           },
           background: false,
-          readers: 0,
-          notified: false,
-          waiters: new Set(),
           done: new Promise<void>((resolve) => {
             finish = () => {
               this.executions.delete(taskId);
@@ -299,9 +288,6 @@ export class BackgroundTasks {
           await closeOutput(true);
           this.publish(execution.task);
           finish();
-          for (const wake of execution.waiters) wake();
-          execution.waiters.clear();
-          // Waiters reserve notification ownership before reading the final output file.
           this.notify(execution);
         };
         function yieldForeground() {
@@ -368,7 +354,7 @@ export class BackgroundTasks {
                 execution.stop();
               }
               if (!execution.background && update) {
-                const preview = await this.readFile(execution.task, false, 32000);
+                const preview = await this.readFile(execution.task, 32000);
                 if (!settled && !execution.background) update(textResult(preview.output));
               }
             })()
@@ -388,12 +374,12 @@ export class BackgroundTasks {
         clearTimeout(handoff);
         if (background)
           return textResult(
-            `Command running in background with ID: ${taskId}. Output is being written to: ${outputPath}\nUse TaskOutput to read output or TaskStop to stop it. Completion will be delivered automatically.`,
+            `Command running in background with ID: ${taskId}. Output is being written to: ${outputPath}\nCompletion will be delivered automatically. Do not poll the output file. Use TaskStop to stop the command.`,
           );
         let keep = false;
         try {
           signal?.throwIfAborted();
-          const preview = await this.readFile(execution.task, false, outputLimit());
+          const preview = await this.readFile(execution.task, outputLimit());
           signal?.throwIfAborted();
           keep = preview.truncated;
           return textResult(
@@ -406,15 +392,11 @@ export class BackgroundTasks {
       },
     };
   }
-  private async readFile(
-    task: BackgroundTask,
-    prefix: boolean,
-    maxBytes: number,
-  ): Promise<BackgroundTaskOutput> {
+  private async readFile(task: BackgroundTask, maxBytes: number): Promise<BackgroundTaskOutput> {
     const { file, size } = await openTaskOutput(task.outputPath, this.outputs.get(task.taskId));
     try {
       const buffer = Buffer.alloc(Math.min(size, maxBytes));
-      const start = prefix ? 0 : Math.max(0, size - buffer.length);
+      const start = Math.max(0, size - buffer.length);
       let read = 0;
       while (read < buffer.length) {
         const result = await file.read(buffer, read, buffer.length - read, start + read);
@@ -422,91 +404,15 @@ export class BackgroundTasks {
         read += result.bytesRead;
       }
       let output = buffer.subarray(0, read).toString("utf8");
-      if (!prefix && start > 0) output = output.replace(/^\uFFFD+/, "");
+      if (start > 0) output = output.replace(/^\uFFFD+/, "");
       return { task: { ...task }, output, truncated: size > read };
     } finally {
       await file.close();
     }
   }
   async read(sessionId: string, taskId: string) {
-    const snapshot = await this.readFile({ ...this.owned(sessionId, taskId) }, false, 65536);
+    const snapshot = await this.readFile({ ...this.owned(sessionId, taskId) }, 65536);
     return { ...snapshot, output: stripVTControlCharacters(snapshot.output) };
-  }
-  async output(
-    sessionId: string,
-    params: { task_id: string; block?: boolean; timeout?: number },
-    signal?: AbortSignal,
-    steering?: AbortSignal,
-  ) {
-    signal?.throwIfAborted();
-    this.owned(sessionId, params.task_id);
-    const execution = this.executions.get(params.task_id);
-    if (execution) execution.readers++;
-    try {
-      if (params.block !== false && execution && !steering?.aborted)
-        await new Promise<void>((resolve, reject) => {
-          const finish = (error?: unknown) => {
-            clearTimeout(timer);
-            signal?.removeEventListener("abort", abort);
-            steering?.removeEventListener("abort", wake);
-            execution.waiters.delete(wake);
-            if (error) reject(error);
-            else resolve();
-          };
-          const abort = () => finish(signal?.reason ?? new Error("TaskOutput cancelled"));
-          const wake = () => finish();
-          const timer = setTimeout(finish, params.timeout ?? 30000);
-          signal?.addEventListener("abort", abort, { once: true });
-          steering?.addEventListener("abort", wake, { once: true });
-          execution.waiters.add(wake);
-        });
-      signal?.throwIfAborted();
-      const task = { ...this.owned(sessionId, params.task_id) };
-      const status =
-        task.status === "running"
-          ? params.block === false || steering?.aborted
-            ? "not_ready"
-            : "timeout"
-          : "success";
-      const preview = await this.readFile(
-        task,
-        task.status === "running",
-        task.status === "running" ? 30000 : 8 * 1024 ** 2,
-      );
-      signal?.throwIfAborted();
-      let output = preview.output;
-      const limit = outputLimit();
-      const truncated = preview.truncated || output.length > limit;
-      // Running tasks expose their startup output; finished tasks must retain final errors and summaries.
-      output = task.status === "running" ? output.slice(0, limit) : output.slice(-limit);
-      if (truncated) output += `\n[Output truncated. Full output: ${task.outputPath}]`;
-      if (status === "success" && execution) execution.notified = true;
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `<retrieval_status>${status}</retrieval_status>\n\n<task_id>${task.taskId}</task_id>\n\n<task_type>local_bash</task_type>\n\n<status>${task.status}</status>${task.exitCode != null ? `\n\n<exit_code>${task.exitCode}</exit_code>` : ""}\n\n<output>\n${output}\n</output>`,
-          },
-        ],
-        details: {
-          retrieval_status: status,
-          task: {
-            task_id: task.taskId,
-            task_type: "local_bash",
-            status: task.status,
-            description: task.description,
-            output,
-            exitCode: task.exitCode ?? null,
-            outputFile: task.outputPath,
-          },
-        },
-      };
-    } finally {
-      if (execution) {
-        execution.readers--;
-        this.notify(execution);
-      }
-    }
   }
   async stop(sessionId: string, taskId: string, strict = false) {
     const task = this.owned(sessionId, taskId);

@@ -137,19 +137,10 @@ test.each(["Explore", "general-purpose", "code-reviewer"])(
     expect(JSON.stringify(childRequest)).toContain("CHILD REQUEST");
     expect(tools(childRequest ?? {})).toEqual(
       name === "Explore"
-        ? ["read", "bash", "TaskOutput", "TaskStop", "RespondToCoordinator"]
+        ? ["read", "bash", "TaskStop", "RespondToCoordinator"]
         : name === "code-reviewer"
           ? ["read", "RespondToCoordinator"]
-          : [
-              "read",
-              "bash",
-              "edit",
-              "write",
-              "TaskOutput",
-              "TaskStop",
-              "AskUserQuestion",
-              "RespondToCoordinator",
-            ],
+          : ["read", "bash", "edit", "write", "TaskStop", "AskUserQuestion", "RespondToCoordinator"],
     );
     expect(JSON.stringify(childRequest).includes("WORKSPACE POLICY")).toBe(name !== "Explore");
     expect(JSON.stringify(childRequest).includes("USER POLICY")).toBe(name !== "Explore");

@@ -108,11 +108,10 @@ test("all seven runtimes assemble with generic ports and preview performs no exe
       "web_fetch",
       "Agent",
       "SendMessage",
-      "TaskOutput",
       "TaskStop",
     ]),
   );
-  expect(tools.filter((name) => name === "TaskOutput")).toHaveLength(1);
+  expect(tools).not.toContain("TaskOutput");
   expect(Object.values(assembly.getContextSections()).join("\n")).toContain("Available agent types");
   expect(ports.fetch).not.toHaveBeenCalled();
   expect(ports.sessions.run).not.toHaveBeenCalled();

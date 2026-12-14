@@ -6,13 +6,7 @@ import { dirname, join } from "node:path";
 import { isJsonObject, type JsonValue } from "@zpi-dev/ai";
 import { openTaskOutput, outputIdentity } from "../background/output.ts";
 import type { SubagentTask } from "../types.ts";
-import {
-  completedAgentOutput,
-  formatCompactFileSize,
-  formatGenericPersistedOutputContent,
-  formatPersistedOutputEnvelope,
-  providerTaskStatus,
-} from "./protocol.ts";
+import { completedAgentOutput, formatGenericPersistedOutputContent, providerTaskStatus } from "./protocol.ts";
 
 async function openArtifact(path: string) {
   const artifact = await openTaskOutput(path);
@@ -186,12 +180,10 @@ export class SubagentArtifacts {
     }
   }
   async result(parentId: string, _callId: string, name: string, text: string, output?: unknown) {
-    const limit =
-      name === "Agent" ? 120000 : name === "TaskOutput" ? 400000 : name === "TaskStop" ? 100000 : 4096;
+    const limit = name === "Agent" ? 120000 : name === "TaskStop" ? 100000 : 4096;
     const originalBytes = Buffer.byteLength(text, "utf8");
-    const characterBudget = name === "TaskOutput" && text.length > 100000;
-    if (originalBytes <= limit && !characterBudget) return textResult(text, output);
-    const artifact = name === "Agent" || name === "TaskOutput";
+    if (originalBytes <= limit) return textResult(text, output);
+    const artifact = name === "Agent";
     if (artifact) {
       // Providers may reuse a call ID in later turns. Keep each historical
       // envelope bound to its own bytes, independent of the supplied ID.
@@ -200,19 +192,11 @@ export class SubagentArtifacts {
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, text, { mode: 0o600, flag: "wx" });
         return textResult(
-          name === "TaskOutput"
-            ? formatPersistedOutputEnvelope({
-                content: text,
-                formatBytes: formatCompactFileSize,
-                originalBytes: text.length,
-                persistedPath: path,
-                previewChars: 2000,
-              })
-            : formatGenericPersistedOutputContent({ content: text, originalBytes, persistedPath: path }),
+          formatGenericPersistedOutputContent({ content: text, originalBytes, persistedPath: path }),
           output,
         );
       } catch {
-        if (characterBudget) return textResult(text, output);
+        // Fall back to a bounded inline preview if persistence fails.
       }
     }
     const suffix = `\n\n[Tool output truncated by resultBudget: originalBytes=${originalBytes}, maxModelBytes=${limit}, strategy=${artifact ? "artifact" : "truncate"}]`;

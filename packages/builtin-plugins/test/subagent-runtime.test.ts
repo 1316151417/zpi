@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { SubagentProfiles } from "@zpi-dev/builtin-plugins/collaboration/profiles";
 import { InputPreemption, SubagentPlugin } from "@zpi-dev/builtin-plugins/collaboration/runtime";
 import { TaskControls } from "@zpi-dev/builtin-plugins/tasks/controls";
@@ -95,51 +95,19 @@ test("send-now cancels a foreground child whose session cannot run in the backgr
   await f.plugin.close();
 });
 
-test("TaskOutput supports nonblocking reads, bounded waits, terminal results and parent isolation", async () => {
+test("background results notify only the owning parent once", async () => {
   const f = fixture();
   const task = await f.launch();
-  expect((await f.invoke("TaskOutput", { task_id: task.agentId, block: false })).details).toMatchObject({
-    retrieval_status: "not_ready",
-  });
-  expect((await f.invoke("TaskOutput", { task_id: task.agentId, timeout: 0 })).details).toMatchObject({
-    retrieval_status: "timeout",
-  });
-  await expect(f.invoke("TaskOutput", { task_id: task.agentId }, undefined, "other")).rejects.toThrow(
-    `<tool_use_error>No task found with ID: ${task.agentId}</tool_use_error>`,
+  await expect(f.invoke("TaskStop", { task_id: task.agentId }, undefined, "other")).rejects.toThrow(
+    "Invalid task ID",
   );
-  await expect(f.invoke("TaskOutput", { task_id: task.agentId, timeout: 600001 })).rejects.toThrow(
-    "InputValidationError",
-  );
-  const output = f.invoke("TaskOutput", { task_id: task.agentId });
   f.turns.get(task.childSessionId)?.resolve();
-  expect((await output).details).toMatchObject({
-    retrieval_status: "success",
-    task: { output: "findings", status: "completed", task_type: "local_agent" },
-  });
-  await Promise.resolve();
-  expect(f.port.notify).not.toHaveBeenCalled();
-  expect((await f.invoke("TaskOutput", { task_id: task.agentId })).content).toEqual([
-    { type: "text", text: expect.stringContaining("<output>\nfindings\n</output>") },
-  ]);
+  await vi.waitFor(() => expect(f.port.notify).toHaveBeenCalledTimes(1));
+  expect(f.port.notify).toHaveBeenCalledWith(
+    expect.objectContaining({ parentSessionId: "parent", status: "completed", result: "findings" }),
+  );
   await f.plugin.close();
-});
-
-test("TaskOutput timeout and cancellation clean up event waiters without stopping the child", async () => {
-  vi.useFakeTimers();
-  const f = fixture();
-  const task = await f.launch();
-  const timed = f.invoke("TaskOutput", { task_id: task.agentId, timeout: 50 });
-  await vi.advanceTimersByTimeAsync(50);
-  expect((await timed).details).toMatchObject({ retrieval_status: "timeout" });
-  const controller = new AbortController();
-  const waiting = f.invoke("TaskOutput", { task_id: task.agentId }, controller.signal);
-  const rejected = expect(waiting).rejects.toThrow("cancelled wait");
-  controller.abort(new Error("cancelled wait"));
-  await rejected;
-  expect(vi.getTimerCount()).toBe(0);
-  expect(f.plugin.list("parent")[0].status).toBe("running");
-  await f.plugin.close();
-  expect(f.port.notify).not.toHaveBeenCalled();
+  expect(f.port.notify).toHaveBeenCalledTimes(1);
 });
 
 test("concurrent stops drain once, clear waiting state and reject guidance until stopped", async () => {
@@ -154,10 +122,6 @@ test("concurrent stops drain once, clear waiting state and reject guidance until
   await Promise.all([stopping, again]);
   expect(f.port.stop).toHaveBeenCalledTimes(1);
   expect(f.plugin.list("parent")[0]).toMatchObject({ status: "aborted", waitingForInput: false });
-  expect((await f.invoke("TaskOutput", { task_id: task.agentId })).details).toMatchObject({
-    retrieval_status: "success",
-    task: { status: "killed" },
-  });
 });
 
 test("a queued resume is immediately running and parent cancellation prevents it from starting", async () => {
@@ -353,21 +317,13 @@ test("resumed tasks isolate prior output before running and persist only the new
       summary: "Follow up",
       message: "New work",
     });
-    // 读取可以与恢复并发，不能等异步清空文件后才隔离上一轮结果。
-    const blocks = [false, true];
-    const outputs = await Promise.all(
-      blocks.map((block) => f.invoke("TaskOutput", { task_id: task.agentId, block, timeout: 0 })),
-    );
+    expect(f.plugin.list("parent")[0]).toMatchObject({
+      status: "running",
+      prompt: "New work",
+      result: undefined,
+    });
     const sent = await sending;
     await vi.waitFor(() => expect(f.port.run).toHaveBeenCalledTimes(2));
-    for (const [index, output] of outputs.entries()) {
-      expect(output.details).toMatchObject({
-        retrieval_status: blocks[index] ? "timeout" : "not_ready",
-        task: { status: "running", prompt: "New work", output: "" },
-      });
-      expect(JSON.stringify(output.content)).not.toContain("findings");
-      expect((output.details as { task: { result?: string } }).task.result).toBeUndefined();
-    }
     const resumed = f.plugin.list("parent")[0];
     expect(resumed.outputFile).not.toBe(task.outputFile);
     expect(resumed.taskOutputFile).not.toBe(task.taskOutputFile);
@@ -382,10 +338,9 @@ test("resumed tasks isolate prior output before running and persist only the new
     });
     f.turns.get(task.childSessionId)?.resolve();
     await vi.waitFor(() => expect(f.port.notify).toHaveBeenCalledTimes(2));
-    expect((await f.invoke("TaskOutput", { task_id: task.agentId })).details).toMatchObject({
-      retrieval_status: "success",
-      task: { status: "completed", output: "new findings", result: "new findings" },
-    });
+    expect(f.port.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: "completed", result: "new findings" }),
+    );
     for (const path of [resumed.outputFile, resumed.taskOutputFile])
       expect(await readFile(path as string, "utf8")).toBe("new findings");
     expect(await readFile(task.outputFile as string, "utf8")).toBe("findings");
@@ -414,22 +369,13 @@ test("queued follow-ups stay running and stoppable without exposing an earlier t
       ]);
     delivery.resolve();
     await vi.waitFor(() => expect(f.port.run).toHaveBeenCalledTimes(2));
-    const received = vi.fn();
-    const waiting = f.invoke("TaskOutput", { task_id: task.agentId }).then((output) => {
-      received();
-      return output;
-    });
     f.turns.get(task.childSessionId)?.resolve();
     await vi.waitFor(() => expect(f.port.run).toHaveBeenCalledTimes(3));
     expect(f.plugin.list("parent")[0]).toMatchObject({ status: "running", result: undefined });
-    expect(received).not.toHaveBeenCalled();
-    expect((await f.invoke("TaskOutput", { task_id: task.agentId, block: false })).details).toMatchObject({
-      retrieval_status: "not_ready",
-      task: { status: "running", output: "" },
-    });
+    expect(f.port.notify).toHaveBeenCalledTimes(1);
     await f.invoke("TaskStop", { task_id: task.agentId });
     expect(f.port.stop).toHaveBeenCalledWith(task.childSessionId);
-    expect((await waiting).details).toMatchObject({ task: { status: "killed" } });
+    expect(f.plugin.list("parent")[0].status).toBe("aborted");
   } finally {
     delivery.resolve();
     await f.plugin.close();
@@ -440,15 +386,13 @@ test("failed and restored interrupted tasks expose status and error without tran
   const f = fixture();
   vi.mocked(f.port.run).mockRejectedValueOnce(new Error("provider unavailable"));
   const task = await f.launch();
-  const output = await f.invoke("TaskOutput", { task_id: task.agentId });
-  expect(output.details).toMatchObject({
-    retrieval_status: "success",
-    task: { status: "failed", error: "provider unavailable" },
-  });
+  await vi.waitFor(() =>
+    expect(f.port.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", error: "provider unavailable" }),
+    ),
+  );
   f.plugin.restore({ ...task, agentId: "restored", childSessionId: "restored-child", status: "running" });
-  expect((await f.invoke("TaskOutput", { task_id: "restored" })).details).toMatchObject({
-    task: { status: "killed" },
-  });
+  expect(f.plugin.list("parent").find((t) => t.agentId === "restored")?.status).toBe("interrupted");
   await f.plugin.close();
 });
 
@@ -647,29 +591,6 @@ test("SendMessage uses the runner's active, queued, resumed and failure results"
   await f.plugin.close();
 });
 
-test("TaskOutput reads the real clean output file, preserves whitespace and returns the ZCode status", async () => {
-  const f = fixture();
-  const task = await f.launch();
-  await writeFile(task.outputFile as string, "disk snapshot\n\n");
-  const current = await f.invoke("TaskOutput", { task_id: task.agentId, block: false });
-  expect(current.content).toEqual([
-    {
-      type: "text",
-      text: `<retrieval_status>not_ready</retrieval_status>\n\n<task_id>${task.agentId}</task_id>\n\n<task_type>local_agent</task_type>\n\n<status>running</status>\n\n<output>\ndisk snapshot\n</output>`,
-    },
-  ]);
-  await f.invoke("TaskStop", { task_id: task.agentId });
-  const stopped = await f.invoke("TaskOutput", { task_id: task.agentId });
-  expect(stopped.details).toMatchObject({
-    retrieval_status: "success",
-    task: {
-      status: "killed",
-      output: "Background agent task stopped.\n",
-      error: "Background agent task stopped.",
-    },
-  });
-});
-
 test.each(["", "  \n", "x".repeat(130000)])(
   "foreground Agent handles blank and artifact results (%#.0)",
   async (answer) => {
@@ -701,23 +622,6 @@ test.each(["", "  \n", "x".repeat(130000)])(
     await f.plugin.close();
   },
 );
-
-test("TaskOutput persists its full formatted result at the character budget", async () => {
-  vi.stubEnv("TASK_MAX_OUTPUT_LENGTH", "160000");
-  const f = fixture();
-  const task = await f.launch();
-  const answer = "结果".repeat(60000);
-  await writeFile(task.outputFile as string, answer);
-  const reply = await f.invoke("TaskOutput", { task_id: task.agentId, block: false });
-  const text = reply.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-  expect(text).toContain("<persisted-output>\nOutput too large (");
-  expect(text).toContain("Preview (first 2KB):");
-  const path = /Full output saved to: (.*)/.exec(text)?.[1];
-  const complete = await readFile(path as string, "utf8");
-  expect(complete).toContain(`<output>\n${answer}\n</output>`);
-  expect(reply.details).toMatchObject({ task: { output: answer } });
-  await f.plugin.close();
-});
 
 test("long coordinator failures retain the continuation and ZCode byte-budget suffix", async () => {
   const f = fixture();
@@ -768,10 +672,6 @@ test.each(["finish", "notify"])(
     };
     expect(f.port.publish).toHaveBeenCalledWith(expect.objectContaining(terminal));
     expect(f.plugin.list("parent")[0]).toMatchObject(terminal);
-    expect((await f.invoke("TaskOutput", { task_id: task.agentId })).details).toMatchObject({
-      retrieval_status: "success",
-      task: { ...terminal, output: "findings" },
-    });
     expect(f.port.notify).toHaveBeenCalledTimes(stage === "finish" ? 0 : 1);
     await f.plugin.close();
   },

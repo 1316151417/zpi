@@ -135,7 +135,7 @@ export class BuiltinPluginRuntime {
             agentType: "bash",
             description: task.description,
             status: task.status === "completed" ? "completed" : "error",
-            result: `Background command ${task.status}. Exit code: ${task.exitCode ?? "unknown"}.\nOutput file: ${task.outputPath}\nUse TaskOutput with task_id ${task.taskId} if the output is needed.`,
+            result: `Background command ${task.status}. Exit code: ${task.exitCode ?? "unknown"}.\nOutput file: ${task.outputPath}\nUse read on this file if you need the command output.`,
           },
           undefined,
           true,

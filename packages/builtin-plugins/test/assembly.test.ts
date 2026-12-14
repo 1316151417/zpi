@@ -23,7 +23,6 @@ function backend(kind: string): TaskBackend {
   return {
     kind,
     owns: () => false,
-    output: async () => ({ content: [], details: undefined }),
     stop: async () => ({ content: [], details: undefined }),
   };
 }
@@ -71,11 +70,11 @@ test("builtin hook settings are projected from the same declarations used by run
 
 test.each([
   [[], []],
-  [[desktopPluginIds.background], ["TaskOutput", "TaskStop"]],
-  [[desktopPluginIds.collaboration], ["Agent", "SendMessage", "TaskOutput", "TaskStop"]],
+  [[desktopPluginIds.background], ["TaskStop"]],
+  [[desktopPluginIds.collaboration], ["Agent", "SendMessage", "TaskStop"]],
   [
     [desktopPluginIds.background, desktopPluginIds.collaboration],
-    ["Agent", "SendMessage", "TaskOutput", "TaskStop"],
+    ["Agent", "SendMessage", "TaskStop"],
   ],
 ])("background and collaboration independently register shared task controls once (%s)", (ids, extra) => {
   const contributions = resolve(ids);
@@ -134,7 +133,7 @@ test("child plugins keep the coordinator channel and apply profile permissions w
     ports(),
   );
   const assembly = assembleSession({ ...contributions, builtinTools: createCodingTools("/tmp") });
-  expect(assembly.activeTools.map((t) => t.name)).toEqual(["bash", "TaskOutput", "RespondToCoordinator"]);
+  expect(assembly.activeTools.map((t) => t.name)).toEqual(["bash", "RespondToCoordinator"]);
   expect(children.some((p) => p.id === desktopPluginIds.collaboration)).toBe(false);
   expect(children.some((p) => p.id === desktopPluginIds.coordinator)).toBe(true);
 });

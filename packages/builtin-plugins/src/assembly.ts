@@ -194,7 +194,7 @@ export function collaborationEnabled(plugins: readonly PluginSnapshot[]): boolea
 }
 function childToolNames(plugins: readonly SessionPlugin[], profile: SubagentProfile): string[] {
   const contributed = plugins.flatMap((plugin) => (plugin.tools ?? []).map((tool) => tool.name));
-  const controls = ["TaskOutput", "TaskStop"];
+  const controls = ["TaskStop"];
   const available = [
     "read",
     "bash",
@@ -212,9 +212,7 @@ function childToolNames(plugins: readonly SessionPlugin[], profile: SubagentProf
     ...new Set([
       ...active,
       ...(active.includes("bash")
-        ? ["TaskOutput", "TaskStop"].filter(
-            (tool) => available.includes(tool) && !profile.disallowedTools?.includes(tool),
-          )
+        ? controls.filter((tool) => available.includes(tool) && !profile.disallowedTools?.includes(tool))
         : []),
       ...available.filter((tool) => tool === "RespondToCoordinator"),
     ]),

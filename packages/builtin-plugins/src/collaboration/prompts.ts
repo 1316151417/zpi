@@ -24,7 +24,7 @@ Agent-role guidance only helps choose which agent to use after delegation is alr
 
 ### After you delegate
 - For independent parallel work, set run_in_background: true. Completion notifications arrive automatically.
-- Use blocking TaskOutput very sparingly. Wait only when you need the result immediately for the next critical-path step and are blocked until it returns.
+- If you have no independent work left, end the turn and wait for the completion notification.
 - Do not redo delegated tasks yourself; focus on integrating results or tackling non-overlapping work.
 - While the subagent is running in the background, do meaningful non-overlapping work immediately.
 - Do not repeatedly wait or poll by reflex.

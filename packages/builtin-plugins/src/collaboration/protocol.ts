@@ -36,22 +36,6 @@ export interface SendMessageOutput {
   error?: string;
   message?: string;
 }
-export interface TaskOutputTask {
-  task_id: string;
-  task_type: string;
-  status: string;
-  description: string;
-  output: string;
-  exitCode?: number | null;
-  error?: string;
-  prompt?: string;
-  result?: string;
-  outputFile?: string;
-}
-export interface TaskOutputResult {
-  retrieval_status: "success" | "not_ready" | "timeout";
-  task: TaskOutputTask | null;
-}
 export interface TaskNotificationInput {
   taskId: string;
   toolUseId?: string;
@@ -67,8 +51,6 @@ export interface TaskNotificationInput {
     modelUsage?: { totalTokens?: number };
   };
 }
-const TASK_OUTPUT_DEFAULT_LENGTH = 32_000;
-const TASK_OUTPUT_MAX_LENGTH = 160_000;
 const TASK_NOTIFICATION_MAX_CHARS = 120_000;
 const PERSISTED_OUTPUT_OPEN_TAG = "<persisted-output>";
 const PERSISTED_OUTPUT_CLOSE_TAG = "</persisted-output>";
@@ -142,49 +124,6 @@ export function formatRespondToCoordinatorModelContent(output: {
   }
   // 错误详情无长度上限，continuation 必须放在它之前，避免 resultBudget 截断关键指引。
   return `Response ${result.responseId} failed to queue for the coordinator. ${continuation} Failure: ${result.error ?? result.message}.`;
-}
-export function formatTaskOutputModelContent(output: TaskOutputResult): string {
-  const parsed = output;
-  const blocks = [`<retrieval_status>${parsed.retrieval_status}</retrieval_status>`];
-  const task = parsed.task;
-  if (task) {
-    blocks.push(`<task_id>${task.task_id}</task_id>`);
-    blocks.push(`<task_type>${task.task_type}</task_type>`);
-    blocks.push(`<status>${task.status}</status>`);
-    if (task.exitCode !== undefined && task.exitCode !== null) {
-      blocks.push(`<exit_code>${task.exitCode}</exit_code>`);
-    }
-    if (task.output.trim()) {
-      // 没有真实完整文件时，task_id 不是可读取路径，不能把它伪装成
-      // “Full output”；此时保留原文，由外层的大结果 artifact 机制继续处理。
-      const content = (
-        task.outputFile ? truncateTaskOutput(task.output, task.outputFile) : task.output
-      ).trimEnd();
-      blocks.push(`<output>\n${content}\n</output>`);
-    }
-    if (task.error) {
-      blocks.push(`<error>${task.error}</error>`);
-    }
-  }
-  return blocks.join("\n\n");
-}
-export function truncateTaskOutput(
-  output: string,
-  outputPath: string,
-  configuredValue = process.env.TASK_MAX_OUTPUT_LENGTH,
-): string {
-  const maxLength = resolveTaskOutputLength(configuredValue);
-  if (output.length <= maxLength) return output;
-
-  const prefix = `[Truncated. Full output: ${outputPath}]\n\n`;
-  const tailLength = maxLength - prefix.length;
-  return prefix + output.slice(-tailLength);
-}
-export function resolveTaskOutputLength(configuredValue = process.env.TASK_MAX_OUTPUT_LENGTH): number {
-  if (!configuredValue) return TASK_OUTPUT_DEFAULT_LENGTH;
-  const parsed = Number.parseInt(configuredValue, 10);
-  if (Number.isNaN(parsed) || parsed <= 0) return TASK_OUTPUT_DEFAULT_LENGTH;
-  return Math.min(parsed, TASK_OUTPUT_MAX_LENGTH);
 }
 export function formatLocalAgentTaskNotification(input: TaskNotificationInput): string {
   const lines = ["<task-notification>", `<task-id>${escapeXml(input.taskId)}</task-id>`];

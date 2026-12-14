@@ -194,7 +194,8 @@ test("subagent metadata retains the profile snapshot when publishing a terminal 
   }
 });
 
-test.each(["Agent", "TaskOutput"])("%s large results survive repeated provider call IDs", async (name) => {
+test("Agent large results survive repeated provider call IDs", async () => {
+  const name = "Agent";
   const cwd = await mkdtemp(join(tmpdir(), "zpi-agent-results-"));
   try {
     const artifacts = new SubagentArtifacts(cwd);
@@ -203,7 +204,7 @@ test.each(["Agent", "TaskOutput"])("%s large results survive repeated provider c
     const old = join(folder, `${name}-${createHash("sha256").update(callId).digest("hex")}.txt`);
     await mkdir(folder, { recursive: true });
     await writeFile(old, "legacy result");
-    const bodies = ["a", "b", "c"].map((value) => value.repeat(name === "Agent" ? 120001 : 100001));
+    const bodies = ["a", "b", "c"].map((value) => value.repeat(120001));
     const save = async (text: string) => {
       const result = await artifacts.result("parent", callId, name, text);
       const file = /Full output saved to: (.*)/.exec(result.content[0].text)?.[1];

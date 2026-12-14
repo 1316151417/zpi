@@ -97,28 +97,6 @@ export class Tasks {
   tools(): ToolDefinition<TObject>[] {
     return [
       defineTool({
-        name: "TaskOutput",
-        description: "Read a background task's output. Optionally wait for completion.",
-        parameters: Type.Object({
-          task_id: Type.String(),
-          block: Type.Optional(Type.Boolean()),
-          timeout: Type.Optional(Type.Integer({ minimum: 0, maximum: 600000 })),
-        }),
-        execute: async (input, { signal }) => {
-          const task = this.tasks.get(input.task_id);
-          if (!task) throw new Error("Unknown task_id");
-          if (input.block !== false && task.status === "running") {
-            const timer = AbortSignal.timeout(input.timeout ?? 30000);
-            try {
-              await abortable(task.done, signal ? AbortSignal.any([timer, signal]) : timer);
-            } catch (error) {
-              if (signal?.aborted) throw error;
-            }
-          }
-          return { task_id: task.id, status: task.status, output: task.output };
-        },
-      }),
-      defineTool({
         name: "TaskStop",
         description: "Stop a background task owned by this query.",
         parameters: Type.Object({ task_id: Type.String() }),
