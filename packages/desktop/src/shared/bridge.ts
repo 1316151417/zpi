@@ -188,13 +188,6 @@ export interface WorkspaceInfo {
   projectName: string;
   projectId: string | null;
 }
-export interface PromptPreview {
-  cwd: string;
-  projectName: string;
-  basePrompt: string;
-  customInstructions: string;
-  prompt: string;
-}
 export interface DiffItem {
   id: string;
   path: string;
@@ -208,14 +201,6 @@ export interface DiffItem {
   failed?: boolean;
   added?: number;
   removed?: number;
-}
-export interface ToolInfo {
-  name: string;
-  description: string;
-  parameters: unknown;
-  promptSnippet?: string;
-  promptGuidelines?: string[];
-  enabled: boolean;
 }
 export interface SkillSettings {
   skills: (DiscoveredSkill & { pluginId?: string; pluginName?: string })[];
@@ -438,8 +423,6 @@ export interface DesktopBridge {
     path: string,
     runId?: string,
   ): Promise<Result<import("./review.ts").ReviewDiffData>>;
-  previewPrompt(): Promise<Result<PromptPreview>>;
-  listTools(): Promise<Result<ToolInfo[]>>;
   getSkillSettings(): Promise<Result<SkillSettings>>;
   readSkill(path: string): Promise<Result<string>>;
   setSkillEnabled(path: string, enabled: boolean): Promise<Result<PublicSettings>>;
@@ -608,8 +591,6 @@ export const methods = [
   "readPatch",
   "getReview",
   "readReviewDiff",
-  "previewPrompt",
-  "listTools",
   "getSkillSettings",
   "readSkill",
   "setSkillEnabled",

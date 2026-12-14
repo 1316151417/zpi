@@ -2229,28 +2229,16 @@ small {
   border: 0;
   border-top: 1px solid var(--color-border);
 }
-.resource-settings {
+.skill-settings {
   max-height: 70vh;
   padding: 12px 2px;
   overflow: auto;
 }
-.resource-settings label {
+.skill-settings label {
   flex-direction: column;
   gap: 5px;
   margin-bottom: 10px;
   display: flex;
-}
-.resource-settings textarea {
-  min-height: 100px;
-}
-.resource-settings pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: var(--font-code);
-  background: var(--color-surface-muted);
-  padding: 10px;
-  font-size: var(--text-small);
-  line-height: 1.5;
 }
 .topbar {
   justify-content: space-between;
@@ -2280,7 +2268,7 @@ small {
   overflow: auto;
   max-height: calc(90vh - 120px);
 }
-.settings-page .resource-settings {
+.settings-page .skill-settings {
   max-height: none;
   overflow: visible;
 }

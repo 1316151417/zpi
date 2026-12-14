@@ -78,11 +78,11 @@ test("local plugins share command and prompt assembly, keep imported versions, a
   );
   await expect(f.host.setSkillEnabled(guide.path, false)).rejects.toThrow("插件设置");
   expect(f.host.listCommands().map((entry) => entry.name)).toContain("example:review");
-  expect((await f.host.previewPrompt()).prompt).toContain("example:guide");
   expect(f.host.listSubagents(null).agents.find((agent) => agent.name === "example:reviewer")?.tools).toEqual(
     ["read", "bash"],
   );
   await run(f, "/example:review literal $1");
+  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("example:guide");
   expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("FROZEN_REVIEW literal $1");
   expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("FROZEN_PLUGIN_INSTRUCTION");
   const skill = await f.host.sessions.get(f.session.id)?.loadSkill("example:guide");

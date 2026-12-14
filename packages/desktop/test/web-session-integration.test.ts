@@ -105,14 +105,9 @@ async function run(host: SessionHost, id: string, text = "Find information") {
   await host.activeRuns.get(id)?.done;
 }
 
-test("one capability drives catalog, live tools and first-send frozen inheritance", async () => {
+test("one capability drives live tools and first-send frozen inheritance", async () => {
   const f = await fixture();
-  expect(f.host.listTools().map((t) => t.name)).not.toContain("web_search");
-  expect((await f.host.previewPrompt()).prompt).not.toContain("web_search");
   f.settings.saveWebSearch({ provider: "deepseek", apiKey: "fake-web-key", enabled: true });
-  expect(f.host.listTools().map((t) => t.name)).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
-  // Extension schemas travel with the request; the prompt's tool list only summarizes core tools.
-  expect((await f.host.previewPrompt()).prompt).not.toContain("web_search");
   await run(f.host, f.session.id);
   expect(toolNames(f.requests.at(-1) ?? {})).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
   f.settings.setPluginEnabled("zpi.web-search", false);
@@ -264,12 +259,15 @@ test("new sessions freeze web availability after provider setup with the plugin 
   expect(f.settings.get().webSearch.enabled).toBe(false);
   await run(f.host, f.session.id, "Freeze before setup");
   expect(toolNames(f.requests.at(-1) ?? {})).not.toContain("web_search");
+  const freshTools = async () => {
+    const session = await f.host.createSession(null);
+    await run(f.host, session.id);
+    return toolNames(f.requests.at(-1) ?? {});
+  };
   f.settings.saveWebSearch({ provider: "deepseek", apiKey: "fake-web-key" });
-  expect(f.host.listTools().map((tool) => tool.name)).not.toContain("web_search");
-  expect((await f.host.previewPrompt()).prompt).not.toContain("web_search");
+  expect(await freshTools()).not.toContain("web_search");
   f.settings.saveWebSearch({ provider: "deepseek", enabled: true });
-  expect(f.host.listTools().map((tool) => tool.name)).toContain("web_search");
-  expect((await f.host.previewPrompt()).prompt).not.toContain("web_search");
+  expect(await freshTools()).toContain("web_search");
   await run(f.host, f.session.id, "Old session stays restricted");
   expect(toolNames(f.requests.at(-1) ?? {})).not.toContain("web_search");
   const side = await f.host.createSideChat(f.session.id);
@@ -279,16 +277,14 @@ test("new sessions freeze web availability after provider setup with the plugin 
   await run(f.host, fresh.id, "Ready at first send");
   expect(toolNames(f.requests.at(-1) ?? {})).toContain("web_search");
   f.settings.saveWebSearch({ provider: "deepseek", enabled: false });
-  expect(f.host.listTools().map((tool) => tool.name)).not.toContain("web_search");
+  expect(await freshTools()).not.toContain("web_search");
   f.settings.saveWebSearch({ provider: "deepseek", enabled: true });
-  expect(f.host.listTools().map((tool) => tool.name)).toContain("web_search");
+  expect(await freshTools()).toContain("web_search");
   f.settings.setPluginEnabled("zpi.web-search", false);
-  expect(f.host.listTools().map((tool) => tool.name)).not.toContain("web_search");
-  expect((await f.host.previewPrompt()).prompt).not.toContain("web_search");
+  expect(await freshTools()).not.toContain("web_search");
   f.settings.setPluginEnabled("zpi.web-search", true);
   f.settings.saveWebSearch({ provider: "deepseek", apiKey: "" });
-  expect(f.host.listTools().map((tool) => tool.name)).not.toContain("web_search");
-  expect((await f.host.previewPrompt()).prompt).not.toContain("web_search");
+  expect(await freshTools()).not.toContain("web_search");
 });
 
 test("frozen web tools enforce provider and key changes before each request, and may recover", async () => {

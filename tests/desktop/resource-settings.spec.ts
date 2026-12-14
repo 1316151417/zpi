@@ -26,7 +26,7 @@ async function configureModels(page: Page) {
     if (!saved.ok) throw Error(saved.error.message);
   });
 }
-test("read-only resource settings, skill defaults, file changes and compaction use the live runtime", async () => {
+test("skill settings, file changes and compaction use the live runtime", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-resource-settings-")),
     project = join(dir, "project");
   await mkdir(project);
@@ -104,8 +104,6 @@ test("read-only resource settings, skill defaults, file changes and compaction u
       "常规",
       "界面设置",
       "快捷键",
-      "系统提示词",
-      "工具",
       "技能",
       "命令",
       "模型",
@@ -127,32 +125,6 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await expect(page.getByRole("checkbox", { name: "工具-提问自动继续", exact: true })).toHaveCount(0);
     for (const toggle of await capabilitySwitches.all()) await expect(toggle).toBeChecked();
     await page.screenshot({ path: "test-results/desktop-settings-capabilities.png" });
-    await page.getByRole("button", { name: "系统提示词", exact: true }).click();
-    await expect(
-      page.locator(".resource-settings input, .resource-settings textarea, .resource-settings select"),
-    ).toHaveCount(0);
-    await expect(page.locator(".resource-settings button")).toHaveCount(2);
-    await expect(page.locator(".prompt-preview")).toContainText("Be concise in your responses");
-    await expect(page.locator(".prompt-preview")).toContainText("Use bash for file operations");
-    await expect(page.locator(".prompt-preview")).not.toContainText("PROJECT POLICY");
-    await expect(page.locator(".prompt-preview")).toContainText("available_skills");
-    await expect(page.locator(".prompt-preview")).not.toContainText("<system_rules>");
-    await expect(page.getByRole("heading", { name: "基础系统提示词 只读", exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "追加指令 只读", exact: true })).toBeVisible();
-    const rules = page.locator(".custom-instructions-preview");
-    await expect(rules).toContainText("all answers, conclusions, and deliverables");
-    await expect(rules).toContainText("Return web URLs as Markdown links");
-    await expect(rules).toContainText("return local file references as Markdown links");
-    const customInstructions = await rules.innerText();
-    await expect(page.locator(".resource-settings")).not.toContainText("按启用的插件追加规则");
-    await page.getByRole("button", { name: "追加指令说明", exact: true }).hover();
-    await expect(page.getByRole("tooltip")).toContainText("按启用的插件追加规则");
-    expect(
-      await page.locator(".prompt-preview").evaluate((base) => {
-        const rules = document.querySelector(".custom-instructions-preview");
-        return !!rules && !!(base.compareDocumentPosition(rules) & Node.DOCUMENT_POSITION_FOLLOWING);
-      }),
-    ).toBe(true);
     await page.getByRole("button", { name: "技能", exact: true }).click();
     const visualization = page.getByRole("region", { name: "交互式可视化插件技能" });
     await expect(visualization.getByRole("heading")).toHaveText("交互式可视化 1");
@@ -176,26 +148,6 @@ test("read-only resource settings, skill defaults, file changes and compaction u
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "设置", exact: true })).toBeVisible();
     await page.screenshot({ path: "test-results/desktop-settings-skills.png" });
-    await page.getByRole("button", { name: "工具", exact: true }).click();
-    await expect(page.locator(".tool-resource-detail")).toHaveCount(0);
-    await expect(page.locator(".tool-resource-row")).toHaveCount(14);
-    await expect(page.getByRole("button", { name: /show_widget 已启用/ })).toBeVisible();
-    await page.screenshot({ path: "test-results/desktop-settings-tools-list.png" });
-    await page.getByRole("button", { name: /read 已启用/ }).click();
-    await expect(page.locator(".tool-resource-detail")).toContainText(
-      "Image sources up to 20 MiB are processed under separate inline budgets",
-    );
-    await page.screenshot({ path: "test-results/desktop-settings-tool-detail.png" });
-    await page.emulateMedia({ colorScheme: "dark" });
-    await page.screenshot({ path: "test-results/desktop-settings-tools-dark.png" });
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.getByRole("button", { name: /read 已启用/ }).click();
-    await expect(page.locator(".tool-resource-detail")).toHaveCount(0);
-    await page.getByRole("button", { name: "系统提示词", exact: true }).click();
-    await expect(page.locator(".prompt-preview")).not.toContainText("available_skills");
-    await expect(rules).toContainText("Return web URLs as Markdown links");
-
-    await page.screenshot({ path: "test-results/desktop-resource-settings-prompt.png" });
     await page.getByLabel("关闭设置").click();
     await page.getByLabel("消息", { exact: true }).fill("$");
     await expect(page.getByRole("option", { name: /^review/ })).toHaveCount(0);
@@ -252,7 +204,9 @@ test("read-only resource settings, skill defaults, file changes and compaction u
       .join("\n");
     expect(wire).toContain("Be concise in your responses");
     expect(wire).toContain("PROJECT POLICY");
-    for (const line of customInstructions.split("\n").filter(Boolean)) expect(wire).toContain(line);
+    expect(wire).toContain("all answers, conclusions, and deliverables");
+    expect(wire).toContain("Return web URLs as Markdown links");
+    expect(wire).toContain("return local file references as Markdown links");
     expect(wire).toContain("<name>visualize</name>");
     expect(wire).not.toContain("<name>review</name>");
     expect(JSON.stringify(server.requests[0].messages)).toContain("image_url");

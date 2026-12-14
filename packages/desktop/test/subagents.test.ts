@@ -197,8 +197,8 @@ test("publishes child updates without rebuilding cached parent snapshots and res
 
 test("plugin enablement defaults on and is frozen on first send, including restart", async () => {
   const f = await fixture();
-  expect(f.host.listTools().map((tool) => tool.name)).toContain("Agent");
   await run(f, "first send");
+  expect(tools(f.server.requests.at(-1) ?? {})).toContain("Agent");
   f.settings.setPluginEnabled("zpi.collaboration", false);
   await run(f, "existing session");
   expect(tools(f.server.requests.at(-1) ?? {})).toContain("Agent");

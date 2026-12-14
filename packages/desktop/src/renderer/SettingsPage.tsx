@@ -31,11 +31,9 @@ import {
   Puzzle,
   RefreshCcw,
   Settings2,
-  Sparkles,
   Sun,
   Terminal,
   Trash2,
-  Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { InterfacePreferences, ModelSettings, ProviderRecord } from "../shared/bridge.ts";
@@ -50,12 +48,12 @@ import { ProviderApiFormatSelect } from "./ProviderApiFormatSelect.tsx";
 import { ProviderCredentialInput } from "./ProviderCredentialInput.tsx";
 import { ProviderHeadingActions } from "./ProviderHeadingActions.tsx";
 import { ProviderLogo } from "./ProviderLogo.tsx";
-import { ResourceSettings } from "./ResourceSettings.tsx";
 import { SettingsBreadcrumbProvider } from "./SettingsBreadcrumb.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
 import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
+import { SkillsSettings } from "./SkillsSettings.tsx";
 import { SubagentSettings } from "./SubagentSettings.tsx";
 import { refresh, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
@@ -66,8 +64,6 @@ const sections = [
   ["general", "常规", Settings2],
   ["interface", "界面设置", Monitor],
   ["shortcuts", "快捷键", Keyboard],
-  ["prompt", "系统提示词", Sparkles],
-  ["tools", "工具", Wrench],
   ["skills", "技能", Puzzle],
   ["commands", "命令", Terminal],
   ["models", "模型", Braces],
@@ -543,8 +539,8 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                   <SubagentSettings />
                 ) : tab === "plugins" ? (
                   <PluginSettings />
-                ) : tab === "prompt" || tab === "tools" || tab === "skills" ? (
-                  <ResourceSettings page={tab} />
+                ) : tab === "skills" ? (
+                  <SkillsSettings />
                 ) : tab === "interface" ? (
                   <div className="interface-settings">
                     <h2>界面</h2>

@@ -159,13 +159,10 @@ test.each(["general-purpose", "Explore"])(
 test("new installations use Codex guidance without a saved preset", async () => {
   const f = await fixture();
   expect(f.settings.get().plugins.options["zpi.collaboration"]?.promptPreset).toBeUndefined();
-  expect(f.host.listTools().find((tool) => tool.name === "Agent")?.description).toContain(
-    "Do not launch subagents unless",
-  );
-  expect((await f.host.previewPrompt()).prompt).toContain(
+  await run(f, "use the default subagent mode");
+  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain(
     "Read-only codebase exploration for a bounded question",
   );
-  await run(f, "use the default subagent mode");
   const tools = f.server.requests.at(-1)?.tools as { function: { name: string; description: string } }[];
   expect(tools.find((tool) => tool.function.name === "Agent")?.function.description).toContain(
     "Do not launch subagents unless",
@@ -212,7 +209,6 @@ test.each(["default", "codex"])(
     const host = new SessionHost(f.dir, settings, f.resources, f.workspace);
     cleanup.push(() => host.close());
     await host.init();
-    expect(host.listTools().some((tool) => tool.name === "Agent")).toBe(false);
     await host.startRun({ sessionId: f.session.id, text: "continue after upgrade" });
     await host.activeRuns.get(f.session.id)?.done;
     expect(host.getSessionSnapshot(f.session.id).view.runs.at(-1)?.status).toBe("completed");

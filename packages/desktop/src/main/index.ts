@@ -622,8 +622,6 @@ async function launch(): Promise<void> {
         readPatch: 3,
         getReview: 2,
         readReviewDiff: 4,
-        previewPrompt: 0,
-        listTools: 0,
         getCustomCommands: 1,
         listSessionCustomCommands: 1,
         createCustomCommand: 2,
@@ -1053,12 +1051,6 @@ async function launch(): Promise<void> {
         }
         case "readPatch":
           value = await host.readPatch(string(0), args[1] === null ? null : string(1), string(2));
-          break;
-        case "previewPrompt":
-          value = await host.previewPrompt();
-          break;
-        case "listTools":
-          value = host.listTools();
           break;
         case "getCustomCommands":
           value = await host.commandServices(args[0] === undefined ? undefined : string(0)).commands.list();

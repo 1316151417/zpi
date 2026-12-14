@@ -122,7 +122,7 @@ test("settings hide pinned task controls and restore the task sidebar on return"
     await expect(page.locator(".topbar-title")).toHaveText("历史标题");
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
-    for (const name of ["常规", "界面设置", "系统提示词", "工具", "技能", "模型", "已归档任务"]) {
+    for (const name of ["常规", "界面设置", "技能", "模型", "已归档任务"]) {
       const tab = settings.getByRole("button", { name, exact: true });
       await tab.click();
       await expect(tab).toHaveAttribute("aria-pressed", "true");
@@ -154,7 +154,7 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置", exact: true });
     await settings.getByRole("button", { name: "界面设置", exact: true }).click();
-    const tab = settings.getByRole("button", { name: "系统提示词", exact: true });
+    const tab = settings.getByRole("button", { name: "技能", exact: true });
     const title = settings.locator("h1");
     const heading = settings.locator(".interface-settings h2").first();
     const label = settings.locator(".settings-row-copy strong").first();
@@ -172,7 +172,7 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     for (const icon of await settings.locator("svg.lucide").all()) {
       await expect(icon).toHaveCSS("stroke-width", "1.5px");
     }
-    for (const name of ["常规", "系统提示词", "工具", "技能", "模型", "已归档任务"]) {
+    for (const name of ["常规", "技能", "模型", "已归档任务"]) {
       await settings.getByRole("button", { name, exact: true }).click();
       await expectZCodeSystemFont(page, [".settings-content h1"]);
     }
@@ -208,7 +208,7 @@ test("settings use ZCode typography and keep titlebar dragging separate from con
     await expect(tab).toHaveCSS("app-region", "no-drag");
     await expect(settings.getByLabel("关闭设置")).toHaveCSS("app-region", "no-drag");
     await tab.click();
-    await expect(title).toHaveText("系统提示词");
+    await expect(title).toHaveText("技能");
     await settings.getByRole("button", { name: "界面设置", exact: true }).click();
 
     const initialRow = await settings.locator(".settings-row").first().boundingBox();
@@ -350,7 +350,7 @@ test("settings categories keep shared page titles and their own list and control
           await expect(button).toHaveCSS("font-size", control.size);
           await expect(button).toHaveCSS("border-radius", control.radius);
         }
-        if (["常规", "界面设置", "记忆", "已归档任务", "工具", "快捷键"].includes(category)) {
+        if (["常规", "界面设置", "记忆", "已归档任务", "快捷键"].includes(category)) {
           expect(await metrics(".settings-group"), category).toMatchObject({
             left: panel.left,
             width: panel.width,

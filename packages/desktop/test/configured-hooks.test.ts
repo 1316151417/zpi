@@ -46,7 +46,7 @@ test("explicit hooks share user/project scope without writing project configurat
   );
 });
 
-test("list, configuration and prompt preview never execute commands; accepted input executes them", async () => {
+test("listing and configuring hooks never execute commands; accepted input executes them", async () => {
   const f = await fixture();
   const marker = join(f.dir, "hook-executed");
   f.host.saveHook({
@@ -58,7 +58,6 @@ test("list, configuration and prompt preview never execute commands; accepted in
     ],
   });
   expect(f.host.getHooks(null).hooks).toHaveLength(1);
-  await f.host.previewPrompt();
   f.host.listCommands();
   expect(existsSync(marker)).toBe(false);
   await run(f, "Execute the configured hook");

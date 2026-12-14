@@ -35,7 +35,6 @@ test("old preview sessions become portable on startup, including sessions which 
   cleanup.push(() => restored.close());
   await restored.init();
   expect(settings.state.getTask(id)?.frozenConfiguration).toEqual(portable);
-  expect(restored.listTools().map((tool) => tool.name)).not.toContain("show_widget");
   expect((await restored.getSkillSettings()).skills).toEqual([]);
   await restored.startRun({ sessionId: id, text: "continue" });
   await restored.activeRuns.get(id)?.done;
@@ -136,15 +135,4 @@ test("a same-name project visualization skill wins while the widget tool remains
   await restored.init();
   await sendAndCheck(restored, "Continue the explanation");
   expect(f.server.requests).toHaveLength(2);
-
-  // Settings shows the global prompt, so only a user-level override belongs here.
-  const userDirectory = join(f.resources, ".agents", "skills", name);
-  await mkdir(userDirectory, { recursive: true });
-  await writeFile(
-    join(userDirectory, "SKILL.md"),
-    "---\ndescription: Use the global diagram conventions\n---\n",
-  );
-  const preview = await restored.previewPrompt();
-  expect(preview.prompt.match(/<name>visualize<\/name>/g)).toHaveLength(1);
-  expect(preview.prompt).toContain("Use the global diagram conventions");
 });

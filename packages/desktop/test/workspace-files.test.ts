@@ -214,7 +214,6 @@ test("preview locations stay bounded across symlinks and decoded paths, with cle
     { unknown: 1 },
   ])
     await expect(readFilePreview(f.workspace, name, invalid)).rejects.toThrow("定位");
-  expect((await f.host.previewPrompt()).prompt).toContain('::zcode-file-citation{path="path/to/file"}');
 });
 
 test("folder previews return their type for Finder routing and preserve relative path boundaries", async () => {

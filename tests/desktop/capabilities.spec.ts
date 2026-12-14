@@ -146,7 +146,7 @@ test("question paging preserves keyboard focus, multiline and IME input, skipped
   }
 });
 
-test("instruction plugins update their preview and the first-send prompt", async () => {
+test("instruction plugins update the first-send prompt", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-instructions-"));
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "完成" }));
@@ -159,11 +159,6 @@ test("instruction plugins update their preview and the first-send prompt", async
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "插件", exact: true }).click();
     await expect(page.locator(".capability-settings .settings-row strong").first()).toHaveText("交互方式");
-    await page.getByRole("button", { name: "系统提示词", exact: true }).click();
-    await expect(page.locator(".custom-instructions-preview")).toContainText(
-      "all answers, conclusions, and deliverables",
-    );
-    await page.getByRole("button", { name: "插件", exact: true }).click();
     for (const name of [
       "交互方式",
       "多工具调用",
@@ -176,10 +171,6 @@ test("instruction plugins update their preview and the first-send prompt", async
       await page.getByRole("checkbox", { name, exact: true }).uncheck();
       await expect(page.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
     }
-    await page.getByRole("button", { name: "系统提示词", exact: true }).click();
-    await expect(page.locator(".custom-instructions-preview")).toHaveText("未启用追加指令。");
-    await expect(page.locator(".prompt-preview")).not.toContainText("<system_rules>");
-    const basePrompt = await page.locator(".prompt-preview").textContent();
     await page.getByLabel("关闭设置").click();
     await page.getByLabel("消息", { exact: true }).fill("新会话");
     await page.getByLabel("消息", { exact: true }).press("Enter");
@@ -200,14 +191,6 @@ test("instruction plugins update their preview and the first-send prompt", async
     await expect(reuse).toBeEnabled();
     await expect(reuse).toBeChecked();
     await page.screenshot({ path: "test-results/desktop-file-context-reuse.png", animations: "disabled" });
-    await page.getByRole("button", { name: "系统提示词", exact: true }).click();
-    await expect(page.locator(".custom-instructions-preview")).toContainText("Before the first tool call");
-    await expect(page.locator(".custom-instructions-preview")).toContainText(
-      "Reuse file content already in context",
-    );
-    await expect(page.locator(".custom-instructions-preview")).not.toContainText("Independent tool calls");
-    await expect(page.locator(".custom-instructions-preview")).not.toContainText("Return web URLs");
-    expect(await page.locator(".prompt-preview").textContent()).toBe(basePrompt);
     await page.getByLabel("关闭设置").click();
     await createTask(page);
     await page.getByLabel("消息", { exact: true }).fill("复用文件内容的新会话");
@@ -230,14 +213,6 @@ test("instruction plugins update their preview and the first-send prompt", async
     await expect(proactive).toBeEnabled();
     await expect(proactive).toBeChecked();
     await page.screenshot({ path: "test-results/desktop-proactive-execution.png", animations: "disabled" });
-    await page.getByRole("button", { name: "系统提示词", exact: true }).click();
-    await expect(page.locator(".custom-instructions-preview")).toContainText(
-      "Always honor explicit user instructions to ask for confirmation",
-    );
-    await expect(page.locator(".custom-instructions-preview")).not.toContainText(
-      "cannot answer questions mid-task",
-    );
-    expect(await page.locator(".prompt-preview").textContent()).toBe(basePrompt);
     await page.getByLabel("关闭设置").click();
     await createTask(page);
     await page.getByLabel("消息", { exact: true }).fill("主动推进的新会话");

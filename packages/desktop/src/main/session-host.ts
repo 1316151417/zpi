@@ -19,7 +19,6 @@ import {
   type AgentSession,
   assembleSession,
   buildSessionMentionMarkdown,
-  buildSystemPrompt,
   contextUsage,
   createAgentSession,
   createCodingTools,
@@ -75,7 +74,6 @@ import type {
   EditUserInput,
   EditUserResult,
   ProjectRecord,
-  PromptPreview,
   RunInput,
   SessionControls,
   SessionRecord,
@@ -2303,46 +2301,6 @@ export class SessionHost {
         builtinTools: createCodingTools(id ? this.workspaceInfo(id).cwd : this.defaultWorkspace),
       }).commands,
     );
-  }
-  async previewPrompt(): Promise<PromptPreview> {
-    const info = this.workspaceInfo(null);
-    const config = this.defaultConfiguration();
-    const loader = this.resourceLoader(null);
-    await loader.reload();
-    const assembly = assembleSession({
-      ...this.sessionContributions(null, config),
-      builtinTools: createCodingTools(info.cwd),
-    });
-    const options = {
-      cwd: info.cwd,
-      projectName: "ZPI",
-      template: config.template,
-      tools: assembly.activeTools,
-    };
-    const pluginInstructions = Object.values(assembly.getContextSections());
-    return {
-      ...info,
-      basePrompt: buildSystemPrompt({ ...options, loader }),
-      customInstructions: pluginInstructions.join("\n\n"),
-      prompt: buildSystemPrompt({
-        ...options,
-        loader: withPluginResources(this.sessionResourceLoader(null, config, loader), assembly.skills),
-        customInstructions: [...pluginInstructions, ...this.plugins.customInstructions(config)],
-      }),
-    };
-  }
-  listTools() {
-    return assembleSession({
-      ...this.sessionContributions(null, this.defaultConfiguration()),
-      builtinTools: createCodingTools(this.defaultWorkspace),
-    }).activeTools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-      promptSnippet: tool.promptSnippet,
-      promptGuidelines: tool.promptGuidelines,
-      enabled: true,
-    }));
   }
   private async skillSettingsCatalog() {
     const loader = this.resourceLoader(null);

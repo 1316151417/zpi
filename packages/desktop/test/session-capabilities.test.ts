@@ -30,13 +30,16 @@ test.each(
     f.settings.setPluginEnabled("zpi.collaboration", false);
     f.settings.setPluginEnabled("zpi.memory", false);
     f.settings.setPluginEnabled("zpi.visualize", false);
-    const basePrompt = (await f.host.previewPrompt()).basePrompt;
     f.settings.setPluginEnabled("zpi.communication-style", communicationStyle);
     f.settings.setPluginEnabled("zpi.tool-batching", toolBatching);
     f.settings.setPluginEnabled("zpi.file-links", fileLinks);
     f.settings.setPluginEnabled("zpi.file-context-reuse", fileContextReuse);
     f.settings.setPluginEnabled("zpi.proactive-execution", proactiveExecution);
-    const preview = await f.host.previewPrompt();
+    await run(f, "show files");
+    const prompt = (f.server.requests[0].messages as { role: string; content: string }[])
+      .filter((message) => message.role === "system")
+      .map((message) => message.content)
+      .join("\n\n");
     for (const rule of [
       "Before the first tool call",
       "all answers, conclusions, and deliverables",
@@ -44,46 +47,23 @@ test.each(
       "answer simple questions directly in prose",
       "add comments only for constraints the code cannot express",
     ]) {
-      expect(preview.customInstructions.includes(rule)).toBe(communicationStyle);
-      expect(preview.basePrompt).not.toContain(rule);
+      expect(prompt.includes(rule)).toBe(communicationStyle);
     }
     if (communicationStyle && toolBatching) {
-      expect(preview.customInstructions.indexOf("Before the first tool call")).toBeLessThan(
-        preview.customInstructions.indexOf("Independent tool calls"),
+      expect(prompt.indexOf("Before the first tool call")).toBeLessThan(
+        prompt.indexOf("Independent tool calls"),
       );
     }
-    expect(preview.customInstructions.includes("Independent tool calls")).toBe(toolBatching);
-    expect(preview.customInstructions.includes("return local file references as Markdown links")).toBe(
-      fileLinks,
-    );
-    expect(preview.basePrompt).not.toContain("<system_rules>");
-    expect(preview.customInstructions.includes("Reuse file content already in context")).toBe(
-      fileContextReuse,
-    );
-    expect(preview.basePrompt).toBe(basePrompt);
-    expect(preview.basePrompt).not.toContain("Reuse file content already in context");
-    expect(preview.customInstructions.includes("When you have enough information to act, act.")).toBe(
-      proactiveExecution,
-    );
-    expect(preview.basePrompt).not.toContain("When you have enough information to act, act.");
+    expect(prompt.includes("Independent tool calls")).toBe(toolBatching);
+    expect(prompt.includes("return local file references as Markdown links")).toBe(fileLinks);
+    expect(prompt.includes("Reuse file content already in context")).toBe(fileContextReuse);
+    expect(prompt.includes("When you have enough information to act, act.")).toBe(proactiveExecution);
     if (proactiveExecution) {
-      expect(preview.customInstructions).toContain(
-        "Always honor explicit user instructions to ask for confirmation",
-      );
-      expect(preview.customInstructions).toContain("wait for that confirmation");
-      expect(preview.customInstructions).toContain("report findings without applying changes");
-      expect(preview.customInstructions).not.toContain("cannot answer questions mid-task");
-      expect(preview.customInstructions).not.toContain("not watching in real time");
-    }
-    await run(f, "show files");
-    const prompt = (f.server.requests[0].messages as { role: string; content: string }[])
-      .filter((message) => message.role === "system")
-      .map((message) => message.content)
-      .join("\n\n");
-    for (const part of preview.prompt.split("\n\n")) expect(prompt).toContain(part);
-    if (!communicationStyle && !toolBatching && !fileLinks && !fileContextReuse && !proactiveExecution) {
-      expect(preview.customInstructions).toBe("");
-      expect(preview.prompt).toBe(preview.basePrompt);
+      expect(prompt).toContain("Always honor explicit user instructions to ask for confirmation");
+      expect(prompt).toContain("wait for that confirmation");
+      expect(prompt).toContain("report findings without applying changes");
+      expect(prompt).not.toContain("cannot answer questions mid-task");
+      expect(prompt).not.toContain("not watching in real time");
     }
   },
 );

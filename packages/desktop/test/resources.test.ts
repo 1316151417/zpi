@@ -88,7 +88,7 @@ test.each(["/中文读杠", "$100", "$missing task", "@someone@example.com"])(
   },
 );
 
-test("desktop link instructions reach prompt previews, new runs and restored custom sessions", async () => {
+test("desktop link instructions reach new runs and restored custom sessions", async () => {
   for (const template of [
     undefined,
     { id: "custom", name: "Custom", preamble: "Custom assistant", rules: "CUSTOM RULE" },
@@ -108,12 +108,6 @@ test("desktop link instructions reach prompt previews, new runs and restored cus
       for (const part of defaultInstructions.split("\n\n")) expect(prompt).toContain(part);
       if (template) expect(prompt).toContain("CUSTOM RULE");
     };
-    const preview = await f.host.previewPrompt();
-    assertLinks(preview.prompt);
-    expect(preview.customInstructions).toBe(defaultInstructions);
-    expect(preview.basePrompt).not.toContain("<system_rules>");
-    expect(preview.basePrompt).not.toContain("return local file references as Markdown links");
-    expect(preview.prompt.replace(`\n\n${preview.customInstructions}`, "")).toBe(preview.basePrompt);
     await run(f, "list files and the preview URL");
     const requestPrompt = (index: number) => {
       const messages = f.server.requests[index].messages as unknown as { role: string; content: string }[];
@@ -124,7 +118,6 @@ test("desktop link instructions reach prompt previews, new runs and restored cus
     };
     const systemPrompt = requestPrompt(0);
     assertLinks(systemPrompt);
-    for (const part of preview.prompt.split("\n\n")) expect(systemPrompt).toContain(part);
     expect(systemPrompt.split("return local file references as Markdown links")).toHaveLength(2);
     await f.host.close();
     const restarted = new SessionHost(
@@ -155,7 +148,7 @@ test("the skill preview returns raw Markdown and rejects an oversized current bo
   expect(outcome).toContain(String(maxSessionEntryBytes));
 });
 
-test("prompt snapshots survive live skill settings and restart; the read-only preview omits project context", async () => {
+test("prompt snapshots survive live skill settings and restart", async () => {
   const f = await fixture(undefined, {
     id: "mine",
     name: "Mine",
@@ -172,10 +165,6 @@ test("prompt snapshots survive live skill settings and restart; the read-only pr
   f.session = await f.host.createSession(null, { cwd: f.workspace });
   expect(f.session.draft).toBe(true);
 
-  const preview = await f.host.previewPrompt();
-  expect(preview.prompt).toContain("MY RULE");
-  expect(preview.prompt).not.toContain("PROJECT POLICY");
-  expect(preview.prompt).toContain("available_skills");
   const configured = f.session;
   await run(f, "one");
   expect(JSON.stringify(f.server.requests[0])).toContain("MY RULE");
@@ -224,7 +213,9 @@ test("prompt snapshots survive live skill settings and restart; the read-only pr
   expect(f.server.requests[4].messages).toContainEqual(
     expect.objectContaining({ role: "user", content: "$review after restart" }),
   );
-  expect(f.host.listTools().map((t) => t.name)).toEqual([
+  expect(
+    (f.server.requests[0].tools as { function: { name: string } }[]).map((t) => t.function.name),
+  ).toEqual([
     "read",
     "bash",
     "edit",

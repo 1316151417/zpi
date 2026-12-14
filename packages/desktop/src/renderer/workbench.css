@@ -1245,14 +1245,13 @@
   line-height: 24px;
   margin: 0;
 }
-:is(.interface-settings, .general-settings, .resource-settings) > h2 {
+:is(.interface-settings, .general-settings) > h2 {
   margin: 32px 0 4px;
 }
-.settings-content .resource-settings:not([data-page="skills"]),
 .settings-content .interface-settings {
   padding: 0;
 }
-:is(.interface-settings, .general-settings, .resource-settings) > h2:first-child {
+:is(.interface-settings, .general-settings) > h2:first-child {
   margin-top: 0;
 }
 .settings-screen .settings-page {
@@ -1375,32 +1374,10 @@
   font-size: var(--text-small);
   padding: 12px 2px;
 }
-.settings-screen .preview-heading small {
-  font-weight: 400;
-  font-size: var(--text-small);
-  margin-left: 6px;
-}
-.settings-screen .resource-settings p {
+.settings-screen .skill-settings p {
   font-size: var(--text-body);
   line-height: 24px;
   color: var(--color-text-muted);
-}
-.settings-screen .resource-settings > .preview-heading + pre {
-  margin-top: 0;
-}
-.settings-screen .resource-settings pre {
-  font-size: var(--text-small);
-  line-height: 1.7;
-  padding: 16px;
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-muted);
-  max-height: 400px;
-  overflow: auto;
-}
-.settings-screen .resource-settings .prompt-preview,
-.settings-screen .resource-settings .custom-instructions-preview {
-  max-height: 260px;
 }
 .settings-screen .provider-list button {
   font-size: var(--text-body);
@@ -1462,10 +1439,10 @@
   gap: 6px;
   margin: 0;
 }
-.resource-settings[data-page="skills"] .resource-group-heading {
+.skill-settings .resource-group-heading {
   margin: 16px 0;
 }
-.resource-settings[data-page="skills"] .resource-group-heading h2 {
+.skill-settings .resource-group-heading h2 {
   font-size: var(--text-body);
   font-weight: 500;
   line-height: inherit;
@@ -2037,68 +2014,6 @@
 }
 .settings-screen .skill-resource-row .settings-switch {
   margin: 0;
-}
-.tool-resource-item + .tool-resource-item {
-  border-top: 1px solid var(--color-border);
-}
-.tool-resource-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-  border-radius: 0;
-}
-.tool-resource-summary {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.tool-resource-summary > span {
-  font-size: var(--text-body);
-  font-weight: 500;
-}
-.tool-resource-summary small {
-  font-size: var(--text-small);
-  color: var(--color-text-subtle);
-  overflow-wrap: anywhere;
-}
-.tool-resource-status {
-  font-size: var(--text-small);
-  color: var(--color-text-subtle);
-  white-space: nowrap;
-}
-.tool-resource-row > svg {
-  color: var(--color-text-subtle);
-}
-.tool-resource-row > svg.rotated {
-  transform: rotate(180deg);
-}
-.tool-resource-detail {
-  padding: 0 16px 16px;
-  border-top: 1px solid color-mix(in oklab, var(--color-border) 50%, transparent);
-}
-.tool-resource-detail > p {
-  font-size: var(--text-caption);
-  line-height: 1.6;
-  color: var(--color-text-subtle);
-  margin: 16px 0;
-}
-.tool-resource-detail h4 {
-  font-size: var(--text-caption);
-  font-weight: 500;
-  margin: 16px 0 8px;
-}
-.settings-screen .tool-resource-detail pre {
-  margin: 0;
-  padding: 12px;
-  background: var(--color-bg);
-  border-radius: var(--radius-nested);
-  border: 1px solid var(--color-border);
-  max-height: 320px;
-  overflow: auto;
 }
 .skill-detail-backdrop {
   z-index: 49;
