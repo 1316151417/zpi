@@ -1,4 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { Markdown } from "../src/components/Markdown.tsx";
 import { normalizeMath } from "../src/components/markdown-math.ts";
 import { tableCsv, tableMarkdown } from "../src/components/markdown-table-text.ts";
 
@@ -42,4 +45,62 @@ describe("inline math", () => {
     ])
       expect(normalizeMath(`${code}\n\n$5 to $10`)).toBe(`${code}\n\n\\$5 to $10`);
   });
+});
+
+describe("TeX delimiters in chat replies", () => {
+  const attention = String.raw`\[
+\boxed{
+\operatorname{Attention}(Q,K,V)
+=
+\operatorname{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)V
+}
+\]`;
+
+  it("renders the Attention equation and inline math in a table through Streamdown", () => {
+    const source = `${attention}\n\n| 计算 | 含义 |\n|---|---|\n| \\(QK^T\\) | 打分 |`;
+    const html = renderToStaticMarkup(
+      createElement(Markdown, { text: source, streaming: false, onLink() {} }),
+    );
+    expect(html).toContain('class="katex-display"');
+    expect(html.match(/class="katex"/g)).toHaveLength(2);
+    expect(html).not.toMatch(/<h1|katex-error/);
+  });
+
+  it("keeps partial equations out of headings and resolves them when closed", () => {
+    const partial = attention.slice(0, -2);
+    expect(normalizeMath(partial)).toBe(partial);
+    expect(normalizeMath(partial, true)).not.toContain("\n=\n");
+    expect(normalizeMath(attention, true)).toBe(normalizeMath(attention));
+    expect(normalizeMath(String.raw`\(x`, true)).toBe(String.raw`\(x`);
+  });
+
+  it("supports mixed delimiters and prose around a display", () => {
+    expect(normalizeMath(String.raw`$x$ 与 \(y\)，\[E=mc^2\]结束`)).toBe(
+      "$x$ 与 $y$，\n\n$$\nE=mc^2\n$$\n\n结束",
+    );
+    expect(normalizeMath(String.raw`\(\sqrt{d_k}\) 和 \(\times V\)`)).toBe("$\\sqrt{d_k}$ 和 $\\times V$");
+  });
+
+  it("preserves literal escapes, code, regexes and existing math", () => {
+    for (const source of [
+      String.raw`\[INFO\] \[可选参数\] \(optional\) \(\d+\) \\(x^2\\)`,
+      String.raw`$\text{\(x\)}$`,
+      `\`\\(x\\)\`\n\n    \\[x^2\\]\n~~~tex\n${attention}\n~~~`,
+      "``a\n\\(x\\)\nb``",
+    ])
+      expect(normalizeMath(source)).toBe(source);
+  });
+});
+
+it("keeps prices literal and adjacent TeX expressions separate", () => {
+  const html = renderToStaticMarkup(
+    createElement(Markdown, {
+      text: String.raw`价格 $5，公式 \(x\)\(y\)`,
+      streaming: false,
+      onLink() {},
+    }),
+  );
+  expect(html).toContain("价格 $5");
+  expect(html.match(/class="katex"/g)).toHaveLength(2);
+  expect(html).not.toContain("katex-error");
 });

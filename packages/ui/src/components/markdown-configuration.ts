@@ -96,7 +96,7 @@ export function markdownRemarkPlugins({ cwd, home, documentPath }: LinkContext =
   ];
 }
 export function markdownSource(text: string, streaming: boolean) {
-  return normalizeMath(groupImages(projectFileCitations(text, streaming)));
+  return normalizeMath(groupImages(projectFileCitations(text, streaming)), streaming);
 }
 
 export function markdownCodeLanguage(className: unknown): string {

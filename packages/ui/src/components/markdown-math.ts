@@ -1,4 +1,5 @@
 // Dollar-delimiter normalization adapted from ZCode; see licenses/third-party-notices.txt.
+import { codeRanges } from "@zpi-dev/coding-agent/input";
 import { type MarkdownFence, markdownFence } from "../markdown-fence.ts";
 
 const likelyMathSyntaxPattern = /[\\{}^_=+\-*/<>|()[\]∇∂∫∑√∞≈≠≤≥±×÷πΠα-ωΑ-Ω]/u;
@@ -137,7 +138,7 @@ function normalizeSingleDollarMathOutsideInlineCode(line: string): string {
   return output;
 }
 
-export function normalizeMath(markdown: string): string {
+function normalizeDollars(markdown: string): string {
   if (!markdown.includes("$")) {
     return markdown;
   }
@@ -162,4 +163,88 @@ export function normalizeMath(markdown: string): string {
   }
 
   return output;
+}
+
+// Markdown consumes backslashes before punctuation. Recognize paired TeX
+// delimiters before parsing, without changing the stored message.
+function looksLikeTex(body: string): boolean {
+  if (!body || /\\[dDsSwWbB](?![a-zA-Z])/.test(body)) return false;
+  return (
+    texCommandPattern.test(body) ||
+    /^[A-Za-z]$|^\d+(?:\.\d+)?$/.test(body) ||
+    /[=^∇∂∫∑√∞≈≠≤≥±×÷πΠα-ωΑ-Ω]/u.test(body) ||
+    /[a-zA-Z0-9})]\s*[_+*/<>-]\s*[a-zA-Z0-9{(]/.test(body)
+  );
+}
+
+export function normalizeMath(markdown: string, streaming = false): string {
+  const text = normalizeDollars(markdown);
+  if (!/\\[[(]/.test(text)) return text;
+  const code = new Uint8Array(text.length);
+  for (const [start, end] of codeRanges(text)) code.fill(1, start, end);
+
+  let output = "";
+  let cursor = 0;
+  let opening = -1;
+  let display = false;
+  let dollars = "";
+  for (const match of text.matchAll(/\\[()[\]]|\$+|\n/g)) {
+    const index = match.index;
+    const token = match[0];
+    if (token === "\n") {
+      if (!display) opening = -1;
+      if (dollars === "$") dollars = "";
+      continue;
+    }
+    if (code[index]) {
+      opening = -1;
+      continue;
+    }
+    if (isEscapedMarkdownCharacter(text, index)) continue;
+    if (token.startsWith("$")) {
+      opening = -1;
+      // A price or shell variable must not hide a later TeX pair on this line.
+      if (!dollars && token === "$") {
+        const end = findClosingSingleDollarDelimiter(text, index + 1);
+        if (end < 0 || text.slice(index + 1, end).includes("\n")) {
+          output += `${text.slice(cursor, index)}\\$`;
+          cursor = index + 1;
+          continue;
+        }
+      }
+      if (!dollars || dollars === token) dollars = dollars ? "" : token;
+      continue;
+    }
+    if (dollars) continue;
+    if (token === "\\(" || token === "\\[") {
+      opening = index;
+      display = token === "\\[";
+      continue;
+    }
+    if (opening < 0 || token !== (display ? "\\]" : "\\)")) continue;
+    const body = text.slice(opening + 2, index).trim();
+    if (looksLikeTex(body) && !body.includes("`") && !/\n\s*\n/.test(body)) {
+      output += text.slice(cursor, opening);
+      if (display) {
+        const before = /\S/.test(text.slice(text.lastIndexOf("\n", opening) + 1, opening));
+        const after = !/^[ \t]*(?:\r?\n|$)/.test(text.slice(index + 2));
+        output += `${before ? "\n\n" : ""}$$\n${body}\n$$${after ? "\n\n" : ""}`;
+      } else {
+        // Adjacent inline expressions must not merge into a $$ delimiter.
+        if (output.endsWith("$")) output += " ";
+        output += `$${body}$`;
+        if (text[index + 2] === "$") output += " ";
+      }
+      cursor = index + 2;
+    }
+    opening = -1;
+  }
+  // A lone equals sign in an unfinished formula would turn the preceding
+  // lines into a Setext heading until the closing delimiter arrives.
+  if (streaming && display && opening >= 0) {
+    return (
+      output + text.slice(cursor, opening) + text.slice(opening).replace(/^([ ]{0,3})(=+)[ \t]*$/gm, "$1\\$2")
+    );
+  }
+  return output + text.slice(cursor);
 }
