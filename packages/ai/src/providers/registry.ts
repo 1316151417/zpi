@@ -97,6 +97,8 @@ export function getProviderPreset(id: string) {
 export function presetModels(id: string, api: ProviderApi = "openai-completions"): DiscoveredModel[] {
   const preset = getProviderPreset(id);
   const models = preset?.catalog ? (structuredClone(catalog[preset.catalog]) as DiscoveredModel[]) : [];
+  // Replacement history belongs to the catalog, never to persisted model settings.
+  for (const model of models) Reflect.deleteProperty(model, "replaces");
   if (api !== "anthropic-messages") return models;
   return models.map((model) => {
     const compat: ModelCompat = {
@@ -114,6 +116,16 @@ export function presetModels(id: string, api: ProviderApi = "openai-completions"
     return result;
   });
 }
+// Saved models may predate capability discovery. Only use catalog defaults on OpenAI transports.
+export function supportsResponseVerbosity(model: Model): boolean {
+  if (model.compat?.supportsVerbosity !== undefined) return model.compat.supportsVerbosity;
+  if (
+    model.auth !== "chatgpt" &&
+    model.baseUrl.replace(/\/+$/, "") !== getProviderPreset("openai-api")?.baseUrl
+  )
+    return false;
+  return catalog["openai-chatgpt"].some((entry) => entry.id === model.id && entry.compat.supportsVerbosity);
+}
 export function usesChatGPTAuth(preset?: string): boolean {
   return preset === "openai-chatgpt";
 }
@@ -125,8 +137,14 @@ export function modelServiceTiers(
     model.serviceTiers ?? presetModels(preset ?? "").find((entry) => entry.id === model.id)?.serviceTiers
   );
 }
+export function replacementModelId(preset: string, id: string): string | undefined {
+  const key = getProviderPreset(preset)?.catalog;
+  return key
+    ? catalog[key].find((model) => "replaces" in model && model.replaces.includes(id))?.id
+    : undefined;
+}
 export function isLegacyOpenAIModel(id: string): boolean {
-  return ["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].includes(id);
+  return replacementModelId("openai-chatgpt", id) !== undefined;
 }
 const anthropicBaseUrls: Record<string, string> = {
   deepseek: "https://api.deepseek.com/anthropic",

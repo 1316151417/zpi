@@ -2,6 +2,7 @@
   "openai-chatgpt": [
     {
       "id": "gpt-6.1-terra",
+      "replaces": ["gpt-5.6-terra"],
       "serviceTiers": ["priority"],
       "name": "GPT-6.1 Terra",
       "input": ["text", "image"],
@@ -9,7 +10,8 @@
       "contextWindow": 500000,
       "maxTokens": 128000,
       "compat": {
-        "supportsReasoningEffort": true
+        "supportsReasoningEffort": true,
+        "supportsVerbosity": true
       },
       "thinkingLevelMap": {
         "off": "none",
@@ -26,6 +28,7 @@
     },
     {
       "id": "gpt-6.2-sol",
+      "replaces": ["gpt-5.6-sol", "gpt-6-sol", "gpt-6.1-sol"],
       "serviceTiers": ["priority"],
       "name": "GPT-6.2 Sol",
       "input": ["text", "image"],
@@ -33,7 +36,8 @@
       "contextWindow": 500000,
       "maxTokens": 128000,
       "compat": {
-        "supportsReasoningEffort": true
+        "supportsReasoningEffort": true,
+        "supportsVerbosity": true
       },
       "thinkingLevelMap": {
         "off": null,
@@ -50,6 +54,7 @@
     },
     {
       "id": "gpt-6-luna",
+      "replaces": ["gpt-5.6-luna"],
       "serviceTiers": ["priority"],
       "name": "GPT-6 Luna",
       "input": ["text", "image"],
@@ -57,7 +62,8 @@
       "contextWindow": 500000,
       "maxTokens": 128000,
       "compat": {
-        "supportsReasoningEffort": true
+        "supportsReasoningEffort": true,
+        "supportsVerbosity": true
       },
       "thinkingLevelMap": {
         "off": "none",
@@ -74,6 +80,7 @@
     },
     {
       "id": "gpt-6.3-astra",
+      "replaces": ["gpt-6-astra", "gpt-6.2-astra"],
       "serviceTiers": ["priority"],
       "name": "GPT-6.3 Astra",
       "input": ["text", "image"],
@@ -81,7 +88,8 @@
       "contextWindow": 500000,
       "maxTokens": 128000,
       "compat": {
-        "supportsReasoningEffort": true
+        "supportsReasoningEffort": true,
+        "supportsVerbosity": true
       },
       "thinkingLevelMap": {
         "off": null,

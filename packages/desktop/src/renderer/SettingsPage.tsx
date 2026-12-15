@@ -198,12 +198,11 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
   const [renaming, setRenaming] = useState(false);
   const savedDraft = useRef({ name, enabled, url, models, preset, api, key });
   const [pendingSelection, setPendingSelection] = useState<(() => void) | null>(null);
+  const hasDraftChanges = () =>
+    JSON.stringify({ name, enabled, url, models, preset, api, key }) !== JSON.stringify(savedDraft.current);
   const requestSelection = (action: () => void) => {
     if (saving) return;
-    if (
-      JSON.stringify({ name, enabled, url, models, preset, api, key }) !== JSON.stringify(savedDraft.current)
-    )
-      setPendingSelection(() => action);
+    if (hasDraftChanges()) setPendingSelection(() => action);
     else action();
   };
   const renameInput = useRef<HTMLInputElement>(null);
@@ -291,9 +290,18 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
         }),
       );
       if (revision !== discoveryRevision.current) return;
+      if (selected && result.source === "catalog") {
+        setNotice("在线模型列表暂不可用，已保留当前配置。");
+        return;
+      }
+      const next = mergeDiscoveredModels(models, result.models.map(draftModel));
+      if (selected && !hasDraftChanges()) {
+        if (await save(next)) setNotice(result.warning ?? `已同步 ${result.models.length} 个模型。`);
+        return;
+      }
       recommended.current = new Map(result.models.map((model) => [model.id, model]));
-      setModels((current) => mergeDiscoveredModels(current, result.models.map(draftModel)));
-      setNotice(result.warning ?? `已获取 ${result.models.length} 个模型。`);
+      setModels(next);
+      setNotice(result.warning ?? `已获取 ${result.models.length} 个模型，保存提供商后生效。`);
     } catch (error) {
       if (revision === discoveryRevision.current) setError(userErrorMessage(error));
     } finally {
@@ -1008,9 +1016,10 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                                             disabled={saving || discovering}
                                             aria-label={`删除模型 ${model.id}`}
                                             title="删除模型"
-                                            onClick={() =>
-                                              setModels(models.filter((_, item) => item !== index))
-                                            }
+                                            onClick={() => {
+                                              setModels(models.filter((_, item) => item !== index));
+                                              setNotice("已从列表移除模型，保存提供商后生效。");
+                                            }}
                                           >
                                             <Trash2 size={14} />
                                           </button>

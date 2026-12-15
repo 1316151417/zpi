@@ -109,7 +109,11 @@ export interface AnthropicAllowedFallbackModel {
   model: string;
   cost: Model["cost"];
 }
-export type ModelCompat = OpenAICompletionsCompat & AnthropicMessagesCompat;
+export type ModelCompat = OpenAICompletionsCompat &
+  AnthropicMessagesCompat & {
+    /** Responses API accepts text.verbosity. */
+    supportsVerbosity?: boolean;
+  };
 export const anthropicMessagesCompatKeys = [
   "supportsEagerToolInputStreaming",
   "supportsLongCacheRetention",

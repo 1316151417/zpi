@@ -6,6 +6,7 @@ import type {
   ResponseOutputItem,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses";
+import { supportsResponseVerbosity } from "../providers/registry.ts";
 import type { Model, SimpleStreamOptions, ThinkingContent, ToolCall, TranscriptContext } from "../types.ts";
 import { abortable } from "../utils/abort.ts";
 import { measureContextBreakdown } from "../utils/context-breakdown.ts";
@@ -229,6 +230,13 @@ export function streamSimple(model: Model, context: TranscriptContext, options: 
       ...model.samplingParams,
       ...options.samplingParams,
     };
+    if (
+      supportsResponseVerbosity(model) &&
+      isJsonObject(payload) &&
+      (payload.text === undefined || isJsonObject(payload.text))
+    ) {
+      payload.text = { verbosity: "low", ...payload.text };
+    }
     const replacement = await options.onPayload?.(payload, model);
     if (replacement !== undefined) payload = replacement;
     if (!isJsonObject(payload) || payload.stream !== true || !Array.isArray(payload.input))

@@ -471,3 +471,39 @@ it("does not publish a rotated identity that belongs to another account", async 
   settings.disconnectChatGPT("chatgpt");
   await expect(settings.getRequestApiKey("chatgpt", fetcher)).rejects.toThrow("请先登录");
 });
+
+it("upgrades saved recommendations in place without signing in or overwriting custom models", async () => {
+  const { dir, settings } = await store();
+  add(settings);
+  const { apiKey: _, ...provider } = settings.snapshot("chatgpt");
+  const manual = { id: "gpt-6-astra", useRecommendedConfig: false, contextWindow: 180000 };
+  const sol = { id: "gpt-6.2-sol", useRecommendedConfig: false, enabled: false };
+  settings.saveProvider({
+    ...provider,
+    models: [
+      { id: "gpt-6.2-astra", useRecommendedConfig: true, displayName: "主力", reasoning: true },
+      manual,
+      { id: "gpt-6.1-sol", useRecommendedConfig: true },
+      sol,
+      { id: "gpt-5.6-luna", useRecommendedConfig: true, enabled: false },
+    ],
+  });
+  settings.rememberSelection({ provider: "chatgpt", modelId: "gpt-6.2-astra", reasoning: "high" });
+  settings.close();
+  for (let i = 0; i < 2; i++) {
+    const reopened = new SettingsStore(dir, codec);
+    try {
+      const { providers, lastSelection } = reopened.get();
+      expect(providers[0].chatgptAccount?.connected).toBe(true);
+      expect(providers[0].models).toEqual([
+        expect.objectContaining({ id: "gpt-6.3-astra", displayName: "主力", contextWindow: 500000 }),
+        manual,
+        sol,
+        expect.objectContaining({ id: "gpt-6-luna", enabled: false }),
+      ]);
+      expect(lastSelection).toEqual({ provider: "chatgpt", modelId: "gpt-6.3-astra", reasoning: "high" });
+    } finally {
+      reopened.close();
+    }
+  }
+});

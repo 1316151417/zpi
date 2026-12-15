@@ -199,6 +199,35 @@ describe("Responses protocol and portable transcripts", () => {
       expect(request.headers.get("x-client-request-id")).toBe(sessionId);
     }
   });
+  it("defaults verbosity only for supported Responses models and preserves explicit text settings", async () => {
+    const saved = { ...responsesModel(), id: "gpt-6.3-astra" };
+    const api = { ...saved, auth: undefined };
+    const cases: [Model, string | undefined][] = [
+      [saved, "low"],
+      [api, "low"],
+      [{ ...api, baseUrl: "https://other.example/v1" }, undefined],
+      [responsesModel(), undefined],
+      [{ ...saved, compat: { supportsVerbosity: false } }, undefined],
+      [{ ...responsesModel(), compat: { supportsVerbosity: true } }, "low"],
+      [{ ...saved, samplingParams: { text: { verbosity: "high" } } }, "high"],
+    ];
+    for (const [model, expected] of cases) {
+      let request: Record<string, unknown> = {};
+      const result = await streamSimple(model, normalizeContext({ messages: [] }), {
+        apiKey: "fake",
+        samplingParams: { response_format: { type: "json_object" } },
+        fetch: (async (_url, options) => {
+          request = JSON.parse(String(options?.body));
+          return sse([terminal([textItem])]);
+        }) as typeof fetch,
+      }).result();
+      expect(result.stopReason).toBe("stop");
+      expect(request.text).toStrictEqual({
+        format: { type: "json_object" },
+        ...(expected ? { verbosity: expected } : {}),
+      });
+    }
+  });
   it("requests summaries for custom reasoning objects and final request overrides", async () => {
     for (const override of [undefined, { effort: "high" }, { effort: "high", summary: "detailed" }]) {
       let request: Record<string, unknown> = {};

@@ -125,11 +125,20 @@ test.each([true, false])(
       online ? "账号可用性待验证" : "在线模型列表暂不可用",
     );
     await click(query('button[aria-label="获取模型"]'));
+    expect(saveProvider).toHaveBeenCalledTimes(online ? 2 : 1);
     expect(discoverModels).toHaveBeenLastCalledWith({
       preset: "openai-api",
       api: "openai-responses",
       apiKey: "fake-api-key",
       providerId: "openai",
     });
+    if (online) {
+      await click(query('button[aria-label="删除模型 gpt-6.3-astra"]'));
+      expect(query('.provider-footer [role="status"]').textContent).toContain("保存提供商后生效");
+      await click(button("保存提供商"));
+      expect(settings.providers[0].models.some((model) => model.id === "gpt-6.3-astra")).toBe(false);
+      await click(query('button[aria-label="获取模型"]'));
+      expect(settings.providers[0].models.map((model) => model.id)).toEqual(ids);
+    }
   },
 );

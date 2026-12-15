@@ -93,7 +93,7 @@ function normalizeModel(
       : [];
     if (supported.length) {
       model.reasoning = supported.some((level) => level !== "none");
-      model.compat = { supportsReasoningEffort: true };
+      model.compat = { ...known?.compat, supportsReasoningEffort: true };
       model.thinkingLevelMap = Object.fromEntries(
         ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((level) => [
           level,
@@ -120,6 +120,8 @@ function normalizeModel(
       else delete model.defaultThinkingLevel;
     }
   }
+  if (openai && typeof item.support_verbosity === "boolean")
+    model.compat = { ...model.compat, supportsVerbosity: item.support_verbosity };
   const effort = isJsonObject(item.effort) ? item.effort.supported_levels : undefined;
   if (Array.isArray(effort) && input.preset === "deepseek" && input.api !== "anthropic-messages") {
     model.reasoning = true;

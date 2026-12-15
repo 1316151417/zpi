@@ -26,6 +26,7 @@ import {
   providerApi,
   providerApis,
   providerBaseUrl,
+  replacementModelId,
   usesChatGPTAuth,
   validateReasoningConfig,
   validateThinkingMap,
@@ -199,6 +200,7 @@ export class SettingsStore {
           shortcuts: normalizeShortcuts(raw.shortcuts, process.platform),
         };
       }
+      if (raw) this.upgradeRecommendedModels();
       let bytes: Buffer | undefined;
       try {
         const file = lstatSync(creds, { bigint: true, throwIfNoEntry: false });
@@ -238,6 +240,44 @@ export class SettingsStore {
     } catch (error) {
       this.close();
       throw error;
+    }
+  }
+  private upgradeRecommendedModels(): void {
+    let changed = false;
+    let selectionChanged = false;
+    for (const provider of this.data.providers) {
+      if (!provider.preset) continue;
+      const preset = provider.preset;
+      const ids = new Set(provider.models.map((model) => model.id));
+      provider.models = provider.models.flatMap((model): ModelSettings[] => {
+        if (model.useRecommendedConfig !== true) return [model];
+        const id = replacementModelId(preset, model.id);
+        if (!id) return [model];
+        const replacement = presetModels(preset, provider.api).find((entry) => entry.id === id);
+        if (!replacement) return [model];
+        changed = true;
+        const selection = this.data.lastSelection;
+        if (selection?.provider === provider.id && selection.modelId === model.id) {
+          selection.modelId = id;
+          selectionChanged = true;
+        }
+        // An existing successor (including a manual override) owns its settings and position.
+        if (ids.has(id)) return [];
+        ids.add(id);
+        return [
+          {
+            ...replacement,
+            useRecommendedConfig: true,
+            ...(model.enabled !== undefined ? { enabled: model.enabled } : {}),
+            ...(model.displayName !== undefined ? { displayName: model.displayName } : {}),
+          },
+        ];
+      });
+    }
+    if (changed) {
+      const selection = this.data.lastSelection;
+      if (selectionChanged && selection && !this.isSelectionValid(selection)) this.data.lastSelection = null;
+      this.savePublic(this.data);
     }
   }
   close(): void {
@@ -819,7 +859,7 @@ export class SettingsStore {
         if (!isJsonObject(m.compat)) throw new Error("configuration: compat 必须为对象");
         assertSupportedOptions(
           m.compat,
-          [...openAICompletionsCompatKeys, ...anthropicMessagesCompatKeys],
+          [...openAICompletionsCompatKeys, ...anthropicMessagesCompatKeys, "supportsVerbosity"],
           "compat",
         );
         if (

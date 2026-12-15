@@ -74,10 +74,17 @@ it("reads the account catalog without cache, uses slugs, and keeps new models di
     return Response.json({
       data: [{ id: "stale-api-catalog" }],
       models: [
-        { id: "internal-id", slug: "gpt-6.3-astra", visibility: "list", context_window: 300000 },
+        {
+          id: "internal-id",
+          slug: "gpt-6.3-astra",
+          visibility: "list",
+          context_window: 300000,
+          support_verbosity: false,
+        },
         { slug: "gpt-6-luna", visibility: "hide" },
         {
           slug: "new-account-model",
+          support_verbosity: true,
           visibility: "list",
           supported_reasoning_levels: ["none", "medium", "xhigh"],
         },
@@ -98,6 +105,8 @@ it("reads the account catalog without cache, uses slugs, and keeps new models di
     "medium",
     "xhigh",
   ]);
+  expect(result.models[2].compat?.supportsVerbosity).toBe(false);
+  expect(result.models[3].compat?.supportsVerbosity).toBe(true);
   expect(result.models[3].thinkingLevelMap?.max).toBeNull();
 });
 
@@ -146,7 +155,15 @@ it.each(["openai-chatgpt", "openai-api"] as const)(
         max_output_tokens: 128000,
         input_modalities: ["text", "image"],
       })),
-      ...["gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((id) => ({
+      ...[
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6-sol",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+      ].map((id) => ({
         id,
         slug: id,
         visibility: "list",

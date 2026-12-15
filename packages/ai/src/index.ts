@@ -21,6 +21,7 @@ export {
   providerApis,
   providerBaseUrl,
   providerPresets,
+  replacementModelId,
   usesChatGPTAuth,
 } from "./providers/registry.ts";
 export { streamSimple } from "./stream.ts";
