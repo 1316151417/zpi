@@ -1,11 +1,20 @@
 ---
 name: visualize
-description: Create interactive charts, diagrams, simulations, calculators, and interface previews directly in a ZPI conversation.
+description: "Create visualizations and interactive tools directly in conversation. Proactively use this skill to explain how something works, explore questions like 'what happens when' or 'what changes', help users understand a process, compare options, or inspect data. Create simulations, calculators, charts, graphs, diagrams, and interface previews."
 ---
 
 # Visualize
 
-Use the smallest interactive view that helps the user explore a relationship, inspect data, or try a control. Use Mermaid for static labeled nodes and edges and Markdown tables for exact lookups.
+## When to use
+
+- Proactively create interactive visuals when they materially improve understanding. The user does not need to explicitly request a visualization.
+- Prefer interactive visuals for explaining mechanisms, exploring cause and effect, comparing scenarios, and experimenting with adjustable parameters.
+- Use plain text for simple explanations, Markdown tables for exact lookups, and Mermaid for static labeled nodes and edges.
+- Do not create inline visuals merely because a coding task involves charts, data, or interactive components.
+
+## Creating a view
+
+Use the smallest interactive view that helps the user explore a relationship, inspect data, or try a control.
 
 1. After checking the facts, call `show_widget` once per independent card in reading order. Write `text_before` first, then a short `title`, then the fragment directly in `widget_code`. Only create a separate HTML file if the user asks for one.
 2. Stream the actual answer in order. Put the opening Markdown in the first card's `text_before`, and the explanation between cards in the next card's `text_before`. Include any requested story, headings or rules there. Omit this field for a standalone visual. Never use progress reports in place of answer prose.
