@@ -476,11 +476,14 @@ export class SessionHost {
       notify: (request) => this.notificationSink?.(request) ?? false,
     });
     this.projects = settings.state.listProjects();
+    // 每个独立的无项目定时任务复用自己的目录，每次派发仍创建新会话。
+    const automationDirectory = (id: string) => join(this.defaultWorkspace, `automation-${id}`);
     this.automations = new Automations(join(dir, "automations.sqlite"), {
       report: (error) => this.errors.write("automations", error),
       validSelection: (selection) => settings.isSelectionValid(selection),
-      project: (id) => {
-        const project = id && this.projects.find((p) => p.id === id && !p.hidden);
+      workspace: (id, automationId) => {
+        if (id === null) return automationDirectory(automationId);
+        const project = this.projects.find((p) => p.id === id && !p.hidden);
         if (!project) throw new Error("configuration: 请选择项目");
         return project.path;
       },
@@ -488,8 +491,13 @@ export class SessionHost {
         if (!settings.isSelectionValid(task.modelSelection))
           throw new Error("configuration: 模型不可用，请编辑定时任务并重新选择模型");
         const target = task.targetTaskId;
-        if (!target && (!task.projectId || this.project(task.projectId).path !== task.workspacePath))
-          throw new Error("configuration: 项目路径已变更");
+        if (!target) {
+          const expected =
+            task.projectId === null
+              ? automationDirectory(task.automationId)
+              : this.project(task.projectId).path;
+          if (expected !== task.workspacePath) throw new Error("configuration: 项目路径已变更");
+        }
         const sessionId =
           target ?? (await this.createSession(task.projectId, { cwd: task.workspacePath })).id;
         if (target && this.cwd(this.record(target)) !== task.workspacePath)

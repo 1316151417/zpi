@@ -654,6 +654,15 @@ export const RunGroup = memo(function RunGroup({
         autoOpen={previewAutoOpen}
       />
     ) : null;
+  // 工具行保留在工作过程里，结果卡片等整轮回复结束后再跟随正文展示。
+  const resultCards: ReactNode[] = [];
+  if (renderToolResult && run.status !== "running") {
+    for (const block of process) {
+      if (block.type !== "tool" || block.status !== "completed") continue;
+      const content = renderToolResult(block.name, block.output);
+      if (content) resultCards.push(<Fragment key={block.id}>{content}</Fragment>);
+    }
+  }
   const markers = run.compactions ?? [];
   const compacting = markers.some((marker) => marker.status === "running");
   const modelWaiting = !run.preparation && Boolean(run.modelWait || run.apiRetry?.attempt);
@@ -887,12 +896,6 @@ export const RunGroup = memo(function RunGroup({
             )}
           </div>
         )}
-        {renderToolResult &&
-          process.map((block) => {
-            if (block.type !== "tool" || block.status !== "completed") return null;
-            const content = renderToolResult(block.name, block.output);
-            return content && <Fragment key={block.id}>{content}</Fragment>;
-          })}
         {!open && finding && (
           // Search rendered assistant text independently of the work fold, without mounting hidden tools.
           <div hidden data-find-index>
@@ -950,6 +953,7 @@ export const RunGroup = memo(function RunGroup({
           {reply && !placement && renderAssistantText(reply.text)}
           {inlineVisualizations && loading}
           {answer && previews}
+          {resultCards.length > 0 && <div className="tool-result-cards">{resultCards}</div>}
           <ChangedFiles
             run={run}
             sessionId={sessionId}

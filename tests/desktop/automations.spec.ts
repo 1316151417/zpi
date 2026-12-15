@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
-import { chunk, done, fakeServer, send } from "../fake-server.ts";
+import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
@@ -39,7 +39,15 @@ test("scheduled tasks share keep-awake, execute in a project, and link history t
     await expect(byId("automation-switch-toggle")).not.toBeChecked();
     await byId("automation-create-manually").click();
     await expect(byId("automation-form-submit")).toBeDisabled();
-    await expect(byId("automation-project-select")).toBeVisible();
+    const projectSelect = byId("automation-project-select");
+    await expect(projectSelect).toHaveText("project");
+    await projectSelect.click();
+    await page.getByRole("menuitem", { name: "不在项目中工作" }).click();
+    await expect(projectSelect).toHaveText("不在项目中工作");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await projectSelect.press("Enter");
+    await page.getByRole("menuitem", { name: "project", exact: true }).click();
+    await expect(projectSelect).toHaveText("project");
     await expect(button("模型选择")).toBeVisible();
     await expect(button("切换模式")).toHaveCount(0);
     await page.screenshot({ scale: "css", path: "test-results/automations-editor.png" });
@@ -130,11 +138,50 @@ test("scheduled tasks share keep-awake, execute in a project, and link history t
   }
 });
 
+test("create a standalone schedule without any projects and run it outside a project", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-automation-outside-"));
+  const server = await fakeServer((_, response) => {
+    send(response, chunk({ content: "完成日报" }));
+    done(response);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, url: server.url });
+    const page = await app.firstWindow();
+    const byId = (id: string) => page.getByTestId(id);
+    await byId("automations-open").click();
+    await byId("automation-create-manually").click();
+    await expect(byId("automation-project-select")).toHaveText("不在项目中工作");
+    await byId("automation-form-title").fill("无项目日报");
+    await byId("automation-form-prompt").fill("生成日报");
+    await byId("automation-schedule-add").click();
+    await byId("automation-frequency-option-weekdays").click();
+    await byId("automation-form-submit").click();
+    await byId("automation-card").click();
+    await expect(byId("automation-project-select")).toHaveText("不在项目中工作");
+    await expect(byId("automation-project-select")).toBeDisabled();
+    await byId("automation-run-now").click();
+    await page.getByRole("tab", { name: "历史" }).click();
+    await expect(page.getByRole("table")).toContainText("成功", { timeout: 10000 });
+    const result = await page.evaluate(() => window.zpi.automations({ action: "list" }));
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.tasks[0].projectId).toBeNull();
+    expect(result.value.tasks[0].targetTaskId).toBeUndefined();
+  } finally {
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
 test("create from chat, open the schedule card, and run in the original session", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-automation-chat-"));
   const project = join(dir, "project");
   await mkdir(project);
-  const server = await fakeServer((body, response) => {
+  const finish = deferred();
+  const server = await fakeServer(async (body, response) => {
     if (!JSON.stringify(body.messages).includes("call_cron")) {
       send(
         response,
@@ -160,6 +207,7 @@ test("create from chat, open the schedule card, and run in the original session"
           content: JSON.stringify(body.messages).includes("已设置日报") ? "已汇总项目变更" : "已设置日报",
         }),
       );
+      await finish.promise;
       done(response);
     }
   });
@@ -175,8 +223,24 @@ test("create from chat, open the schedule card, and run in the original session"
     const composer = page.getByLabel("消息", { exact: true });
     await expect(composer).toContainText("每个工作日 9 点");
     await composer.press("Enter");
-    await expect(page.locator(".main")).toContainText("已设置日报");
+    await expect(byId("process").locator(".process-text")).toContainText("已设置日报");
+    await expect(byId("cron-create-card")).toHaveCount(0);
+    finish.resolve();
+    await expect(byId("run")).toHaveAttribute("data-status", "completed");
     await expect(byId("cron-create-card")).toContainText("项目日报");
+    const gaps = await byId("run").evaluate((run) => {
+      const bounds = (selector: string) => {
+        const element = run.querySelector(selector);
+        if (!element) throw new Error(`Missing ${selector}`);
+        return element.getBoundingClientRect();
+      };
+      const heading = bounds(".progress-heading");
+      const answer = bounds(".assistant-message-row > .answer");
+      const card = bounds('[data-testid="cron-create-card"]');
+      const actions = bounds(".assistant-message-actions");
+      return [answer.top - heading.bottom, card.top - answer.bottom, actions.top - card.bottom];
+    });
+    expect(gaps).toEqual([20, 24, 24]);
     await page.screenshot({ scale: "css", path: "test-results/automations-chat.png" });
     await byId("cron-create-open").click();
     await expect(byId("automation-form-title")).toHaveValue("项目日报");
@@ -188,6 +252,7 @@ test("create from chat, open the schedule card, and run in the original session"
     await expect(page.locator(".main")).toContainText("已汇总项目变更");
     await expect(byId("cron-create-card")).toBeVisible();
   } finally {
+    finish.resolve();
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
       () => server.close(),

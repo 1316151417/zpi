@@ -1,12 +1,18 @@
 import { ComposerCommandsContext } from "@zpi-dev/ui";
-import { Check, ChevronDown, FolderOpen } from "lucide-react";
+import { Check, ChevronDown, FolderOpen, MessageCircle } from "lucide-react";
 import { useRef, useState } from "react";
 import type { CombinedSelection, ProjectRecord } from "../../shared/bridge.ts";
 import { composerShortcutCommand } from "../composer-shortcuts.ts";
 import { ModelToolbar } from "../SessionToolbar.tsx";
 import { hasRestorableFocus } from "../shortcut-context.ts";
 import { useStore } from "../store.ts";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./controls.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./controls.tsx";
 
 export function AutomationComposer({
   prompt,
@@ -29,12 +35,14 @@ export function AutomationComposer({
   lockedPath?: string;
   selection?: CombinedSelection;
   selectionValid: boolean;
-  onProject: (id: string) => void;
+  onProject: (id: string | null) => void;
   onSelection: (selection: CombinedSelection) => void;
   onSettings: () => void;
 }) {
   const project = projects.find((p) => p.id === projectId);
-  const locked = !!lockedPath || !projects.length;
+  const locked = !!lockedPath;
+  const outsideProject = projectId === null;
+  const outsideLabel = "不在项目中工作";
   const input = useRef<HTMLTextAreaElement>(null);
   const commands = useRef(new Map<string, () => void>());
   const [modelOpen, setModelOpen] = useState(false);
@@ -78,11 +86,11 @@ export function AutomationComposer({
               disabled={locked}
               className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full px-2 text-ui-base font-normal leading-5 text-foreground-subtle hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground"
             >
-              <FolderOpen size={16} />
+              {outsideProject ? <MessageCircle size={16} /> : <FolderOpen size={16} />}
               <span className="max-w-40 truncate">
-                {project?.name ??
-                  (lockedPath && !projectId ? "在项目外工作" : lockedPath?.split("/").pop()) ??
-                  "请先打开一个本地项目"}
+                {outsideProject
+                  ? outsideLabel
+                  : (project?.name ?? lockedPath?.split("/").pop() ?? "请选择项目")}
               </span>
               {!locked && <ChevronDown size={12} />}
             </button>
@@ -95,6 +103,12 @@ export function AutomationComposer({
                 {p.id === projectId && <Check className="ml-auto" size={14} />}
               </DropdownMenuItem>
             ))}
+            {projects.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuItem onSelect={() => onProject(null)}>
+              <MessageCircle size={16} />
+              <span>{outsideLabel}</span>
+              {outsideProject && <Check className="ml-auto" size={14} />}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <ComposerCommandsContext.Provider value={commands.current}>

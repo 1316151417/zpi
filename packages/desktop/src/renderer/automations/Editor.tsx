@@ -86,7 +86,9 @@ export function Editor({
   const [projectId, setProjectId] = useState(
     editing
       ? editing.projectId
-      : (projects.find((p) => p.id === defaultProject)?.id ?? projects[0]?.id ?? null),
+      : defaultProject === null
+        ? null
+        : (projects.find((p) => p.id === defaultProject)?.id ?? projects[0]?.id ?? null),
   );
   const [selection, setSelection] = useState<CombinedSelection | undefined>(() => {
     const saved = editing?.modelSelection ?? settings?.lastSelection ?? undefined;
@@ -111,7 +113,7 @@ export function Editor({
       model.id === selection.modelId &&
       presets.includes(selection.reasoning),
   );
-  const ready = validModel && (editing || projects.some((p) => p.id === projectId));
+  const ready = validModel && (editing || projectId === null || projects.some((p) => p.id === projectId));
   const status = editing ? statusMeta[resolveAutomationStatusKind(editing)] : null;
   const config = useMemo(() => JSON.stringify([projectId, selection, plan]), [projectId, selection, plan]);
   const baseline = useRef({ title, prompt, config });

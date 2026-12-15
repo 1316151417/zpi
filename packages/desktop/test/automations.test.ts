@@ -34,7 +34,7 @@ function fixture(path = ":memory:") {
     result: Promise.resolve({ outcome: "succeeded" as const }),
   }));
   const service = new Automations(path, {
-    project: () => "/project",
+    workspace: () => "/project",
     validSelection: () => true,
     report,
     dispatch,

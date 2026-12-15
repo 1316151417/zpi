@@ -969,7 +969,7 @@ export function App() {
           <AutomationsPage
             ref={automationNav}
             initialId={automationPage}
-            defaultProject={record?.projectId ?? state.projects[0]?.id}
+            defaultProject={record ? record.projectId : state.projects[0]?.id}
             keepAwake={prefs?.keepAwakeWhileRunning ?? false}
             onKeepAwake={(keepAwakeWhileRunning) => updatePrefs({ keepAwakeWhileRunning })}
             onSettings={() => {

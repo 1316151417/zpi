@@ -5,6 +5,34 @@ import { chunk, done, send } from "../../../tests/fake-server.ts";
 import { automationLimit, limitMessage } from "../src/shared/automations.ts";
 import { fixture, run } from "./helpers/context-fixture.ts";
 
+test("standalone schedules outside projects use fresh sessions in a stable directory per schedule", async () => {
+  const f = await fixture();
+  const input = {
+    projectId: null,
+    title: "无项目日报",
+    prompt: "生成日报",
+    cronExpr: "0 9 * * *",
+    modelSelection: { provider: "p", modelId: "plain", reasoning: "none" as const },
+  };
+  const service = f.host.automations;
+  const task = service.save(input);
+  const id = task.automationId;
+  expect(task.targetTaskId).toBeUndefined();
+  expect(task.workspacePath).toBe(join(f.workspace, `automation-${id}`));
+  expect(service.save(input).workspacePath).not.toBe(task.workspacePath);
+  const history = () => service.request({ action: "list", history: id }).runs;
+  for (const count of [1, 2]) {
+    service.request({ action: "run", id });
+    await expect.poll(() => history().filter((r) => r.outcome === "succeeded")).toHaveLength(count);
+  }
+  const sessions = history().map((r) => r.sessionId);
+  expect(new Set(sessions).size).toBe(2);
+  for (const sessionId of sessions) {
+    if (!sessionId) throw new Error("Missing run session");
+    expect(f.host.workspaceInfo(sessionId)).toMatchObject({ projectId: null, cwd: task.workspacePath });
+  }
+});
+
 test("scheduled runs use ordinary tools but cannot create another schedule", async () => {
   const f = await fixture((body, response) => {
     const messages = body.messages as { role: string; tool_call_id?: string }[];

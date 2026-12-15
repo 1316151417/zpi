@@ -25,7 +25,7 @@ export interface AutomationResult {
   error?: string;
 }
 interface Runtime {
-  project(id: string | null): string;
+  workspace(projectId: string | null, automationId: string): string;
   validSelection(model: AutomationInput["modelSelection"]): boolean;
   dispatch(
     task: Automation,
@@ -167,12 +167,13 @@ export class Automations {
       const existing = id ? this.get(id) : undefined;
       if (id !== undefined && !existing) throw new Error("not_found: 未找到该定时任务，可能已被删除");
       if (!existing) this.assertCanCreate();
+      const automationId = existing?.automationId ?? randomUUID();
       const projectId = existing ? existing.projectId : input.projectId;
       const workspacePath =
-        existing?.workspacePath ?? binding?.workspacePath ?? this.runtime.project(projectId);
+        existing?.workspacePath ?? binding?.workspacePath ?? this.runtime.workspace(projectId, automationId);
       const task: Automation = {
         ...(existing ?? {
-          automationId: randomUUID(),
+          automationId,
           projectId,
           workspacePath,
           createdAt: now,
