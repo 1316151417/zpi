@@ -8,6 +8,7 @@ import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { expectCenteredDialog } from "../helpers/dialog-layout.ts";
 import { expect, test } from "../helpers/test.ts";
 
 test("tables use theme borders and support Markdown copy, CSV, preview and horizontal scrolling; prose and image previews remain interactive", async () => {
@@ -16,7 +17,7 @@ test("tables use theme borders and support Markdown copy, CSV, preview and horiz
   const project = join(dir, "project");
   await mkdir(project);
   const svg =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="176"><!-- 图片预览 --><rect width="240" height="176" fill="#4c8ee8"/><circle cx="120" cy="88" r="48" fill="white"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="352" viewBox="0 0 240 176"><!-- 图片预览 --><rect width="100%" height="100%" fill="#4c8ee8"/><circle cx="120" cy="88" r="48" fill="white"/></svg>';
   await writeFile(join(project, "image.svg"), svg);
   const images = createServer((req, response) => {
     if (req.url === "/image.svg") response.setHeader("content-type", "image/svg+xml").end(svg);
@@ -120,7 +121,7 @@ test("tables use theme borders and support Markdown copy, CSV, preview and horiz
     const opener = table.getByRole("button", { name: "预览表格", exact: true });
     await opener.click();
     const dialog = page.getByRole("dialog", { name: "表格预览", exact: true });
-    await expect(dialog).toBeVisible();
+    await expectCenteredDialog(dialog);
     await expect(dialog.locator("tbody tr")).toHaveCount(4);
     expect(
       await dialog
@@ -165,7 +166,10 @@ test("tables use theme borders and support Markdown copy, CSV, preview and horiz
     await expect(page.getByRole("button", { name: "图片无法显示" })).toBeDisabled();
     await gallery.getByRole("button", { name: "打开图片预览" }).first().click();
     const imagePreview = page.getByRole("dialog", { name: "图片预览", exact: true });
-    await expect(imagePreview).toBeVisible();
+    await expectCenteredDialog(imagePreview);
+    await expect
+      .poll(async () => (await imagePreview.locator(".markdown-image-canvas img").boundingBox())?.height)
+      .toBeGreaterThan(176);
     await expect(imagePreview).toContainText("1 / 2");
     await imagePreview.getByRole("button", { name: "下一张图片" }).click();
     await expect(imagePreview).toContainText("2 / 2");

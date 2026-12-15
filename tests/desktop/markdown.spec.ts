@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { expectCenteredDialog } from "../helpers/dialog-layout.ts";
 import { expect, test } from "../helpers/test.ts";
 
 test("Markdown lists in main and auxiliary chats add 6px only between items", async () => {
@@ -107,7 +108,8 @@ test("streaming code, formulas and Mermaid follow both themes; IPC copy reports 
     send(
       r,
       chunk({
-        content: "```\n\n$$\nx^2 + y^2 = z^2\n$$\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n",
+        content:
+          "```\n\n$$\nx^2 + y^2 = z^2\n$$\n\n```mermaid\nflowchart TD\n  A[输入文本] --> B[Tokenizer 分词] --> C[Embedding 向量化] --> D --> E\n  subgraph block[Transformer Block × N]\n  E[Block 输入] --> F --> G --> H --> I --> J --> K --> L[End]\n  end\n",
       }),
     );
     await second.promise;
@@ -167,6 +169,54 @@ test("streaming code, formulas and Mermaid follow both themes; IPC copy reports 
     await expect(
       page.locator('[data-streamdown="mermaid-block"] svg[aria-roledescription="flowchart-v2"]'),
     ).toBeVisible();
+    const expectLabelsToFit = async (selector: string) => {
+      const labels = page
+        .locator(selector)
+        .locator(".node, .cluster")
+        .filter({ hasText: /Tokenizer 分词|Transformer Block × N/ });
+      await expect(labels).toHaveCount(2);
+      await expect(labels.locator("foreignObject")).toHaveCount(0);
+      const clipped = await labels.evaluateAll((elements) =>
+        elements
+          .filter((el) => {
+            const box = el.querySelector("rect")?.getBoundingClientRect();
+            const text = el.querySelector("text")?.getBoundingClientRect();
+            return !box || !text || text.left < box.left || text.right > box.right;
+          })
+          .map((el) => el.textContent),
+      );
+      expect(clipped).toEqual([]);
+    };
+    await expectLabelsToFit(".mermaid-diagram");
+    await page.getByRole("button", { name: "放大图表" }).click();
+    const preview = page.getByRole("dialog", { name: "图表预览" });
+    await expectCenteredDialog(preview);
+    await expectLabelsToFit(".mermaid-preview");
+    const viewport = preview.locator(".mermaid-viewport");
+    const bounds = await viewport.boundingBox();
+    const drawing = viewport.locator("svg > g").first();
+    const graph = await drawing.boundingBox();
+    if (!bounds || !graph) throw new Error("Missing Mermaid preview bounds");
+    expect(graph.y).toBeGreaterThanOrEqual(bounds.y);
+    expect(graph.y + graph.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+    expect(Math.abs(graph.x + graph.width / 2 - bounds.x - bounds.width / 2)).toBeLessThan(2);
+    const zoom = preview.getByLabel("缩放比例");
+    await zoom.selectOption("reset");
+    await expectLabelsToFit(".mermaid-preview");
+    await expect.poll(async () => (await drawing.boundingBox())?.height).toBeGreaterThan(bounds.height);
+    await preview.getByRole("button", { name: "放大", exact: true }).click();
+    await expect(zoom.locator("option:checked")).toHaveText("118%");
+    const beforeDrag = await drawing.boundingBox();
+    if (!beforeDrag) throw new Error("Missing zoomed diagram");
+    await page.mouse.move(bounds.x + 80, bounds.y + 80);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 120, bounds.y + 100);
+    await page.mouse.up();
+    await expect.poll(async () => (await drawing.boundingBox())?.x).toBeCloseTo(beforeDrag.x + 40, 0);
+    await zoom.selectOption("fit");
+    await expect.poll(async () => (await drawing.boundingBox())?.height).toBeCloseTo(graph.height, 0);
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeHidden();
     const keyword = code
       .locator("code span")
       .filter({ hasText: /^const$/ })

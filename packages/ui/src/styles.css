@@ -1094,8 +1094,9 @@ small {
   color: var(--color-error);
 }
 .queue-confirmation {
-  width: min(520px, calc(100vw - 32px));
-  padding: 24px;
+  margin: auto;
+  width: min(576px, calc(100vw - 32px));
+  padding: clamp(24px, 5vw, 32px);
   color: var(--color-text);
   background: var(--color-surface);
   border: 1px solid var(--color-border);
@@ -1104,6 +1105,12 @@ small {
 }
 .queue-confirmation::backdrop {
   background: rgb(0 0 0 / 25%);
+}
+.queue-confirmation-close {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  padding: 4px;
 }
 .queue-confirmation h3 {
   margin: 0 0 12px;
@@ -1999,7 +2006,7 @@ small {
   padding: 0;
   overflow: hidden;
 }
-.image-chip img {
+.image-chip > :where(button) > img {
   object-fit: cover;
   width: 48px;
   height: 48px;
@@ -2083,31 +2090,6 @@ small {
 .file-attachment:hover .chip-remove,
 .chip-remove:focus-visible {
   opacity: 1;
-}
-.image-lightbox {
-  z-index: 150;
-  color: #fff;
-  background: #000c;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  gap: 10px;
-  display: flex;
-  position: fixed;
-  inset: 0;
-}
-.image-lightbox img {
-  object-fit: contain;
-  width: auto;
-  max-width: 90vw;
-  height: auto;
-  max-height: 80vh;
-}
-.image-lightbox button {
-  color: #fff;
-  position: absolute;
-  top: 20px;
-  right: 20px;
 }
 .diff-added {
   color: var(--color-diff-added);
@@ -2193,14 +2175,6 @@ small {
   text-align: left;
 }
 
-.image-lightbox {
-  width: 100vw;
-  max-width: none;
-  height: 100vh;
-  max-height: none;
-  margin: 0;
-  border: 0;
-}
 .settings-tabs {
   flex-direction: column;
   border-bottom: 0;
@@ -2984,14 +2958,28 @@ button.inline-mention,
   font-size: var(--text-body);
   font-weight: 600;
 }
-.markdown-preview header p {
-  margin: 4px 0 0;
-  font-size: var(--text-small);
-  color: var(--color-text-muted);
+.markdown-table-preview[open] {
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: min(640px, calc(100vw - 128px));
+  max-width: calc(100vw - 128px);
+  overflow: hidden;
+}
+@media (min-width: 1024px) {
+  .markdown-table-preview[open] {
+    min-width: 720px;
+  }
+}
+@media (width < 640px) {
+  .markdown-table-preview[open] {
+    min-width: 0;
+    max-width: calc(100vw - 32px);
+  }
 }
 .markdown-table-preview-scroll {
   background: var(--color-bg);
-  max-height: calc(100vh - 230px);
+  min-height: 0;
   overflow: auto;
   border: 1px solid var(--color-border);
   border-radius: 12px;
@@ -3046,21 +3034,67 @@ button.inline-mention,
   max-width: 100%;
   height: 176px;
 }
-.markdown-image-gallery img {
+.markdown-image-gallery :where(.markdown-image-trigger) img {
   height: 176px;
   max-height: 176px;
   width: auto;
   object-fit: cover;
 }
+.markdown-image-preview[open] {
+  --image-inset: 32px;
+  width: calc(100vw - var(--image-inset));
+  height: calc(100dvh - var(--image-inset));
+  max-height: none;
+  max-width: none;
+  border: 0;
+  padding: 40px;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+@media (width < 640px) {
+  .markdown-image-preview[open] {
+    --image-inset: 16px;
+  }
+}
+.markdown-image-preview::backdrop {
+  background: #000a;
+}
+.markdown-image-preview > header {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 1;
+  margin: 0;
+}
+.markdown-image-preview header button,
 .markdown-image-preview-toolbar {
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+}
+.markdown-image-preview-toolbar {
+  position: absolute;
+  z-index: 1;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  margin-bottom: 12px;
+}
+.image-preview-caption {
+  max-width: min(35vw, 320px);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .markdown-image-canvas {
-  height: min(640px, calc(100vh - 280px));
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3105,9 +3139,9 @@ button.inline-mention,
   padding-block: 6px;
 }
 .answer .zpi-mermaid {
-  background: var(--color-surface);
+  background: transparent;
   border: 0;
-  border-radius: var(--radius-panel);
+  border-radius: 0;
   content-visibility: auto;
   contain-intrinsic-size: auto 200px;
 }
@@ -3131,6 +3165,8 @@ button.inline-mention,
   background: var(--color-surface-muted);
 }
 .mermaid-scroll {
+  /* Mermaid measures labels outside .markdown-body before fixing their SVG bounds. */
+  letter-spacing: normal;
   min-height: 112px;
   max-height: 420px;
   overflow: auto;
@@ -3141,11 +3177,11 @@ button.inline-mention,
   align-items: center;
   justify-content: center;
   min-height: 112px;
-  min-width: max-content;
+  min-width: 0;
 }
 .mermaid-diagram svg {
   display: block;
-  max-width: none;
+  max-width: 100%;
   height: auto;
 }
 .mermaid-source {
@@ -3153,20 +3189,69 @@ button.inline-mention,
   font-size: var(--text-small);
   color: var(--color-text-muted);
 }
-.mermaid-preview {
-  width: min(92vw, 1400px);
-  max-height: 90vh;
+.mermaid-preview[open] {
+  display: flex;
+  flex-direction: column;
+  width: 90vw;
+  height: 86vh;
+  max-width: none;
+  max-height: none;
+  margin: auto;
   padding: 0;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-panel);
+  border-radius: 16px;
+  overflow: hidden;
   color: var(--color-text);
   background: var(--color-surface);
+  letter-spacing: normal;
+  -webkit-app-region: no-drag;
 }
 .mermaid-preview::backdrop {
-  background: rgb(0 0 0 / 25%);
+  background: #0005;
 }
-.mermaid-preview .mermaid-scroll {
-  max-height: calc(90vh - 36px);
+.mermaid-preview .mermaid-toolbar {
+  flex: none;
+  height: 48px;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-border);
+}
+.mermaid-toolbar > span {
+  margin-right: auto;
+}
+.mermaid-toolbar select {
+  width: 72px;
+  padding: 4px;
+  color: inherit;
+  font-family: var(--font-code);
+  cursor: pointer;
+}
+.mermaid-viewport {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+}
+.mermaid-viewport:active {
+  cursor: grabbing;
+}
+.mermaid-viewport > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+  user-select: none;
+}
+.mermaid-viewport svg {
+  display: block;
+}
+@media (width < 640px) {
+  .mermaid-preview[open] {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+  }
 }
 
 .answer .mermaid-pending {

@@ -3025,11 +3025,21 @@ export function ChatComposer({
       {queueConfirmation && (
         <dialog
           className="queue-confirmation"
+          aria-label="发送消息？"
           ref={(element) => {
             if (element && !element.open) element.showModal();
           }}
           onCancel={() => setQueueConfirmation(false)}
         >
+          <button
+            className="queue-confirmation-close"
+            type="button"
+            aria-label="关闭"
+            disabled={submitting}
+            onClick={() => setQueueConfirmation(false)}
+          >
+            <X size={20} />
+          </button>
           <h3>发送消息？</h3>
           <p>你即将发送一条消息。要清除之前已排队的 {queue?.items.length ?? 0} 条消息吗？</p>
           <div>

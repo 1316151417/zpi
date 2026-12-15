@@ -1,9 +1,10 @@
 // Rendering queue, palette normalization and base theme adapted from ZCode 872ad960.
-// Apache-2.0; desktop labels and theme tokens adapted for ZPI. See licenses/third-party-notices.txt.
+// Apache-2.0; desktop labels and theme tokens adapted for ZPI. SVG labels and preview follow ZCode 82a618d4. See packages/desktop/NOTICE.
 import { createMermaidPlugin, type MermaidConfig } from "@streamdown/mermaid";
-import { Maximize2, X } from "lucide-react";
+import { Maximize2 } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useState } from "react";
 import { useAppearance } from "../appearance.ts";
+import { DiagramPreviewDialog } from "./DiagramPreviewDialog.tsx";
 import { getCurrentMermaidDocumentVisibility, resolveMermaidAutoRenderDecision } from "./mermaid-budget.ts";
 
 const mermaidPlugin = createMermaidPlugin();
@@ -112,7 +113,12 @@ function createMermaidConfig(resolvedTheme: "light" | "dark", fontSize: string):
   const border = resolveCssColor("--color-border", resolvedTheme === "dark" ? "#3f3f46" : "#d4d4d8");
 
   return {
-    fontFamily: "ui-sans-serif, system-ui, sans-serif",
+    fontFamily:
+      typeof document !== "undefined" && document.documentElement
+        ? getComputedStyle(document.documentElement).getPropertyValue("--font-body").trim() ||
+          "ui-sans-serif, system-ui, sans-serif"
+        : "ui-sans-serif, system-ui, sans-serif",
+    htmlLabels: false,
     securityLevel: "strict",
     startOnLoad: false,
     suppressErrorRendering: true,
@@ -122,9 +128,13 @@ function createMermaidConfig(resolvedTheme: "light" | "dark", fontSize: string):
       actorBkg: background,
       actorBorder: border,
       actorTextColor: text,
-      background,
+      background: "transparent",
+      clusterBkg: surface,
+      clusterBorder: border,
+      edgeLabelBackground: background,
+      nodeTextColor: text,
       lineColor: subtleText,
-      mainBkg: background,
+      mainBkg: surface,
       nodeBorder: border,
       noteBkgColor: accent,
       noteTextColor: text,
@@ -141,15 +151,14 @@ function createMermaidConfig(resolvedTheme: "light" | "dark", fontSize: string):
       tertiaryTextColor: text,
       textColor: text,
     },
+    themeCSS: `
+      .node text, .edgeLabel text { font-weight: 500; }
+      .node rect.basic:not([rx]) { rx: var(--radius-control); ry: var(--radius-control); }
+      .edgeLabel rect { opacity: 1; rx: var(--radius-nested); ry: var(--radius-nested); }
+      .edge-thickness-normal { stroke-width: 1px; }
+      .flowchart-link { stroke-linecap: round; stroke-linejoin: round; }
+    `,
   };
-}
-
-function sizeInlineDiagram(element: HTMLDivElement | null) {
-  const svg = element?.querySelector("svg");
-  const width = svg?.viewBox.baseVal.width ?? 0;
-  // Preserve natural diagram size in the scroll container. Percentage-width
-  // SVGs otherwise shrink wide graphs under the desktop's flex layout.
-  if (svg && Number.isFinite(width) && width > 0) svg.style.width = `${width}px`;
 }
 
 export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string }) {
@@ -176,12 +185,13 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
   );
   useEffect(() => {
     let cancelled = false;
-    setPreview(false);
     if (!trimmedCode || !decision.shouldRender) {
+      setPreview(false);
       setRenderState({ status: "plaintext" });
       return;
     }
-    setRenderState({ status: "loading" });
+    // Keep the open preview mounted while a new theme or font size renders.
+    setRenderState((previous) => ({ status: "loading", svg: previous.svg }));
     const renderId = `zpi-mermaid-${renderIdPrefix}-${hashMermaidCode(`${dark}:${trimmedCode}`)}`;
     void enqueueMermaidRender(async () => {
       if (cancelled) return undefined;
@@ -191,7 +201,10 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
         if (!cancelled && result) setRenderState({ status: "ready", svg: result.svg });
       })
       .catch(() => {
-        if (!cancelled) setRenderState({ status: "plaintext" });
+        if (!cancelled) {
+          setPreview(false);
+          setRenderState({ status: "plaintext" });
+        }
       });
     return () => {
       cancelled = true;
@@ -228,7 +241,6 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
             role="img"
             aria-label="Mermaid 图表"
             className="mermaid-diagram"
-            ref={sizeInlineDiagram}
             // biome-ignore lint/security/noDangerouslySetInnerHtml: Mermaid strict mode sanitizes the generated SVG with DOMPurify.
             dangerouslySetInnerHTML={{ __html: renderState.svg ?? "" }}
             onDoubleClick={() => setPreview(true)}
@@ -236,29 +248,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
         )}
       </div>
       {preview && renderState.svg && (
-        <dialog
-          className="mermaid-preview"
-          aria-label="图表预览"
-          ref={(el) => {
-            if (el && !el.open) el.showModal();
-          }}
-          onCancel={() => setPreview(false)}
-        >
-          <div className="mermaid-toolbar">
-            <span>图表预览</span>
-            <button type="button" aria-label="关闭图表预览" onClick={() => setPreview(false)}>
-              <X size={18} />
-            </button>
-          </div>
-          <div className="mermaid-scroll">
-            <div
-              role="img"
-              aria-label="Mermaid 图表预览"
-              // biome-ignore lint/security/noDangerouslySetInnerHtml: This is the same strict-mode sanitized SVG as the inline diagram.
-              dangerouslySetInnerHTML={{ __html: renderState.svg }}
-            />
-          </div>
-        </dialog>
+        <DiagramPreviewDialog svg={renderState.svg} onClose={() => setPreview(false)} />
       )}
     </div>
   );

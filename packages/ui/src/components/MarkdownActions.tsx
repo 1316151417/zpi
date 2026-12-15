@@ -64,13 +64,13 @@ export function MarkdownCopy({
 
 export function MarkdownPreview({
   title,
-  description,
+  hideTitle = false,
   children,
   onClose,
   className = "",
 }: {
   title: string;
-  description?: string;
+  hideTitle?: boolean;
   children: ReactNode;
   onClose: () => void;
   className?: string;
@@ -89,16 +89,16 @@ export function MarkdownPreview({
       className={`markdown-preview ${className}`}
       data-find-ignore
       aria-label={title}
+      onPointerDown={(event) => {
+        if (event.button === 0 && event.target === event.currentTarget) onClose();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
       }}
     >
       <header>
-        <div>
-          <h2>{title}</h2>
-          {description && <p>{description}</p>}
-        </div>
+        {!hideTitle && <h2>{title}</h2>}
         <button type="button" className="markdown-action" aria-label={`关闭${title}`} onClick={onClose}>
           <X size={16} />
         </button>

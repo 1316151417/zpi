@@ -1,10 +1,11 @@
-import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, ImageOff, Minus, Plus } from "lucide-react";
+import { Image as ImageIcon, ImageOff } from "lucide-react";
 import type { ComponentProps } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ExtraProps } from "streamdown";
 import { resolveLinkTarget } from "../link-target.ts";
 import { endImageDrag, startImageDrag } from "./attachment-drag.ts";
-import { MarkdownPreview, useMarkdown } from "./MarkdownActions.tsx";
+import { ImagePreviewDialog } from "./ImagePreviewDialog.tsx";
+import { useMarkdown } from "./MarkdownActions.tsx";
 
 export function MarkdownImage({ src, alt = "图片预览", node }: ComponentProps<"img"> & ExtraProps) {
   const { onImage, onDownloadImage, workspace } = useMarkdown();
@@ -16,10 +17,6 @@ export function MarkdownImage({ src, alt = "图片预览", node }: ComponentProp
   const [local, setLocal] = useState<{ path: string; src?: string; failed?: boolean }>();
   const [status, setStatus] = useState<{ src: string; failed?: boolean }>();
   const [preview, setPreview] = useState<{ items: { src: string; alt: string }[]; index: number }>();
-  const [downloadError, setDownloadError] = useState("");
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const pointer = useRef<{ x: number; y: number; pan: typeof pan } | undefined>(undefined);
   useEffect(() => {
     if (!path || !onImage) return;
     let active = true;
@@ -48,12 +45,6 @@ export function MarkdownImage({ src, alt = "图片预览", node }: ComponentProp
       (status?.src === display && status?.failed),
   );
   const loaded = Boolean(display && status?.src === display && !status?.failed);
-  const change = (index: number) => {
-    setPreview((old) => (old ? { ...old, index } : old));
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-    setDownloadError("");
-  };
   if (!target) return null;
   return (
     <>
@@ -98,121 +89,13 @@ export function MarkdownImage({ src, alt = "图片预览", node }: ComponentProp
           />
         )}
       </button>
-      {preview?.items[preview.index] && (
-        <MarkdownPreview
-          title="图片预览"
-          className="markdown-image-preview"
-          onClose={() => {
-            setPreview(undefined);
-            setDownloadError("");
-            setZoom(1);
-            setPan({ x: 0, y: 0 });
-          }}
-        >
-          <div className="markdown-image-preview-toolbar">
-            <button
-              type="button"
-              className="markdown-action"
-              aria-label="上一张图片"
-              disabled={preview.index === 0}
-              onClick={() => change(preview.index - 1)}
-            >
-              <ChevronLeft size={16} />
-            </button>
-            <span>
-              {preview.index + 1} / {preview.items.length}
-            </span>
-            <button
-              type="button"
-              className="markdown-action"
-              aria-label="下一张图片"
-              disabled={preview.index === preview.items.length - 1}
-              onClick={() => change(preview.index + 1)}
-            >
-              <ChevronRight size={16} />
-            </button>
-            <button
-              type="button"
-              className="markdown-action"
-              aria-label="缩小"
-              disabled={zoom <= 0.25}
-              onClick={() => {
-                setZoom((value) => Math.max(0.25, value - 0.25));
-                setPan({ x: 0, y: 0 });
-              }}
-            >
-              <Minus size={16} />
-            </button>
-            <button
-              type="button"
-              className="markdown-action"
-              aria-label="放大"
-              disabled={zoom >= 4}
-              onClick={() => setZoom((value) => Math.min(4, value + 0.25))}
-            >
-              <Plus size={16} />
-            </button>
-            <a
-              className="markdown-action"
-              aria-label="下载图片"
-              title="下载图片"
-              href={preview.items[preview.index].src}
-              download={alt || "image"}
-              onClick={async (event) => {
-                if (!onDownloadImage) return;
-                event.preventDefault();
-                setDownloadError("");
-                try {
-                  await onDownloadImage(preview.items[preview.index].src);
-                } catch {
-                  setDownloadError("图片下载失败，请重试");
-                }
-              }}
-            >
-              <Download size={16} />
-            </a>
-          </div>
-          {downloadError && (
-            <p role="alert" className="run-error">
-              {downloadError}
-            </p>
-          )}
-          <div
-            className="markdown-image-canvas"
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              event.currentTarget.setPointerCapture(event.pointerId);
-              pointer.current = { x: event.clientX, y: event.clientY, pan };
-            }}
-            onPointerMove={(event) => {
-              const start = pointer.current;
-              const canvas = event.currentTarget;
-              const image = canvas.querySelector("img");
-              if (start && image) {
-                const maxX = Math.max(0, (image.clientWidth * zoom - canvas.clientWidth) / 2);
-                const maxY = Math.max(0, (image.clientHeight * zoom - canvas.clientHeight) / 2);
-                setPan({
-                  x: Math.max(-maxX, Math.min(maxX, start.pan.x + event.clientX - start.x)),
-                  y: Math.max(-maxY, Math.min(maxY, start.pan.y + event.clientY - start.y)),
-                });
-              }
-            }}
-            onPointerUp={() => {
-              pointer.current = undefined;
-            }}
-            onPointerCancel={() => {
-              pointer.current = undefined;
-            }}
-          >
-            <img
-              src={preview.items[preview.index].src}
-              alt={preview.items[preview.index].alt}
-              draggable={false}
-              data-zpi-copy-image=""
-              style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
-            />
-          </div>
-        </MarkdownPreview>
+      {preview && (
+        <ImagePreviewDialog
+          items={preview.items}
+          initialIndex={preview.index}
+          onDownloadImage={onDownloadImage}
+          onClose={() => setPreview(undefined)}
+        />
       )}
     </>
   );

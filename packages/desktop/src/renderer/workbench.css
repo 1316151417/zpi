@@ -152,6 +152,13 @@
   pointer-events: none;
   z-index: 30;
 }
+.mac-desktop .markdown-image-preview > header {
+  top: 48px;
+}
+.shell:not(.mac-desktop) .markdown-image-preview > header {
+  top: calc(env(titlebar-area-height, 48px) + 8px);
+  right: 24px;
+}
 .mac-desktop .desktop-top-controls {
   padding-left: 96px;
 }

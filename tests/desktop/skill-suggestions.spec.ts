@@ -182,7 +182,8 @@ test("skills preserve names beside long descriptions and match ZCode icons, sear
     expect(await page.locator(".composer").boundingBox()).toEqual(dock);
     await editor.press("ArrowDown");
     await expect(panel.getByRole("option").first()).toBeInViewport();
-    await editor.fill("$grwdoc");
+    // Include the hyphen so the bundled visualize description cannot also match the subsequence.
+    await editor.fill("$gr-wdoc");
     await expect(panel.locator("strong")).toHaveText("grill-with-docs");
     await editor.fill("$只读查库");
     await expect(panel.locator("strong")).toHaveText("ke-db");

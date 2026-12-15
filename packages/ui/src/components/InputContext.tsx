@@ -11,6 +11,7 @@ import type { FileLocation } from "../link-target.ts";
 import { draftReferenceWarningPrefix, userErrorMessage } from "../user-error.ts";
 import { endImageDrag, startImageDrag } from "./attachment-drag.ts";
 import { EditorHistory } from "./editor-history.ts";
+import { ImagePreviewDialog } from "./ImagePreviewDialog.tsx";
 import { FileIcon } from "./Reference.tsx";
 export interface ComposerDraft {
   selections?: ConversationSelection[];
@@ -272,40 +273,12 @@ export function ImagePreview({
         </button>
       )}
       {expanded && (
-        <dialog
-          ref={(element) => {
-            if (element && !element.open) element.showModal();
-          }}
-          className="image-lightbox"
-          aria-label="图片预览"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setExpanded(false);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setExpanded(false);
-            }
-          }}
-          onCancel={(event) => {
-            event.preventDefault();
-            setExpanded(false);
-          }}
-        >
-          <button
-            type="button"
-            ref={(element) => element?.focus()}
-            aria-label="关闭图片预览"
-            onClick={() => setExpanded(false)}
-          >
-            <X size={20} />
-          </button>
-          {src && <img src={src} alt={image.name} data-zpi-copy-image="" />}
-          <span>
-            {image.name}
-            {error}
-          </span>
-        </dialog>
+        <ImagePreviewDialog
+          caption={image.name}
+          items={[{ src, alt: image.name }]}
+          error={error}
+          onClose={() => setExpanded(false)}
+        />
       )}
     </div>
   );

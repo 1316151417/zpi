@@ -6,6 +6,7 @@ import type { Notification } from "electron";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { toggleSetting } from "../helpers/settings-toggle.ts";
 import { expect, test } from "../helpers/test.ts";
 
 // Exercise real Electron -> preload -> renderer delivery, intercepting only OS display.
@@ -293,12 +294,12 @@ test("ZCode notification settings, disabled sound state and independent preferen
     await expect(track).toHaveCSS("width", "32px");
     await expect(track).toHaveCSS("height", "18px");
     await page.screenshot({ path: "test-results/task-notifications-settings-light.png" });
-    await master.uncheck();
+    await toggleSetting(master, false);
     await expect(sound).toBeDisabled();
     await expect(sound).toBeChecked();
-    await master.check();
-    await sound.uncheck();
-    await master.uncheck();
+    await toggleSetting(master, true);
+    await toggleSetting(sound, false);
+    await toggleSetting(master, false);
     await expect(sound).not.toBeChecked();
     await app.close();
     app = await launchDesktop({ dir, url: "" });
@@ -308,7 +309,7 @@ test("ZCode notification settings, disabled sound state and independent preferen
     await expect(page.getByRole("switch", { name: "任务通知" })).not.toBeChecked();
     await expect(page.getByRole("switch", { name: "通知声音" })).toBeDisabled();
     await expect(page.getByRole("switch", { name: "通知声音" })).not.toBeChecked();
-    await page.getByRole("switch", { name: "任务通知" }).check();
+    await toggleSetting(page.getByRole("switch", { name: "任务通知" }), true);
     await expect(page.getByRole("switch", { name: "通知声音" })).toBeEnabled();
     await expect(page.getByRole("switch", { name: "通知声音" })).not.toBeChecked();
     await page.getByRole("button", { name: "界面设置", exact: true }).click();

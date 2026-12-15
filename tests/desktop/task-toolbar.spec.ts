@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { toggleSetting } from "../helpers/settings-toggle.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
 
@@ -23,7 +24,7 @@ test("uses the project sidebar and preserves searchable history", async () => {
     await page.getByRole("button", { name: "界面设置", exact: true }).click();
     const toggle = page.getByRole("checkbox", { name: "显示搜索按钮", exact: true });
     await expect(toggle).not.toBeChecked();
-    await toggle.check();
+    await toggleSetting(toggle, true);
     await page.getByLabel("关闭设置").click();
     await expect(search).toBeVisible();
     for (const organizeBy of ["grouped", "chronological"]) {
@@ -51,7 +52,7 @@ test("uses the project sidebar and preserves searchable history", async () => {
     await expect(search).toBeFocused();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "界面设置", exact: true }).click();
-    await toggle.uncheck();
+    await toggleSetting(toggle, false);
     await page.getByLabel("关闭设置").click();
     await expect(search).toHaveCount(0);
     await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+k`);

@@ -7,6 +7,7 @@ import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { expectCenteredDialog } from "../helpers/dialog-layout.ts";
 import { expect, test } from "../helpers/test.ts";
 
 type ImageMenu = {
@@ -136,6 +137,8 @@ test("message context menus copy a complete link and target the displayed image 
     const userImage = run.locator(".message-images").getByRole("img", { name: "attachment.png" });
     await copyImage(userImage);
     await userImage.click();
+    await expectCenteredDialog(preview);
+    await expect(preview.getByRole("button", { name: "关闭图片预览" })).toBeInViewport();
     await copyImage(preview.getByRole("img", { name: "attachment.png" }));
   } finally {
     await runCleanup([

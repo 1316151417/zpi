@@ -6,6 +6,7 @@ import type { ElectronApplication } from "@playwright/test";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { toggleSetting } from "../helpers/settings-toggle.ts";
 import { expect, test } from "../helpers/test.ts";
 
 test("fits cumulative metrics below the composer without changing the bottom height in all layouts", async () => {
@@ -53,7 +54,7 @@ test("fits cumulative metrics below the composer without changing the bottom hei
     await openAppearance();
     const toggle = settings.getByRole("checkbox", { name: "显示耗时与用量", exact: true });
     await expect(toggle).not.toBeChecked();
-    await toggle.check();
+    await toggleSetting(toggle, true);
     await settings.getByLabel("关闭设置").click();
     await expect(indicator).toHaveCount(0);
 
@@ -113,12 +114,12 @@ test("fits cumulative metrics below the composer without changing the bottom hei
       await openAppearance();
       await settings.getByRole("combobox", { name: "界面主题", exact: true }).click();
       await page.getByRole("option", { name: theme, exact: true }).click();
-      await toggle.uncheck();
+      await toggleSetting(toggle, false);
       await settings.getByLabel("关闭设置").click();
       await expect(indicator).toHaveCount(0);
       const withoutMetrics = await composer.boundingBox();
       await openAppearance();
-      await toggle.check();
+      await toggleSetting(toggle, true);
       await settings.getByLabel("关闭设置").click();
       await expect(indicator).toBeVisible();
       expect(await composer.boundingBox()).toEqual(withoutMetrics);
@@ -168,11 +169,11 @@ test("fits cumulative metrics below the composer without changing the bottom hei
       await editor.fill("");
     }
     await openAppearance();
-    await toggle.uncheck();
+    await toggleSetting(toggle, false);
     await settings.getByLabel("关闭设置").click();
     await expect(indicator).toHaveCount(0);
     await openAppearance();
-    await toggle.check();
+    await toggleSetting(toggle, true);
     await settings.getByLabel("关闭设置").click();
     await expect(indicator).toHaveText(live);
     await editor.fill("重新统计");

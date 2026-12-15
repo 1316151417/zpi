@@ -229,10 +229,24 @@ async function withWorkspace(
       await expect(editor(page)).toBeFocused();
       await editor(page).fill(title);
       await editor(page).press("Enter");
-      await expect(page.getByTestId("run").filter({ hasText: title })).toHaveAttribute(
-        "data-status",
-        "completed",
-      );
+      // A background notification can virtualize the original turn before the next DOM poll.
+      const id = await page
+        .getByTestId("session-row")
+        .filter({ hasText: title })
+        .getAttribute("data-session-id");
+      if (!id) throw new Error(`Missing session for ${title}`);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            async ({ id, title }) => {
+              const snapshot = await window.zpi.getSessionSnapshot(id);
+              return snapshot.ok && snapshot.value.view.runs.find((run) => run.userMessage === title)?.status;
+            },
+            { id, title },
+          ),
+        )
+        .toBe("completed");
+      await expect(page.getByTestId("run").last()).toHaveAttribute("data-status", "completed");
       await editor(page).fill("Keep this draft visible");
     }
     await expectPainted(page);

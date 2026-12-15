@@ -8,6 +8,7 @@ import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { clipboardText, select } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
+import { expectCenteredDialog } from "../helpers/dialog-layout.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
 
@@ -338,6 +339,7 @@ test("queued messages reorder, edit, delete, send immediately and persist throug
     await editor.press("Enter");
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("要清除之前已排队的 1 条消息吗？");
+    await expectCenteredDialog(dialog);
     await dialog.getByRole("button", { name: "清空队列", exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId("queue-item")).toHaveCount(0);

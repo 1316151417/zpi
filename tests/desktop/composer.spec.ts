@@ -723,7 +723,8 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       "/中文读杠",
       "/tmp/missing",
       "$100",
-      "$missing",
+      // "missing" matches the bundled visualize description via fuzzy subsequence search.
+      "$zzznomatchqvxyz",
       "$中文",
       "@zzznomatchqvxyz",
       "@someone@example.com",

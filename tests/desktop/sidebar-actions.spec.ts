@@ -7,6 +7,7 @@ import { runCleanup } from "../helpers/cleanup.ts";
 import { addProjectDraft } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expectZCodeSystemFont } from "../helpers/rendered-fonts.ts";
+import { toggleSetting } from "../helpers/settings-toggle.ts";
 import { expect, test } from "../helpers/test.ts";
 import { seedHistory } from "../history-fixture.ts";
 
@@ -530,7 +531,7 @@ test("task controls follow native hover even when React misses mouseleave, and r
     const chatOptions = settings.locator(".settings-group").filter({ hasText: "显示任务更新时间" });
     await expect(chatOptions.locator(".settings-label strong")).toHaveText(labels);
     await expect(chatOptions.locator("input:checked")).toHaveCount(0);
-    await toggle.check();
+    await toggleSetting(toggle, true);
     await settings.getByLabel("关闭设置").click();
     await editor.hover();
     await expect(time).toBeVisible();
@@ -566,7 +567,7 @@ test("task controls follow native hover even when React misses mouseleave, and r
     await expect(archive).toBeHidden();
     await expect(time).toBeVisible();
     await openAppearance();
-    await toggle.uncheck();
+    await toggleSetting(toggle, false);
     await settings.getByLabel("关闭设置").click();
     await expect(time).toHaveCount(0);
   } finally {
