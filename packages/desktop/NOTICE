@@ -1286,7 +1286,7 @@ Context compaction prompt, assistant-round grouping, selection, retry, window bu
 
 Inline visualizations
 
-The Visualize skill, default widget stylesheet, session output directory
+The Visualize skill, default widget stylesheet, calendar, component scripts, session output directory
 layout, iframe sizing, and delegated link handling are adapted from zai-org/ZCode at
 82a618d43999f50b22115cfba5d602ec2c6b9e8b.
 The Apache License, Version 2.0 reproduced above applies. Modified for ZPI's
@@ -1299,6 +1299,8 @@ for inline Electron rendering, inert previews, and durable session artifacts.
 
 DOMPurify is distributed under the Apache License, Version 2.0. D3 7.9.0
 retains the ISC license distributed with d3-7.9.0.min.js.LICENSE.
+Floating UI Core 1.7.3 and DOM 1.7.4 (MIT) and Lucide 1.17.0 (ISC) retain
+their licenses distributed alongside the bundled scripts in .LICENSE files.
 Morphdom is distributed under the following license.
 
 The MIT License (MIT)

@@ -3,7 +3,13 @@ import DOMPurify from "dompurify";
 import { widgetImageAt, widgetImagePng } from "./image.ts";
 import { applyHTML, runScripts } from "./morph.ts";
 
-const root = document.getElementById("zpi-widget-root");
+const root = document.getElementById("widget");
+const components = document.querySelector<HTMLTemplateElement>("#zpi-components");
+if (!components) throw new Error("Missing visualization components");
+const helpers = document.createElement("div");
+helpers.hidden = true;
+helpers.innerHTML = components.innerHTML;
+components.replaceWith(helpers);
 if (!root) throw new Error("Missing visualization root");
 
 let finalized = false;
@@ -13,7 +19,7 @@ let previousSize: { height: number; viewport: number; width: number } | undefine
 let reportedHeight = 0;
 const measure = () => {
   if (!root.hasChildNodes()) return;
-  const height = Math.ceil(root.getBoundingClientRect().height);
+  const height = Math.ceil(document.body.getBoundingClientRect().height);
   const previous = previousSize;
   previousSize = { height, viewport: innerHeight, width: innerWidth };
   if (previous && previous.width === innerWidth) {
@@ -26,7 +32,7 @@ const measure = () => {
   reportedHeight = height;
   parent.postMessage({ type: "zpi:widget:height", height, preview: !finalized }, "*");
 };
-new ResizeObserver(measure).observe(root);
+new ResizeObserver(measure).observe(document.body);
 
 let reportedError = false;
 function reportScriptError() {
@@ -53,20 +59,6 @@ window.addEventListener(
   true,
 );
 window.addEventListener("unhandledrejection", reportScriptError);
-
-function sizeCalculatorResults(container: HTMLElement, live: boolean) {
-  for (const display of container.querySelectorAll(".viz-calculator-display")) {
-    const update = () => {
-      for (const result of display.querySelectorAll("output")) {
-        const columns = (result.textContent?.trim().length ?? 0) + 1;
-        result.style.setProperty("--viz-result-columns", String(columns));
-      }
-    };
-    update();
-    if (live)
-      new MutationObserver(update).observe(display, { childList: true, characterData: true, subtree: true });
-  }
-}
 
 window.addEventListener("message", (event) => {
   if (!event.isTrusted || event.source !== parent) return;
@@ -106,7 +98,9 @@ window.addEventListener("message", (event) => {
       });
   // Chunks inside an unfinished script can all sanitize to the same visible frame.
   if (!finalized && markup === previousPreview) return;
-  applyHTML(root, markup);
+  // Register the calendar before any fragment script assigns its events.
+  const calendar = finalized && /\bviz-calendar\b/i.test(html) ? '<script src="/calendar.js"></script>' : "";
+  applyHTML(root, calendar + markup);
   if (!finalized) {
     // Until the author's CSS arrives an unsized SVG takes the full row width.
     // Give icon-sized viewBoxes intrinsic dimensions only in the inert preview.
@@ -118,15 +112,17 @@ window.addEventListener("message", (event) => {
     }
   }
   previousPreview = finalized ? undefined : markup;
-  sizeCalculatorResults(root, finalized);
   if (finalized) {
     // Release the host's preview limit with the first *final* measurement,
     // even if the style rules already produced the same height while streaming.
     previousSize = undefined;
     reportedHeight = 0;
-    void runScripts(root).then(() => {
-      if (!reportedError) root.inert = false;
-    }, reportScriptError);
+    // Initialize shared controls once, after the fragment has populated its DOM.
+    void runScripts(root)
+      .then(() => runScripts(helpers))
+      .then(() => {
+        if (!reportedError) root.inert = false;
+      }, reportScriptError);
   }
   measure();
 });

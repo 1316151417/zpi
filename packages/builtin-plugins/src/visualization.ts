@@ -88,7 +88,7 @@ export function createVisualizationTool(
       widget_code: Type.String({
         minLength: 1,
         description:
-          "HTML or SVG fragment, up to 256 KiB (UTF-8). Use one .viz-panel for a self-contained chart or tool. Stream essential layout styles and explicit icon dimensions before the elements that need them. Render the default view in markup. Put interaction scripts last.",
+          "HTML or SVG fragment, up to 256 KiB (UTF-8). Stream essential layout styles before the elements that need them. Render the default view in markup. Put interaction scripts last.",
       }),
     }),
     async execute(

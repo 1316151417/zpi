@@ -291,7 +291,7 @@
 }
 
 .visualization-card {
-  width: min(100%, 736px);
+  width: 100%;
   min-width: 0;
 }
 .visualization-status {
@@ -309,8 +309,10 @@
   color: var(--color-waiting);
 }
 .visualization-card iframe {
+  /* Offset the widget's 5px paint gutter so its content aligns with prose. */
   display: block;
-  width: 100%;
+  width: calc(100% + 10px);
+  margin: -5px;
   border: 0;
 }
 .widget-image-drag {

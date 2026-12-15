@@ -106,7 +106,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
   const frame = useRef<HTMLIFrameElement>(null);
   const [load, setLoad] = useState(0);
   const [ready, setReady] = useState(false);
-  const [size, setSize] = useState({ height: 120, preview: false });
+  const [size, setSize] = useState({ height: 240, preview: false });
   const [failure, setFailure] = useState<"load" | "script">();
   const [imageError, setImageError] = useState(false);
   const handleAction = useEffectEvent((action: unknown) => {
@@ -130,7 +130,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
       if (event.data?.type === "zpi:widget:error") setFailure("script");
       if (event.data?.type === "zpi:widget:height" && Number.isFinite(event.data.height))
         setSize({
-          height: Math.min(1600, Math.max(48, Math.ceil(event.data.height))),
+          height: Math.min(10_000, Math.max(0, Math.ceil(event.data.height))),
           preview: event.data.preview === true,
         });
     };

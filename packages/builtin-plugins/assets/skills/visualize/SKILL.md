@@ -23,7 +23,7 @@ Read this file in full before authoring. Reread truncated ranges in smaller call
 
 1. After checking the facts, call `show_widget` once per independent card in reading order. Write `text_before` first, then a short `title`, then the fragment directly in `widget_code`. Never write a separate HTML file for an inline card.
 2. Stream the actual answer in order. Put the opening Markdown in the first card's `text_before`, and the explanation between cards in the next card's `text_before`. Include any requested story, headings or rules there. Omit this field for a standalone visual. Never use progress reports in place of answer prose.
-3. Use shared layout classes and show a usable default view in literal markup. Give icons explicit width and height. Put essential scoped sizing and layout styles before the first group that depends on them. Append scripts last.
+3. Use shared layout classes and show a usable default view in literal markup. Put essential scoped sizing and layout styles before the first group that depends on them. Append scripts last.
 4. Scope selectors to a unique root. Show one selected view and embed its data. Scripts take over once the tool succeeds.
 
 - Build the visual in the conversation. Use the open project when the user asks for a site, app page, component, or change to existing project files.
@@ -45,7 +45,7 @@ Read this file in full before authoring. Reread truncated ranges in smaller call
 
 ### External resources
 
-- Use only the bundled D3 script described below, inline styles and scripts, embedded data, and data or blob images. The host supplies the stylesheet. No remote scripts, styles, fonts, or map tiles.
+- Floating UI Core 1.7.3 / DOM 1.7.4, Lucide 1.17.0, and D3 7.9.0 are bundled. Keep their prescribed script URLs unchanged: the Desktop host resolves those exact URLs locally. Use a literal `<script src="...">` for D3; do not add another copy or fetch a fallback. Other network resources are blocked. Embed map geometry and use data or blob images.
 
 ## Runtime styles
 
@@ -83,7 +83,7 @@ Choose the smallest composition that fits.
 
 ### UI mockups
 
-- For alternative designs of the same component or screen, use a local variant carousel with one visible design at a time.
+- For alternative designs of the same component or screen, read [Variant carousel](tweak.md#variant-carousel), even when design controls are not requested.
 - Include a few thoughtfully chosen design alternatives whenever they would help the user explore a mockup, without waiting for the user to ask. Wire useful options to local controls. Keep ordinary mockup interactions local; do not add design controls to charts, explainers, or simulations unless requested. Do not render a second controls panel or open annotation mode automatically.
 - "In the widget" means the in-conversation visualization, not a widget inside the depicted product.
 - Use product and platform context already available in the conversation; don't search the project to render a mockup. Match the product's chrome, navigation, typography, colors, and content. If its design is unavailable, infer one from the platform and request.
@@ -96,32 +96,27 @@ Choose the smallest composition that fits.
 
 ### Calendar
 
-- Use a compact day schedule with verified dates and events. Lay out durations and overlap lanes responsively. Short blocks show the title; hover, focus, or tap reveals the full title, time, and detail. Do not stretch the schedule to fit secondary text or wrap the element in another card.
+- Use the bundled compact `<viz-calendar>` for a day schedule. Read [Calendar](widgets/calendar.md) and start from the [example](examples/calendar.html). Supply verified dates and events; the component handles durations, overlap lanes, and responsive layout. Short blocks show the title; hover, focus, or tap reveals the full title, time, and detail. Do not stretch the schedule to fit secondary text or wrap the element in another card.
 
 ### Interactive explainer or simulation
 
 - Use compact controls or status, one compact dominant visual, and at most one single-line selected-state detail. Default to no summary cards; allow up to three only when changing metrics are central.
 - Crop empty space and fit the available inline width. For step-throughs, add only requested step controls and update one current visual; never add parameter controls, formulas, metric cards, or side-by-side steps unless asked.
-- For switchable views, show one selected panel from the first HTML chunk. Use native `hidden` on the other panels and toggle it when the selection changes.
-- In a module or process diagram, emit the first node, its connector, and its neighbor together near the start. Use an inline arrow between HTML nodes or an SVG line with initial coordinates. Scripts can refine the layout after the call succeeds.
-- Use `.btn.viz-tile` for nodes with wrapping labels, center arrows in the gaps, and reflow the chain vertically when its labels no longer fit. Set `aria-pressed` on the selected node. Keep view selector buttons content-width.
 
 ### Graphs and plots
 
-- Use D3 for data-rich Cartesian or statistical plots and handwritten SVG for simple, directly labeled values. Keep diagrams, simulations, and maps under their existing guidance. Load the bundled version on demand with `<script src="zpi-widget://runtime/d3-7.9.0.min.js"></script>` before using `d3`.
-- Render the figure, legend, and subplots inside one `.viz-panel` for a self-contained chart. Frame only the SVG plot area within it. Keep small inline figures on the transparent host surface.
-- For a single curve, put the initial path and its endpoint value in the first SVG. Update that same path after the call succeeds. Prefer light horizontal grid lines and direct labels. A subtle fade to transparent can show area down to a meaningful zero baseline.
+- Use D3 for data-rich Cartesian or statistical plots and handwritten SVG for simple, directly labeled values. Keep diagrams, simulations, and maps under their existing guidance. Load the bundled version on demand with `<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>` before using `d3`.
+- Render the figure, legend, and subplots directly on the transparent host surface. Frame only the SVG plot area; never wrap charts in `.card`, rounded panels, filled backgrounds, or shadowed containers.
 - Give the figure a concise visible title. Render each Cartesian subplot in its own responsive SVG with a matching `viewBox`, a thin frame, and visible `text.axis-title[data-axis="x"]` and `text.axis-title[data-axis="y"]` showing quantities and units.
 - Set each SVG `viewBox` from its own container's measured width, redraw with `ResizeObserver`, and reserve at least 64px for the y axis. Never scale down a fixed-width `viewBox`.
 - Derive padded domains with `d3.extent(...)` over all observations, uncertainty, and references. Inset scale ranges for marker radii and keep every path inside `rect[data-chart-frame]`; never draw endpoint connectors outside the frame or guess or hard-code the domain.
 - After every draw, measure tick, axis, and value-label bounds together. Leave 4px between labels, anchor edge labels inward, and remove optional annotations first. At 360px, show at most four x ticks and stack panels.
 - Prefer `--viz-series-1` through `--viz-series-6` for chart series; use `--foreground` and `--border` for neutrals, cycle the six series tokens when more are needed, and never use literal or fallback colors. Give every SVG label `fill: var(--foreground)` and `font-size: 12px`; never shrink labels below 11 screen pixels. Stack subplots when their labels no longer fit.
-- Keep observations, trends, and important values visible. Use bands for dense uncertainty and whiskers for isolated estimates.
-- Use one wrapping `.viz-legend` for multiple series. Each child gets its own swatch from `--series`, e.g. `<button type="button" style="--series:var(--viz-series-2)" aria-pressed="true">…</button>`. Toggle its pressed state, series, markers and tooltip row together. Use spans for static entries.
+- Keep observations, trends, and important values visible. Use bands for dense uncertainty, whiskers for isolated estimates, and one compact, wrapping legend. Render one real `<button type="button" aria-pressed="true">` per series with a small swatch and neutral text; toggle its line, markers, and tooltip row together. Keep buttons transparent, borderless, and indistinguishable from inline text; never use `.btn`, pills, badges, rounded borders, or filled and selected backgrounds.
 - Share one root-relative, pointer-transparent `<div class="tooltip" role="tooltip">` using `--popover` and `--popover-foreground`. In each multi-series SVG, give the full-plot overlay both `data-chart-hit` and `data-chart-hover-overlay="cross-series"`. Keep the `data-chart-hover-guide` at the exact cursor x, interpolate every visible series there, and show one aligned `data-chart-hover-marker` and tooltip row per visible series; never snap the guide to a nearby sample. Let touch users pin the same cross-series details without requiring hover.
 - Find ordered observations with `d3.bisector(d => d.x).center(values, x)`; never pass an accessor to `d3.bisectCenter`.
 - Give isolated marks transparent `data-chart-hit` targets at least 32 screen pixels across on fine pointers and about 44px on coarse pointers; use one nearest-point overlay for dense scatter.
-- For named numeric data and one-off analyses, start with the plot. Put values and takeaways on its marks, axes, or annotations. Never add a KPI row, controls, cards, or extra panels unless those UI elements are explicitly requested.
+- For named numeric data and one-off analyses, start with the plot. Put values and takeaways on its marks, axes, or annotations. Never add a KPI row, controls, cards, or panels unless those UI elements are explicitly requested.
 - For sequences or parallel work, use aligned lanes on one time axis. Encode phase and resource in the marks; annotate totals, waits, and bottlenecks on the axis or lanes, not above the plot.
 - For distributions or multi-metric comparisons, use shared-scale facets or small multiples. Render every requested dimension simultaneously; never hide one behind a toggle.
 
@@ -146,7 +141,7 @@ Choose the smallest composition that fits.
 
 - Use semantic HTML, keyboard-accessible controls, and concise labels.
 - Use `aria-live="polite"` for dynamic results, selections, and simulator updates. Use `role="alert"` for validation errors. Do not announce every hover or animation frame.
-- Keep the top-level surface outside the panel transparent and unframed, and fill the available conversation width. Fill the conversation parent and support widths down to 320px. Stack side-by-side content when it no longer fits.
+- Keep the top-level surface transparent and unframed, and fill the available conversation width. Fill the conversation parent and support widths down to 320px. Stack side-by-side content when it no longer fits.
 - At every supported width, text, controls, cards, toolbars, and dynamic content must fit without overlap or clipping. Reflow by stacking or wrapping; use `.table-responsive` only when table columns cannot fit. The host sizes the frame to its content, so avoid fixed outer widths, other horizontal overflow, internal scrolling, `position: fixed`, and viewport-height layouts.
 - Size every SVG from its actual container. At narrow widths, reduce ticks, declutter annotations, and keep visible text at least 11 screen pixels; never shrink a fixed-width `viewBox`.
 - Keep native tab order; never add `tabindex`.
@@ -159,13 +154,11 @@ Choose the smallest composition that fits.
 
 - Let utilities own geometry, appearance, and interaction. Use the matching utility for every button and form control. Never restyle utilities, descendants, or pseudo-elements: no custom sizes, spacing, borders, radii, shadows, colors, or interaction states.
 
-Use the host typography scale for body text, controls, and headings. Primary controls are neutral; chart series and links retain their separate accent colors.
+Use the host typography scale: body and controls use the body size; h1 is body +4px, h2 +2px, h3–h6 the body size. Container radii step down xl → lg → md → sm through visible card/widget nesting. Layout wrappers do not add a level. Controls use the matching parent radius automatically. Primary controls are neutral; chart series and links retain their separate accent colors.
 
 ### Surfaces and layout
 
-- `.viz-panel`: For a self-contained chart, simulator, or interactive diagram, start with one `.viz-panel`. It supplies a responsive surface, padding, and spacing. Put the main visual or result first after the heading. Keep supporting text close to what it describes. Avoid nested cards, duplicate titles, decorative badges, and extra toolbars. Leave small inline figures and custom interface previews unframed.
-- Use `.viz-header` for a title and an optional action or view selector. Group a short `h2` and any necessary context (`p.text-small.text-muted`) in one child. The second child wraps below it on small screens.
-- `.card`: Use its base class unchanged for a necessary numeric summary, selected-item summary, or bounded interactive field. Before adding a fill, border, radius, or shadow to any layout container, use `.viz-panel` for a self-contained tool, use `.card` for a summary, or leave it transparent and unframed; never recreate card chrome on rows, panels, tiles, sections, or wrappers. Keep charts, maps, diagrams, tables, and controls free of extra frames inside a `.viz-panel`. Never nest cards; show 2-4 summaries near the top only when useful. Structural groupings and repeated content are not bounded interactive fields. Organize them with layout or visual marks, not container chrome.
+- `.card`: The only card-like HTML surface. Use its base class unchanged for a necessary numeric summary, selected-item summary, or bounded interactive field. Before adding a fill, border, radius, or shadow to any layout container, either use `.card` or leave it transparent and unframed; never recreate card chrome on rows, panels, tiles, sections, or wrappers. Keep charts, maps, diagrams, tables, controls, and the whole visualization unframed. Never nest cards; show 2-4 summaries near the top only when useful. Structural groupings and repeated content are not bounded interactive fields. Organize them with layout or visual marks, not container chrome.
 - `.viz-stat`: Use a summary `.card` with one muted label, one `.viz-stat-value`, and at most one short context or delta line.
 - `.viz-grid`: Use for peer metrics or choices instead of a custom grid. It creates as many equal-width columns as fit and stacks when narrow. Never use it for the whole visual or a horizontally scrolling card row. Keep groups to 2-3 columns at 736px and controls in a separate row.
 - `.viz-row`: Use as a wrapping horizontal group with centered related values or inline actions that may wrap when narrow.
@@ -181,7 +174,7 @@ Use the host typography scale for body text, controls, and headings. Primary con
 - `.nav.nav-pills[role="tablist"]`: Group content-width native `.nav-link[role="tab"]` buttons and label the group with `aria-label`. Add `.nav-justified` only when tabs should share and fill the row equally.
 - `.nav-link[role="tab"]`: Give each button a unique `id`, `type="button"`, `aria-controls`, and `aria-selected`. Mark the initial tab `.active` and `aria-selected="true"`; use `disabled` or `aria-disabled="true"` when needed.
 - `[role="tabpanel"]`: Match `id` to its tab's `aria-controls`, set `aria-labelledby` to the tab's `id`, and mark inactive panels `hidden`. Tabs can have separate panels or point to one shared panel.
-- Wire tab behavior in the final script. On click or arrow, Home, or End keys, focus the chosen tab, update `.active` and `aria-selected`, and toggle `hidden` on the panels. Show the initial selection before scripts run.
+- Tab behavior is already implemented by the JavaScript runtime and does not need to be wired.
 
 ```html
 <div class="nav nav-pills" role="tablist" aria-label="Platform">
@@ -201,8 +194,9 @@ Use the host typography scale for body text, controls, and headings. Primary con
 - `.btn-secondary`: Use for a filled secondary action. `.btn-xs`, `.btn-sm`, `.btn-lg` select 20px, 24px, 32px heights; default is 28px. Touch targets retain their minimum size.
 - `.btn-block`: Add to a `.btn` only when the action should intentionally fill the available inline space. Never use it for ordinary row actions.
 - `<a>`: Use for links. Add `.btn` to style a link as a button.
-- Use `.tooltip` for concise supplementary plain text. Wire hover, focus, and touch in the fragment. Keep essential content visible and triggers labeled.
-- When a visible label is truncated, reveal its full text on hover, focus, and tap using the existing accessible trigger.
+- `[data-tooltip]`: Use for concise supplementary plain text on static or dynamic triggers; the sandbox handles hover, focus, and touch and creates `.tooltip` elements. Keep essential content visible and triggers labeled. Never use `title`, custom markup, or initialization. Example: `<button type="button" data-tooltip="Reset view">Reset</button>`.
+- When a visible label is truncated, put its full text in `data-tooltip` on the existing accessible trigger so hover, focus, and tap reveal it. The bundled calendar does this automatically.
+- `[data-tooltip-placement]`: Optionally prefer `top` (default), `right`, `bottom`, or `left`; collision handling may flip it.
 - `.form-check`: Prefer a wrapping `<label class="form-check">` around the native `.form-check-input` and `.form-check-label` text so the whole row is tappable. An explicit label with matching `for` and input `id` also works.
 - `.form-switch`: Add to `.form-check` around a native checkbox.
 - `.form-control`: Pair a native text, date, file, or color input—or a textarea—with `.form-label`.
@@ -230,9 +224,9 @@ Use the host typography scale for body text, controls, and headings. Primary con
 
 - Prefer inline SVG for simple charts and bundled D3 when native interaction, scales, legends, or layout materially improve the result.
 - Resolve theme colors before passing them to canvas or chart APIs that cannot parse CSS variables or `light-dark(...)`; redraw when the theme changes.
-- Use a tooltip unless it would distract from a simple, directly labeled chart. Keep chart-library tooltips and grouped legend interactions native; never replace them with a custom one-point tooltip. For SVG, wire the tooltip to the real pointer-accessible mark and include its label, value, and units. Support keyboard focus and touch.
+- Use a tooltip unless it would distract from a simple, directly labeled chart. Keep chart-library tooltips and grouped legend interactions native; never replace them with a custom one-point tooltip. For SVG, attach `data-tooltip` directly to the real pointer-accessible mark and include its label, value, and units; the sandbox handles themed positioning, keyboard focus, and touch.
 - Animate transitions between chart states so lines and marks move to their new values, resampling paths when point counts differ. Do not animate initial appearance or use fade-only effects; never loop motion, and honor `prefers-reduced-motion`.
-- Scope SVG styles to the chart class. Never target every `svg` in a container that also contains icons.
+- Scope SVG styles to the chart class. Never target every `svg` in a container that also contains Lucide icons.
 - Include labeled axes, units, and directly labeled important values. Give every chart, SVG, canvas, and widget a concise screen-reader summary using a role and accessible name or description, SVG `<title>`/`<desc>`, fallback text, or an `.sr-only` heading or description.
 - Reserve space for the longest formatted label at every supported width. Axis ticks are secondary and may use `.text-small` when space is tight. Never overlap or clip text against marks, axes, legends, labels, or edges; move or reduce labels rather than squeeze them.
 - Add a legend only when multiple series cannot be labeled directly.
@@ -240,8 +234,15 @@ Use the host typography scale for body text, controls, and headings. Primary con
 
 ## Icons and mockups
 
-- Use inline SVG icons with explicit width and height from the first chunk. Use `currentColor` for strokes or fills.
+- Use the sandbox-provided global `lucide`. Add an icon name with `data-lucide`:
+
+  ```html
+  <i data-lucide="search" aria-hidden="true"></i>
+  ```
+
+- Never author inline icon SVG or icon paths. Use only supplied Lucide names; the sandbox replaces each placeholder with a host-sized `currentColor` SVG. Reserve authored inline SVG for charts and data marks.
 - Mark decorative icons `aria-hidden="true"`. Put action icons inside labeled controls; use a visible label or `aria-label` for icon-only actions.
+- Let the sandbox initialize static icons after the fragment without blocking first render. After adding icons dynamically, use `lucide.createIcons({ attrs: { width: 16, height: 16 } })`.
 - Never load Lucide or another icon library from the network.
 - Use visibly labeled buttons and inputs for small interactions. Keep all presentation-only interaction local to the fragment and make the first render useful before input changes.
 - Use semantic controls, realistic spacing, and restrained chrome for mockups. Never fake product screenshots when inspectable UI is needed.
