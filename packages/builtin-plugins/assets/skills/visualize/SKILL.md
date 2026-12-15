@@ -1,6 +1,6 @@
 ---
 name: visualize
-description: "Create visualizations and interactive tools directly in conversation. Proactively use this skill to explain how something works, explore questions like 'what happens when' or 'what changes', help users understand a process, compare options, or inspect data. Create simulations, calculators, charts, graphs, diagrams, and interface previews."
+description: "Create visualizations and interactive tools directly in conversation. Proactively use to show how something works; explore 'what happens when', 'what changes', or 'help me understand'; compare or inspect; create simulations, maps, charts, graphs, and mockups. Use standard tools for static scientific figures."
 ---
 
 # Visualize
