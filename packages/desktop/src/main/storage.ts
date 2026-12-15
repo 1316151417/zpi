@@ -859,7 +859,7 @@ export class SettingsStore {
         if (!isJsonObject(m.compat)) throw new Error("configuration: compat 必须为对象");
         assertSupportedOptions(
           m.compat,
-          [...openAICompletionsCompatKeys, ...anthropicMessagesCompatKeys, "supportsVerbosity"],
+          [...openAICompletionsCompatKeys, ...anthropicMessagesCompatKeys],
           "compat",
         );
         if (

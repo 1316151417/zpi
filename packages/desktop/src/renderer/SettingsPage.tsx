@@ -989,7 +989,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                                           className={`settings-list-row provider-model-row sortable-model${isDragging ? " dragging" : ""}`}
                                         >
                                           <div className="model-row-summary">
-                                            <span className="model-row-name" title={displayName}>
+                                            <span className="model-row-name" title={model.id}>
                                               {displayName}
                                             </span>
                                             <span

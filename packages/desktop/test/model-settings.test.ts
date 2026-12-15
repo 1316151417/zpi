@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { ModelSettings } from "../src/shared/bridge.ts";
-import { defaultPreset, mergeDiscoveredModels } from "../src/shared/config.ts";
+import { defaultPreset, mergeDiscoveredModels, modelDisplayName } from "../src/shared/config.ts";
 
 it.each([
   { levels: ["low", "medium", "high"], expected: "medium" },
@@ -98,4 +98,17 @@ it("keeps disabled reasoning configuration intact when invalid mapping is reject
     reasoning: false,
     reasoningConfig: repaired.reasoningConfig,
   });
+});
+
+it("uses brand names for old snapshots and newly discovered versions while preserving aliases", () => {
+  const saved = { id: "gpt-6.3-astra", name: "GPT-6.2 Astra" };
+  expect(modelDisplayName(saved, "openai-chatgpt")).toBe("GPT-6.3-Astra");
+  expect(modelDisplayName({ ...saved, displayName: " 主力 " }, "openai-chatgpt")).toBe("主力");
+  expect(modelDisplayName({ ...saved, displayName: " " }, "openai-api")).toBe("GPT-6.3-Astra");
+  expect(modelDisplayName({ id: "deepseek-flash", name: "Flash" }, "deepseek")).toBe("DeepSeek-V4.1-Flash");
+  expect(modelDisplayName({ id: "glm-5.4-flashx" }, "zhipu-coding")).toBe("GLM-5.4-FlashX");
+  expect(modelDisplayName({ id: "mimo-v2.7-pro-ultraspeed" }, "mimo-api")).toBe("MiMo-V2.7-Pro-UltraSpeed");
+  expect(modelDisplayName({ id: "qwen3.8-flash" })).toBe("Qwen3.8-Flash");
+  expect(modelDisplayName({ id: "gpt-6.3-astra", name: "Local" })).toBe("Local");
+  expect(modelDisplayName({ id: "org/other-id" })).toBe("org/other-id");
 });

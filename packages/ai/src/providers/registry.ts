@@ -94,6 +94,32 @@ export type ProviderPresetId = (typeof providerPresets)[number]["id"];
 export function getProviderPreset(id: string) {
   return providerPresets.find((preset) => preset.id === id);
 }
+const catalogNames = new Map(
+  Object.values(catalog)
+    .flat()
+    .map((model) => [model.id.toLowerCase(), model.name]),
+);
+const brandNames = new Map(
+  ["GPT", "GLM", "DeepSeek", "MiniMax", "MiMo", "Qwen"].map((brand) => [brand.toLowerCase(), brand]),
+);
+const editionNames = new Map(["FlashX", "HighSpeed", "UltraSpeed"].map((name) => [name.toLowerCase(), name]));
+
+/** Format versioned model IDs without changing the wire identifier or a custom provider's own label. */
+export function defaultModelName(model: Pick<DiscoveredModel, "id" | "name">, preset?: string): string {
+  const { id } = model;
+  const name = model.name?.trim();
+  if (!preset && name && name !== id) return name;
+  const known = catalogNames.get(id.toLowerCase());
+  if (known) return known;
+  const match = /^([a-z]+)(-?)([vm]?\d+(?:\.\d+)*v?)((?:-[a-z0-9]+)*)$/i.exec(id);
+  const brand = match && brandNames.get(match[1].toLowerCase());
+  if (!match || !brand) return name || id;
+  const suffix = match[4].replace(
+    /-([a-z0-9]+)/gi,
+    (_, part: string) => `-${editionNames.get(part.toLowerCase()) ?? part[0].toUpperCase() + part.slice(1)}`,
+  );
+  return brand + match[2] + match[3].toUpperCase() + suffix;
+}
 export function presetModels(id: string, api: ProviderApi = "openai-completions"): DiscoveredModel[] {
   const preset = getProviderPreset(id);
   const models = preset?.catalog ? (structuredClone(catalog[preset.catalog]) as DiscoveredModel[]) : [];

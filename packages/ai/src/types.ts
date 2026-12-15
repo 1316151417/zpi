@@ -26,6 +26,8 @@ export interface OpenAICompletionsCompat {
   maxTokensField?: "max_tokens" | "max_completion_tokens";
   supportsDeveloperRole?: boolean;
   supportsReasoningEffort?: boolean;
+  /** Only used by the Responses transport. */
+  supportsVerbosity?: boolean;
   supportsUsageInStreaming?: boolean;
   requiresReasoningContentOnAssistantMessages?: boolean;
 }
@@ -35,6 +37,7 @@ export const openAICompletionsCompatKeys = [
   "maxTokensField",
   "supportsDeveloperRole",
   "supportsReasoningEffort",
+  "supportsVerbosity",
   "supportsUsageInStreaming",
   "requiresReasoningContentOnAssistantMessages",
 ] as const satisfies readonly (keyof OpenAICompletionsCompat)[];
@@ -109,11 +112,7 @@ export interface AnthropicAllowedFallbackModel {
   model: string;
   cost: Model["cost"];
 }
-export type ModelCompat = OpenAICompletionsCompat &
-  AnthropicMessagesCompat & {
-    /** Responses API accepts text.verbosity. */
-    supportsVerbosity?: boolean;
-  };
+export type ModelCompat = OpenAICompletionsCompat & AnthropicMessagesCompat;
 export const anthropicMessagesCompatKeys = [
   "supportsEagerToolInputStreaming",
   "supportsLongCacheRetention",

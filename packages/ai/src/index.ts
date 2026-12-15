@@ -12,6 +12,7 @@ export type { ModelDiscoveryInput, ModelDiscoveryResult } from "./providers/disc
 export { fetchProviderModels } from "./providers/discovery.ts";
 export type { DiscoveredModel, ProviderPresetId } from "./providers/registry.ts";
 export {
+  defaultModelName,
   discoverProviderCredentials,
   getProviderPreset,
   isLegacyOpenAIModel,

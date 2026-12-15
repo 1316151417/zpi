@@ -1,5 +1,5 @@
 import type { ThinkingLevel } from "@zpi-dev/agent";
-import { anthropicMessagesCompatKeys, thinkingChoices } from "@zpi-dev/ai";
+import { anthropicMessagesCompatKeys, defaultModelName, thinkingChoices } from "@zpi-dev/ai";
 import { toThinking } from "@zpi-dev/builtin-plugins/models";
 import { defaultCodePreview } from "@zpi-dev/ui/code-preview";
 import type { InterfacePreferences, ModelSettings, ProviderInput, ReasoningPreset } from "./bridge.ts";
@@ -22,7 +22,7 @@ export const sidebarLimits = {
 export const uiFontSizeLimits = { min: 12, max: 20 } as const;
 export const taskPinLimit = 5;
 export function modelDisplayName(model: ModelSettings, preset?: ProviderInput["preset"]): string {
-  return model.displayName?.trim() || (preset ? model.id : model.name?.trim() || model.id);
+  return model.displayName?.trim() || defaultModelName(model, preset);
 }
 export function mergeDiscoveredModels<T extends ModelSettings>(
   current: readonly T[],

@@ -119,7 +119,7 @@ it("orders GPT presets Terra, Sol, Luna, Astra and provides Terra's default capa
     "gpt-6.3-astra",
   ]);
   expect(models[0]).toMatchObject({
-    name: "GPT-6.1 Terra",
+    name: "GPT-6.1-Terra",
     input: ["text", "image"],
     contextWindow: 500_000,
     maxTokens: 128_000,
@@ -140,10 +140,10 @@ it.each(["openai-chatgpt", "openai-api"] as const)(
   async (preset) => {
     const models = presetModels(preset);
     expect(models.map((model) => model.name)).toEqual([
-      "GPT-6.1 Terra",
-      "GPT-6.2 Sol",
-      "GPT-6 Luna",
-      "GPT-6.3 Astra",
+      "GPT-6.1-Terra",
+      "GPT-6.2-Sol",
+      "GPT-6-Luna",
+      "GPT-6.3-Astra",
     ]);
     const entries = [
       ...models.map((model, index) => ({

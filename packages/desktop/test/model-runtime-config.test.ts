@@ -135,7 +135,6 @@ test("ChatGPT selects Responses and retains its lazy request-time credential get
     getApiKey,
     models: expectedModels().map((model) => ({
       ...model,
-      name: model.id,
       api: "openai-responses",
       auth: "chatgpt",
     })),

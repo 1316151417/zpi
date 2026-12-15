@@ -97,6 +97,7 @@ export function ModelConfigDialog({
       if (id.length > 200) throw new Error("模型标识最多支持 200 个字符。");
       const next = { ...model, id, displayName: model.displayName?.trim() || undefined };
       if (id !== initial.id) {
+        delete next.name;
         delete next.availability;
         delete next.metadataSource;
         delete next.serviceTiers;
@@ -189,7 +190,11 @@ export function ModelConfigDialog({
                   显示名称
                   <input
                     aria-label="模型显示名称"
-                    value={model.displayName ?? modelDisplayName(model, preset)}
+                    placeholder="留空恢复默认名称"
+                    value={
+                      model.displayName ??
+                      modelDisplayName(model.id === initial.id ? model : { id: model.id }, preset)
+                    }
                     onChange={(event) => edit("displayName", event.target.value)}
                   />
                 </label>
