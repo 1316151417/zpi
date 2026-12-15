@@ -365,7 +365,8 @@ export class BuiltinPluginRuntime {
       immutable: loader.immutable,
       listSkills: () => loader.listSkills(),
       loadSkill: (name: string) => loader.loadSkill(name),
-      getDiagnostics: () => [...loader.getDiagnostics(), ...(id ? this.memory.diagnostics(id) : [])],
+      // Short-memory diagnostics belong in Memory settings, outside the chat composer.
+      getDiagnostics: () => loader.getDiagnostics(),
       reload: async () => {
         await loader.reload();
         if (id && !config.subagentProfile)

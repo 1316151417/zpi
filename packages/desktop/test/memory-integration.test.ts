@@ -30,7 +30,7 @@ test.each([true, false])(
   },
 );
 
-test("default short memory loads user and bound worktree files, excludes unbound project files, and exposes diagnostics", async () => {
+test("short memory respects workspace bindings and keeps warnings in memory settings out of the composer", async () => {
   const f = await fixture();
   await mkdir(join(f.resources, ".zpi"), { recursive: true });
   await writeFile(join(f.resources, ".zpi", "MEMORY.md"), "- [language] DEFAULT_USER_MEMORY\n");
@@ -53,18 +53,20 @@ test("default short memory loads user and bound worktree files, excludes unbound
   await f.host.startRun({ sessionId: session.id, text: "refresh" });
   await f.host.activeRuns.get(session.id)?.done;
   expect(f.host.sessions.get(session.id)?.systemPrompt).toContain("WORKTREE_MEMORY");
+  const invalidResource = join(worktree, "AGENTS.md");
+  await mkdir(invalidResource);
   const next = await f.host.createSession(project.id, { cwd: worktree });
   await f.host.startRun({ sessionId: next.id, text: "new conversation reads current memory" });
   await f.host.activeRuns.get(next.id)?.done;
   expect(f.host.sessions.get(next.id)?.systemPrompt).not.toContain("WORKTREE_MEMORY");
-  expect(
-    f.host.sessions
-      .get(next.id)
-      ?.getResourceDiagnostics()
-      .some((item) => item.path === path),
-  ).toBe(true);
+  const diagnostics = f.host.getSessionSnapshot(next.id).view.controls?.diagnostics;
+  expect(diagnostics).toContainEqual(expect.objectContaining({ path: invalidResource }));
+  expect(diagnostics).not.toContainEqual(expect.objectContaining({ path }));
   const status = await f.host.plugins.getMemoryStatus(session.id);
-  expect(status.shortFiles.find((item) => item.scope === "project")?.characters).toBe(2001);
+  expect(status.shortFiles.find((item) => item.scope === "project")).toMatchObject({
+    characters: 2001,
+    diagnostics: expect.arrayContaining([expect.stringContaining("超过上限")]),
+  });
   expect((await f.host.plugins.openMemoryFile(session.id, "project", "view")).path).toBe(path);
   expect((await f.host.plugins.openMemoryFile(session.id, "project", "view")).content).toContain(
     "长".repeat(2001),
