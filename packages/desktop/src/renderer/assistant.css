@@ -3,7 +3,6 @@
 .assistant-tabs,
 .assistant-row,
 .assistant-more,
-.assistant-link,
 .assistant-actions,
 .assistant-actions button {
   display: flex;
@@ -25,7 +24,6 @@
 .assistant-meta,
 .assistant-list p,
 .assistant-more,
-.assistant-link,
 .assistant-actions {
   color: var(--color-text-subtle);
   font-size: var(--text-caption);
@@ -88,8 +86,7 @@
   min-width: 0;
   flex: 1;
 }
-.assistant-row > span > *,
-.assistant-link > span {
+.assistant-row > span > * {
   display: block;
   overflow: hidden;
   white-space: nowrap;
@@ -103,18 +100,6 @@
 }
 .assistant-more {
   margin-top: 4px;
-}
-.assistant-link {
-  max-width: 100%;
-  padding: 4px 0;
-  white-space: nowrap;
-}
-button.assistant-link:hover:not(:disabled) {
-  background: transparent;
-  color: var(--color-text);
-}
-.assistant-link svg {
-  flex-shrink: 0;
 }
 .assistant-schedule {
   height: 100%;
@@ -158,4 +143,9 @@ button.assistant-link:hover:not(:disabled) {
   white-space: nowrap;
   text-overflow: ellipsis;
   flex: 1;
+}
+
+.assistant-queue .assistant-controls {
+  justify-content: center;
+  padding-bottom: 14px;
 }

@@ -13,6 +13,7 @@ export interface AssistantTask {
 }
 
 export const assistantToolLabels: Record<string, [string, string]> = {
+  AddProject: ["正在添加项目", "已添加项目"],
   ListProjects: ["正在查看项目", "已查看项目"],
   TaskList: ["正在查看任务", "已查看任务"],
   TaskCreate: ["正在创建任务", "已创建任务"],

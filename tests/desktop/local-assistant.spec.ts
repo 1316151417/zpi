@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
@@ -10,6 +10,8 @@ import { expect, test } from "../helpers/test.ts";
 
 test("local assistant uses the task composer, tracks private work and shows schedules in its own pane", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-local-assistant-"));
+  const project = join(dir, "ZCode");
+  await mkdir(project);
   const worker = deferred();
   const server = await fakeServer(async (body, res) => {
     const messages = body.messages as { role: string; content: string }[];
@@ -30,7 +32,10 @@ test("local assistant uses the task composer, tracks private work and shows sche
       return reply("耗时主要来自恢复会话时的索引检查。");
     }
     if (text === "整理本周改动") return reply("本周合并了 8 项改动。");
-    if (text?.includes("task-notification")) return reply("任务已完成，结果保存在任务详情里。");
+    if (text?.includes("task-notification")) {
+      send(res, chunk({ reasoning_content: "整理任务结果。" }));
+      return reply("任务已完成，结果保存在任务详情里。");
+    }
     if (text === "帮我看看 ZPI 最近启动为什么慢了。" || text === "以后每周五下午五点整理本周的改动。") {
       const task = text.startsWith("帮我");
       send(
@@ -62,6 +67,7 @@ test("local assistant uses the task composer, tracks private work and shows sche
     app = await launchDesktop({
       dir,
       url: server.url,
+      project,
       windowWidth: 1180,
       packaged: Boolean(process.env.ZPI_TEST_PACKAGED_APP),
     });
@@ -96,10 +102,11 @@ test("local assistant uses the task composer, tracks private work and shows sche
     await page.keyboard.press("Escape");
     await expect(list).toHaveCount(0);
     await prompt("帮我看看 ZPI 最近启动为什么慢了。");
-    await expect(page.locator("main .assistant-link")).toContainText("分析启动耗时");
+    await expect(page.locator("main")).toContainText("我会对比主进程启动");
     await expect(menu).toContainText("1 项运行中");
     await prompt("以后每周五下午五点整理本周的改动。");
-    await expect(page.locator("main .assistant-link")).toHaveCount(2);
+    await expect(page.locator("main")).toContainText("每周五下午五点，我会");
+    await expect(page.locator("main .assistant-link")).toHaveCount(0);
     await capture("main");
     await menu.click();
     await expect(list).toContainText("分析启动耗时");
@@ -108,10 +115,25 @@ test("local assistant uses the task composer, tracks private work and shows sche
     const detail = page.getByRole("region", { name: "助理任务详情" });
     await expect(detail).toContainText("排查启动耗时");
     await expect(button("停止任务")).toBeVisible();
+    const offset = await detail.evaluate((pane) => {
+      const r = pane.getBoundingClientRect();
+      const b = pane.querySelector(".assistant-controls button")?.getBoundingClientRect();
+      if (!b) throw new Error("Missing stop button");
+      return Math.abs(b.x + b.width / 2 - r.x - r.width / 2);
+    });
+    expect(offset).toBeLessThan(2);
+    await capture("running");
     worker.resolve();
     await expect(detail).toContainText("索引检查");
     await expect(page.locator("main")).toContainText("任务已完成");
     await expect(menu).not.toContainText("运行中");
+    const report = page.locator("main .run-group").filter({ hasText: "任务已完成" }).last();
+    const progress = report.getByTestId("progress");
+    await expect(progress).toHaveAttribute("aria-expanded", "false");
+    await progress.click();
+    await expect(report.getByTestId("thinking-block")).toBeVisible();
+    await progress.click();
+    await expect(report.getByTestId("thinking-block")).toHaveCount(0);
     await capture("detail");
     await menu.click();
     await list.getByRole("button", { name: "定时任务" }).click();
@@ -153,6 +175,10 @@ test("local assistant uses the task composer, tracks private work and shows sche
     await assistant.click();
     await expect(menu).toBeVisible();
     await editor.fill("助理的草稿");
+    await button("添加项目").click();
+    await expect(page.locator(".project-title")).toContainText("ZCode");
+    await expect(menu).toBeVisible();
+    await expect(editor).toHaveText("助理的草稿");
     await expect
       .poll(() =>
         page.evaluate(async () => {

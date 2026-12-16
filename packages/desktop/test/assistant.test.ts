@@ -1,3 +1,4 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildSessionMentionMarkdown } from "@zpi-dev/coding-agent";
 import { expect, it, vi } from "vitest";
@@ -46,6 +47,7 @@ it("keeps a single persistent assistant, with its own model, context and tools",
   expect(names).toEqual(
     [
       "ListProjects",
+      "AddProject",
       "TaskCreate",
       "TaskList",
       "TaskStatus",
@@ -89,10 +91,22 @@ it("isolates project and standalone tasks, returns results, resumes history and 
   const f = await fixture();
   const { host } = f;
   await run(f, "私有");
-  const p = await host.addProject(f.workspace);
   const session = await enableAssistant(host);
   await run({ ...f, session }, "hello");
   const call = tools(host, session.id);
+  const path = join(f.workspace, "ZCode");
+  expect(await call("ListProjects")).toEqual([]);
+  await expect(call("AddProject", { path: "ZCode" })).rejects.toThrow("绝对路径");
+  await expect(call("AddProject", { path })).rejects.toThrow();
+  await mkdir(path);
+  const file = join(path, "README.md");
+  await writeFile(file, "original");
+  await expect(call("AddProject", { path: file })).rejects.toThrow("目录");
+  const p = await call("AddProject", { path });
+  expect(p).toMatchObject({ name: "ZCode", path });
+  expect(await call("AddProject", { path })).toEqual(p);
+  expect(await readFile(file, "utf8")).toBe("original");
+  expect(host.assistant.snapshot().tasks).toHaveLength(0);
   expect(await call("ListProjects")).toMatchObject([{ id: p.id }]);
   for (const name of ["TaskHistory", "TaskStatus", "TaskSend", "TaskClose"])
     await expect(call(name, { id: f.session.id, message: "hidden" })).rejects.toThrow("不存在");
@@ -194,6 +208,7 @@ it("accepts a real model tool call without waiting on the worker, then wakes the
     await expect(
       tools(host, session.id)("TaskCreate", { title: "不应派发", message: "循环" }),
     ).rejects.toThrow("自动汇报");
+    await expect(tools(host, session.id)("AddProject", { path: f.workspace })).rejects.toThrow("自动汇报");
     expect(host.assistant.snapshot().tasks).toHaveLength(1);
     const queued = await host.submitInput(
       { sessionId: session.id, text: "用户要求的下一步" },

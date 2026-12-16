@@ -555,6 +555,10 @@ export class SessionHost {
         workspace: this.defaultWorkspace,
         records: this.records,
         projects: () => this.listProjects(),
+        addProject: async (path) => {
+          if (!isAbsolute(path)) throw new Error("invalid_input: 请提供项目目录的绝对路径");
+          return this.addProject(path);
+        },
         selection: (id) => settings.state.getTask(id)?.currentSelection ?? null,
         enabledSince: () => settings.state.getSetting<number>("assistant.enabledSince") ?? null,
         saveEnabledSince: (since) => settings.state.setSetting("assistant.enabledSince", since),

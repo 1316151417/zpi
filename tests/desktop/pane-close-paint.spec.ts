@@ -74,9 +74,14 @@ const panes = {
       await expect(page.locator(".assistant-trigger")).toBeVisible();
       await editor(page).fill("Second paint check");
       await editor(page).press("Enter");
-      await expect(page.locator("main .assistant-link")).toBeVisible();
+      await expect(page.locator("main")).toContainText("This answer should remain visible.");
       await editor(page).fill("Keep this draft visible");
-      await page.locator("main .assistant-link").click();
+      await page.locator(".assistant-trigger").click();
+      await page.locator(".assistant-menu").getByRole("button", { name: "定时任务" }).click();
+      await page
+        .locator(".assistant-menu")
+        .getByRole("button", { name: /Paint schedule/ })
+        .click();
     },
     content: ".assistant-schedule",
   },

@@ -50,7 +50,7 @@ test("the picker uses the assigned project root, including drafts and worktree t
     const originalCwd = f.host.workspaceInfo(session.id).cwd;
     await openProjectFromDialog(session.id, f.host, f.showDialog, f.home);
     expect(f.showDialog).toHaveBeenLastCalledWith({
-      properties: ["openDirectory"],
+      properties: ["openDirectory", "createDirectory"],
       defaultPath: projectPath,
     });
     expect(f.host.workspaceInfo(session.id).cwd).toBe(originalCwd);
@@ -66,7 +66,10 @@ test("a task still bound to a hidden project uses its root without unhiding it",
   const session = await f.host.createSession(project.id, { cwd: worktree });
   f.host.removeProject(project.id);
   await openProjectFromDialog(session.id, f.host, f.showDialog, f.home);
-  expect(f.showDialog).toHaveBeenLastCalledWith({ properties: ["openDirectory"], defaultPath: projectPath });
+  expect(f.showDialog).toHaveBeenLastCalledWith({
+    properties: ["openDirectory", "createDirectory"],
+    defaultPath: projectPath,
+  });
   expect(f.host.listProjects()).toEqual([]);
   expect(f.host.workspaceInfo(session.id).cwd).toBe(worktree);
 });
@@ -86,7 +89,10 @@ test("restored ordinary project drafts resolve the project root even with a diff
   cleanup.push(() => restored.close());
   expect(restored.workspaceInfo(draft.id)).toMatchObject({ projectId: project.id, cwd: projectPath });
   await openProjectFromDialog(draft.id, restored, f.showDialog, f.home);
-  expect(f.showDialog).toHaveBeenLastCalledWith({ properties: ["openDirectory"], defaultPath: projectPath });
+  expect(f.showDialog).toHaveBeenLastCalledWith({
+    properties: ["openDirectory", "createDirectory"],
+    defaultPath: projectPath,
+  });
 });
 
 test("unassigned tasks retain their actual cwd rather than an unrelated project", async () => {
@@ -101,7 +107,7 @@ test("unassigned tasks retain their actual cwd rather than an unrelated project"
   ]) {
     await openProjectFromDialog(session.id, f.host, f.showDialog, f.home);
     expect(f.showDialog).toHaveBeenLastCalledWith({
-      properties: ["openDirectory"],
+      properties: ["openDirectory", "createDirectory"],
       defaultPath: session.cwd,
     });
   }
@@ -116,7 +122,10 @@ test("a deleted project root falls back to home rather than a worktree or defaul
   const session = await f.host.createSession(project.id, { cwd: worktree });
   await rm(projectPath, { recursive: true });
   await openProjectFromDialog(session.id, f.host, f.showDialog, f.home);
-  expect(f.showDialog).toHaveBeenLastCalledWith({ properties: ["openDirectory"], defaultPath: f.home });
+  expect(f.showDialog).toHaveBeenLastCalledWith({
+    properties: ["openDirectory", "createDirectory"],
+    defaultPath: f.home,
+  });
   expect(f.host.workspaceInfo(session.id).cwd).toBe(worktree);
 });
 
@@ -128,7 +137,10 @@ test("no current task or a stale session falls back to home without creating a d
   expect(f.host.listProjects()).toEqual([]);
   expect(existsSync(f.workspace)).toBe(false);
   await openProjectFromDialog(null, f.host, f.showDialog);
-  expect(f.showDialog).toHaveBeenLastCalledWith({ properties: ["openDirectory"], defaultPath: homedir() });
+  expect(f.showDialog).toHaveBeenLastCalledWith({
+    properties: ["openDirectory", "createDirectory"],
+    defaultPath: homedir(),
+  });
 });
 
 test("missing, deleted, file and relative cwd candidates fall back to home", async () => {
@@ -142,7 +154,10 @@ test("missing, deleted, file and relative cwd candidates fall back to home", asy
   for (const cwd of [join(f.home, "missing"), deleted, file, ".", "", "invalid\0path"]) {
     workspaceInfo.mockReturnValue({ cwd, home: f.home, projectName: "project", projectId: null });
     await openProjectFromDialog("session", f.host, f.showDialog, f.home);
-    expect(f.showDialog).toHaveBeenLastCalledWith({ properties: ["openDirectory"], defaultPath: f.home });
+    expect(f.showDialog).toHaveBeenLastCalledWith({
+      properties: ["openDirectory", "createDirectory"],
+      defaultPath: f.home,
+    });
   }
 });
 

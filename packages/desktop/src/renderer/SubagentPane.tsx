@@ -43,7 +43,7 @@ export function SubagentPane({
               </button>
             </div>
           ))}
-          <div className="assistant-actions">
+          <div className="assistant-actions assistant-controls">
             {running ? (
               <button
                 onClick={() =>

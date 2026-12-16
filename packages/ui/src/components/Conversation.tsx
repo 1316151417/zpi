@@ -700,8 +700,9 @@ export const RunGroup = memo(function RunGroup({
     offset = boundary;
   }
   items.push(...processItems(process.slice(offset), run.status === "running" && !compacting));
-  // 对齐 ZCode 后台结果轮：直接展示过程和正文，不再套普通回复的工时折叠。
-  const open = !!run.subagentNotification || defaultOpen || expanded;
+  // 普通后台通知直接展示过程，助理的任务汇报沿用对话的工时折叠。
+  const inlineNotification = !!run.subagentNotification && !onOpenNotification;
+  const open = inlineNotification || defaultOpen || expanded;
   const loading = run.status === "running" && (!compacting || modelWaiting) && (
     <div
       className={`chat-loading-slot${modelWaiting ? " model-wait-row" : ""}`}
@@ -843,16 +844,17 @@ export const RunGroup = memo(function RunGroup({
             )}
           </div>
         )}
-        {!run.subagentNotification && (!placement || items.length > 0) && (
-          <WorkProgress
-            run={run}
-            expanded={open}
-            defaultOpen={defaultOpen}
-            toggle={() => {
-              if (!defaultOpen) onToggle(run.runId, !expanded);
-            }}
-          />
-        )}
+        {!inlineNotification &&
+          (run.subagentNotification ? items.length > 0 : !placement || items.length > 0) && (
+            <WorkProgress
+              run={run}
+              expanded={open}
+              defaultOpen={defaultOpen}
+              toggle={() => {
+                if (!defaultOpen) onToggle(run.runId, !expanded);
+              }}
+            />
+          )}
         {open && items.length > 0 && (
           <div className="process" data-testid="process">
             {items.map((item) =>

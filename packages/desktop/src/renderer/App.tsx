@@ -33,7 +33,7 @@ import { sidebarLimits, taskPinLimit } from "../shared/config.ts";
 import { defaultShortcuts, formatShortcut, type ShortcutCommand } from "../shared/shortcuts.ts";
 import type { TaskSearchSnippet } from "../shared/task-search.ts";
 import { ArchiveWorktreeDialog } from "./ArchiveWorktreeDialog.tsx";
-import { AssistantIndicator, AssistantMenu, assistantResult } from "./AssistantMenu.tsx";
+import { AssistantIndicator, AssistantMenu } from "./AssistantMenu.tsx";
 import {
   captureWorkspaceShortcut,
   pinnedTaskShortcut,
@@ -1054,7 +1054,7 @@ export function App() {
                 commands={view.backgroundTasks}
               />
               <Conversation
-                renderToolResult={assistant ? assistantResult : renderToolResult}
+                renderToolResult={assistant ? undefined : renderToolResult}
                 onOpenNotification={assistant ? showAssistantTask : undefined}
                 onRetryModel={retryModel}
                 suggestions={state.activeSuggestions}

@@ -21,6 +21,7 @@ interface Ports {
   workspace: string;
   records: ReadonlyMap<string, SessionRecord>;
   projects(): ProjectRecord[];
+  addProject(path: string): Promise<ProjectRecord>;
   selection(id: string): CombinedSelection | null;
   enabledSince(): number | null;
   saveEnabledSince(value: number | null): void;
@@ -185,6 +186,12 @@ export class DesktopAssistant {
     };
     const host: AssistantHost = {
       projects: () => this.ports.projects().map(({ id, name, path }) => ({ id, name, path })),
+      addProject: async (directory) => {
+        this.assertEnabled();
+        const { id, name, path } = await this.ports.addProject(directory);
+        this.ports.changed();
+        return { id, name, path };
+      },
       reporting: () => this.ports.reporting(ownerId),
       list: (automationId) =>
         this.tasks(

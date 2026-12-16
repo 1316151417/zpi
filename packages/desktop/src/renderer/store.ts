@@ -904,12 +904,15 @@ export function focusComposer(
 }
 export async function openProjectFolder(source: "draft" | "sidebar"): Promise<void> {
   const navigation = beginNavigation();
-  const project = unwrap(await window.zpi.addProject(useStore.getState().selected ?? null));
+  const { selected, sessions } = useStore.getState();
+  const fromAssistant = selected && sessions.get(selected)?.assistant?.kind === "root";
+  const project = unwrap(await window.zpi.addProject(fromAssistant ? null : (selected ?? null)));
   if (!project) return;
   await refresh();
   if (
     source === "sidebar" &&
-    [...useStore.getState().sessions.values()].some((r) => !r.assistant && r.projectId === project.id)
+    (fromAssistant ||
+      [...useStore.getState().sessions.values()].some((r) => !r.assistant && r.projectId === project.id))
   )
     return;
   await newSession(project.id, navigation);

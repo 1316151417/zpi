@@ -21,7 +21,7 @@ export async function openProjectFromDialog(
       // A stale session or unavailable directory must not prevent opening another workspace.
     }
   }
-  const selected = await showDialog({ properties: ["openDirectory"], defaultPath });
+  const selected = await showDialog({ properties: ["openDirectory", "createDirectory"], defaultPath });
   const path = selected.canceled ? undefined : selected.filePaths[0];
   return path ? host.addProject(path) : null;
 }
