@@ -122,12 +122,13 @@ test("resizing keeps prose, widgets and the composer aligned across the navigato
   }
 });
 
-test("places an HTML reference between paragraphs, activates it on completion and restores it after restart and fork", async () => {
+test("keeps a streamed card interactive through later prose and completion, then restores it on restart and fork", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-visualization-"));
   const project = join(dir, "project");
   await mkdir(project);
-  const finishReply = deferred();
   const finishMarker = deferred();
+  const continueReply = deferred();
+  const finishReply = deferred();
   const html =
     "<style>#layout [hidden]{display:none}#layout .details{display:grid;min-height:160px}</style>" +
     '<section id="layout"><svg width="160" height="36" aria-label="模块依赖">' +
@@ -150,7 +151,9 @@ test("places an HTML reference between paragraphs, activates it on completion an
     }
     send(response, chunk({ content: `图表引言。\n\n${file.marker.slice(0, -5)}` }));
     await finishMarker.promise;
-    send(response, chunk({ content: `${file.marker.slice(-5)}\n\n图表完成。` }));
+    send(response, chunk({ content: file.marker.slice(-5) }));
+    await continueReply.promise;
+    send(response, chunk({ content: "\n\n图表完成。" }));
     await finishReply.promise;
     done(response);
   });
@@ -167,10 +170,15 @@ test("places an HTML reference between paragraphs, activates it on completion an
     await expect(card).toHaveCount(0);
     expect(await readFile(file.path, "utf8")).toBe(html);
     finishMarker.resolve();
-    await expect(answers).toHaveText(["图表引言。", "图表完成。"]);
-    await expect(card.getByRole("status")).toHaveText("等待回复完成");
     const frame = card.locator("iframe");
-    await expect(frame).toHaveCount(0);
+    await expect(widget.locator("#value")).toHaveText("0");
+    await expect(widget.locator("main")).toHaveJSProperty("inert", false);
+    await widget.getByRole("button", { name: "增加" }).click();
+    await expect(widget.locator("#value")).toHaveText("3");
+    continueReply.resolve();
+    await expect(answers).toHaveText(["图表引言。", "图表完成。"]);
+    await expect(run).toHaveAttribute("data-status", "running");
+    await expect(widget.locator("#value")).toHaveText("3");
     const readOrder = () =>
       run
         .locator(".assistant-message-row > :is(.answer,.visualization-card)")
@@ -179,6 +187,7 @@ test("places an HTML reference between paragraphs, activates it on completion an
         );
     finishReply.resolve();
     await expect(run).toHaveAttribute("data-status", "completed");
+    await expect(widget.locator("#value")).toHaveText("3");
     await expect(widget.locator("#first")).toHaveText("第一段");
     await expect(widget.locator("#second")).toHaveText("第二段");
     await expect(widget.locator('svg[aria-label="模块依赖"] path')).toBeVisible();
@@ -191,12 +200,6 @@ test("places an HTML reference between paragraphs, activates it on completion an
     await expect(run.getByTestId("process")).toContainText("先展示默认参数。");
     await expect.poll(readOrder).toEqual(["图表引言。", "卡片", "图表完成。"]);
     await run.getByTestId("progress").click();
-    await expect
-      .poll(async () => {
-        await widget.getByRole("button", { name: "增加" }).click();
-        return widget.locator("#value").textContent();
-      })
-      .toBe("3");
     await expect(widget.locator("#source code")).toHaveText("2 < 3");
     await expect(details).toBeHidden();
     await expect(card).toHaveCSS("border-top-width", "0px");
@@ -251,6 +254,7 @@ test("places an HTML reference between paragraphs, activates it on completion an
     expect(await storedCards()).toHaveLength(1);
   } finally {
     finishMarker.resolve();
+    continueReply.resolve();
     finishReply.resolve();
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
@@ -308,7 +312,9 @@ test("renders two files in reference order and opens saved sources on user activ
     const calculator = cards.nth(1).frameLocator("iframe");
     await expect(cards).toHaveCount(2);
     await expect(run.locator(".chat-loading-spinner")).toHaveCount(1);
-    await expect(cards.locator("iframe")).toHaveCount(0);
+    await expect(cards.locator("iframe")).toHaveCount(2);
+    await expect(news.locator("main")).toHaveJSProperty("inert", false);
+    await expect(calculator.locator("main")).toHaveJSProperty("inert", false);
     finish.resolve();
     await expect(run).toHaveAttribute("data-status", "completed");
     await expect(cards.getByRole("status")).toHaveCount(0);
@@ -319,7 +325,6 @@ test("renders two files in reference order and opens saved sources on user activ
     await expect(calculator.locator("button").first()).toHaveText("7");
     await expect(calculator.locator(".viz-row")).toHaveCSS("display", "flex");
     await expect(calculator.getByRole("button", { includeHidden: true })).toHaveCount(4);
-    await expect(news.locator("main")).toHaveJSProperty("inert", false);
     expect(await readOpened()).toEqual([]);
     const result = calculator.locator("output");
     await result.evaluate((element) => {
@@ -401,10 +406,9 @@ test("a side chat widget clears its unread dot on real input and offers image co
     await editor.press("Enter");
     const frame = side.getByTestId("visualization-card").frameLocator("iframe");
     const image = frame.getByRole("img", { name: "原图" });
-    await expect(side.getByTestId("visualization-card")).toHaveCount(1);
+    await expect(image).toBeVisible();
     await page.evaluate(() => window.zpi.setVisibleSideChat(null));
     finish.resolve();
-    await expect(image).toBeVisible();
     const tabDot = page.getByRole("tab", { name: "辅助对话 1", exact: true }).locator(dot);
     await expect(tabDot).toBeVisible();
     await expect(parentDot).toBeVisible();

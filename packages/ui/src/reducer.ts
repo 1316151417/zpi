@@ -417,6 +417,7 @@ export function progressSummary(run: RunView, now = Date.now()): string {
   return `${status} ${workDuration((run.endedAt ?? (run.status === "running" ? now : run.startedAt)) - run.startedAt)}`;
 }
 
+export { replyPresentation } from "./components/process-presentation.ts";
 export { normalizeWebToolDetails } from "./components/web-tool-data.ts";
 export { resultText } from "./types.ts";
 

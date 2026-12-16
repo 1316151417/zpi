@@ -165,19 +165,19 @@ function VisualizationCard({
   runId,
   services,
   reference,
-  status,
+  canLoad,
 }: {
   sessionId: string;
   runId: string;
   services: VisualizationServices;
   reference: VisualizationReference;
-  status: RunView["status"];
+  canLoad: boolean;
 }) {
   const { path, title = "可视化" } = reference;
   const [html, setHtml] = useState<string | null>();
   const reload = useCallback(() => setHtml(undefined), []);
   useEffect(() => {
-    if (status !== "completed" || html !== undefined) return;
+    if (!canLoad || html !== undefined) return;
     let current = true;
     void services.read(sessionId, runId, path).then(
       (source) => {
@@ -190,12 +190,12 @@ function VisualizationCard({
     return () => {
       current = false;
     };
-  }, [path, services, sessionId, runId, status, html]);
+  }, [path, services, sessionId, runId, canLoad, html]);
   return (
     <section className="visualization-card" data-testid="visualization-card" aria-label={title}>
-      {status !== "completed" || html === undefined ? (
+      {!canLoad || html === undefined ? (
         <span className="visualization-status" role="status">
-          {status === "running" ? "等待回复完成" : status === "completed" ? "正在载入可视化" : "回复已中断"}
+          {canLoad ? "正在载入可视化" : "回复已中断"}
         </span>
       ) : html === null ? (
         <VisualizationError message="可视化内容不可用" onReload={reload} />
@@ -235,7 +235,7 @@ export function VisualizationCards({
         runId={run.runId}
         services={services}
         reference={part}
-        status={run.status}
+        canLoad={run.status === "running" || run.status === "completed"}
       />
     ),
   );

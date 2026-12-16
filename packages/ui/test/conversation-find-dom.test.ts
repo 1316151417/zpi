@@ -227,7 +227,7 @@ function widgetFixture() {
   return { a, b, order, services, previewServices, onCopy, renderRun };
 }
 
-it("loads referenced files only on completion, in prose order, and copies and searches just the Markdown", async () => {
+it("keeps streamed cards in prose order through completion and copies and searches just the Markdown", async () => {
   const { a, b, order, services, previewServices, onCopy, renderRun } = widgetFixture();
   const render = async (text: string, streaming = false) => {
     const run: RunView = {
@@ -246,12 +246,20 @@ it("loads referenced files only on completion, in prose order, and copies and se
   await render("引言", true);
   await render(`引言\n\n${b.slice(0, -3)}`, true);
   expect(order()).toEqual(["引言"]);
+  expect(services.read).not.toHaveBeenCalled();
+  await render(`引言\n\n${b}`, true);
+  const first = container.querySelector("iframe");
+  expect(first).not.toBeNull();
+  const pending = Promise.withResolvers<string>();
+  services.read.mockReturnValueOnce(pending.promise);
   const prose = `引言\n\n${b}\n\n**分析**\n\n${a}\n\n结论`;
   await render(prose, true);
   expect(order()).toEqual(["引言", "B", "分析", "A", "结论"]);
-  expect(container.querySelector("iframe")).toBeNull();
-  expect(services.read).not.toHaveBeenCalled();
+  expect(container.querySelector("iframe")).toBe(first);
+  expect(services.read).toHaveBeenCalledTimes(2);
   const run = await render(`${prose}\n\n${b}`);
+  await act(async () => pending.resolve("<p>A</p>"));
+  expect(container.querySelector("iframe")).toBe(first);
   expect(order()).toEqual(["引言", "B", "分析", "A", "结论"]);
   expect(services.read.mock.calls).toEqual([
     ["session", "run", "/visuals/b.html"],

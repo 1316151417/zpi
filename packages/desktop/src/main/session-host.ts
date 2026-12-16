@@ -60,7 +60,12 @@ import type {
 } from "@zpi-dev/ui";
 import { draftReferenceWarningPrefix } from "@zpi-dev/ui/errors";
 import { splitFileLocation } from "@zpi-dev/ui/links";
-import { normalizeWebToolDetails, reduceSession, sessionViewBytes } from "@zpi-dev/ui/projection";
+import {
+  normalizeWebToolDetails,
+  reduceSession,
+  replyPresentation,
+  sessionViewBytes,
+} from "@zpi-dev/ui/projection";
 import { parseSelectionPrompt, validSelections } from "@zpi-dev/ui/selections";
 import { readResourceText } from "../../../coding-agent/src/core/resources.ts";
 import type { AutoArchiveResult } from "../shared/auto-archive.ts";
@@ -2513,15 +2518,22 @@ export class SessionHost {
       await this.prepareHistory(id);
       const { index, run, start, end } = this.runBoundary(id, runId);
       const task = this.settings.state.getTask(id);
-      if (end === undefined || start <= (this.sideChatInheritance(id, task)?.hiddenEndSeq ?? 0))
+      if (start <= (this.sideChatInheritance(id, task)?.hiddenEndSeq ?? 0))
         throw new Error("not_found: 可视化不属于此会话");
-      const reply = index.finalReply(runId, start, end);
-      if (reply?.status !== "completed") throw new Error("not_found: 缺少完整的可视化回复");
-      if (!visualizationReply(reply.text)?.parts.some((part) => part.kind === "card" && part.path === path))
+      let placement: ReturnType<typeof visualizationReply>;
+      if (end === undefined) {
+        const live = this.views.get(id)?.runs.at(-1);
+        if (live?.runId === runId && live.status === "running")
+          placement = replyPresentation(live, true).placement;
+      } else {
+        const reply = index.finalReply(runId, start, end);
+        if (reply?.status === "completed") placement = visualizationReply(reply.text);
+      }
+      if (!placement?.parts.some((part) => part.kind === "card" && part.path === path))
         throw new Error("not_found: 此回复未引用该可视化");
       const directory = this.visualizationDirectory(id);
       let file: string | undefined;
-      if (task?.fork && dirname(path) !== directory)
+      if (end !== undefined && task?.fork && dirname(path) !== directory)
         for (const change of index.fileChanges(run, path)) file = change.afterFile;
       return this.visualizations.read(
         directory,

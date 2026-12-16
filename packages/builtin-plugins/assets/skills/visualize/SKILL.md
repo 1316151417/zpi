@@ -42,7 +42,7 @@ Read this file in full before authoring. Reread truncated ranges in smaller call
 ::visualize{"path":"<absolute-visualization-directory>/attention-weights.html","title":"Attention weights"}
 ```
 
-- Include each reference once in the final answer, outside code fences and backticks. The host displays the visual in place after the response completes. Continue the explanation naturally after it. Never add a file link or repeat the data.
+- Include each reference once in the final answer, outside code fences and backticks. The host displays the visual in place as soon as the reference is complete. Continue the explanation naturally after it. Never add a file link or repeat the data.
 
 ### External resources
 
