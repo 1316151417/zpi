@@ -96,9 +96,29 @@ test("local assistant uses the task composer, tracks private work and shows sche
     await expect(menu).toBeVisible();
     await expect(editor).toHaveText("");
     await expect(page.locator(".draft-project-picker")).toHaveCount(0);
+    await expect(page.locator(".topbar-title")).toHaveText("助理");
+    const capsule = page.locator("main .task-body .task-activity");
+    const anchor = await capsule.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const body = node.closest(".task-body")?.getBoundingClientRect();
+      if (!body) throw new Error("Missing task body");
+      return { right: body.right - box.right, top: box.top - body.top, x: box.right, y: box.top };
+    });
+    expect(anchor).toMatchObject({ right: 16, top: 16 });
     await capture("empty");
     await menu.click();
     await expect(list).toContainText("暂无任务");
+    await expect
+      .poll(() =>
+        list.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          return Math.round(box.right);
+        }),
+      )
+      .toBe(Math.round(anchor.x));
+    await list.getByRole("button", { name: "收起为胶囊" }).click();
+    await expect(list).toHaveCount(0);
+    await menu.click();
     await page.keyboard.press("Escape");
     await expect(list).toHaveCount(0);
     await prompt("帮我看看 ZPI 最近启动为什么慢了。");
@@ -130,10 +150,22 @@ test("local assistant uses the task composer, tracks private work and shows sche
     const report = page.locator("main .run-group").filter({ hasText: "任务已完成" }).last();
     const progress = report.getByTestId("progress");
     await expect(progress).toHaveAttribute("aria-expanded", "false");
+    const heading = report.getByTestId("background-result-heading");
+    await expect(heading.locator(".progress-heading")).toHaveCSS("border-bottom-width", "0px");
+    const alignment = await heading.evaluate((node) => {
+      const centers = Array.from(node.querySelectorAll("button"), (button) => {
+        const box = button.getBoundingClientRect();
+        return box.y + box.height / 2;
+      });
+      return Math.abs(centers[0] - centers[1]);
+    });
+    expect(alignment).toBeLessThan(1);
     await progress.click();
     await expect(report.getByTestId("thinking-block")).toBeVisible();
     await progress.click();
     await expect(report.getByTestId("thinking-block")).toHaveCount(0);
+    const chat = await page.locator("main .conversation").boundingBox();
+    expect(chat?.y).toBeGreaterThanOrEqual(anchor.y + 34);
     await capture("detail");
     await menu.click();
     await list.getByRole("button", { name: "定时任务" }).click();

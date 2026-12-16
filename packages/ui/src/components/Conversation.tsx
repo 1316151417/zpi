@@ -703,6 +703,16 @@ export const RunGroup = memo(function RunGroup({
   // 普通后台通知直接展示过程，助理的任务汇报沿用对话的工时折叠。
   const inlineNotification = !!run.subagentNotification && !onOpenNotification;
   const open = inlineNotification || defaultOpen || expanded;
+  const progress = (items.length > 0 || (!run.subagentNotification && !placement)) && (
+    <WorkProgress
+      run={run}
+      expanded={open}
+      defaultOpen={defaultOpen}
+      toggle={() => {
+        if (!defaultOpen) onToggle(run.runId, !expanded);
+      }}
+    />
+  );
   const loading = run.status === "running" && (!compacting || modelWaiting) && (
     <div
       className={`chat-loading-slot${modelWaiting ? " model-wait-row" : ""}`}
@@ -772,20 +782,26 @@ export const RunGroup = memo(function RunGroup({
       <div className="assistant-turn">
         {run.subagentNotification ? (
           <div
-            className="background-result-heading"
+            className={
+              onOpenNotification ? "background-result-heading report-heading" : "background-result-heading"
+            }
             data-testid="background-result-heading"
             data-find-key={`${run.runId}:user`}
           >
             {onOpenNotification ? (
-              <button
-                className="notification-link"
-                onClick={() =>
-                  run.subagentNotification && onOpenNotification(run.subagentNotification.agentId)
-                }
-              >
-                {run.subagentNotification.description}
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
+              <>
+                <button
+                  className="notification-link"
+                  title={run.subagentNotification.description}
+                  onClick={() =>
+                    run.subagentNotification && onOpenNotification(run.subagentNotification.agentId)
+                  }
+                >
+                  <span>{run.subagentNotification.description}</span>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+                {progress}
+              </>
             ) : (
               run.subagentNotification.description
             )}
@@ -844,17 +860,7 @@ export const RunGroup = memo(function RunGroup({
             )}
           </div>
         )}
-        {!inlineNotification &&
-          (run.subagentNotification ? items.length > 0 : !placement || items.length > 0) && (
-            <WorkProgress
-              run={run}
-              expanded={open}
-              defaultOpen={defaultOpen}
-              toggle={() => {
-                if (!defaultOpen) onToggle(run.runId, !expanded);
-              }}
-            />
-          )}
+        {!run.subagentNotification && progress}
         {open && items.length > 0 && (
           <div className="process" data-testid="process">
             {items.map((item) =>

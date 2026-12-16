@@ -1,5 +1,28 @@
-.topbar .assistant-trigger,
-.assistant-trigger small,
+/* Keep the capsule clear of scrolling text and the find bar in split view. */
+@container task-layout (width < 1280px) {
+  .assistant-activity ~ .conversation-wrap {
+    margin-top: 54px;
+  }
+  .assistant-activity
+    ~ .conversation-wrap
+    [data-history-start="0"]
+    [data-history-run]:first-child
+    > .run-group {
+    padding-top: 8px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-menu {
+    transform-origin: top right;
+    animation: assistant-expand 150ms ease-out;
+  }
+  @keyframes assistant-expand {
+    from {
+      opacity: 0;
+      transform: scale(0.94);
+    }
+  }
+}
 .assistant-tabs,
 .assistant-row,
 .assistant-more,
@@ -9,17 +32,6 @@
   align-items: center;
   gap: 6px;
 }
-.topbar .assistant-trigger {
-  min-width: 0;
-  margin-left: -8px;
-  padding: 0 8px;
-  height: 30px;
-  font-size: var(--text-body);
-  font-weight: 500;
-  white-space: nowrap;
-  border-radius: 8px;
-}
-.assistant-trigger small,
 .assistant-row small,
 .assistant-meta,
 .assistant-list p,
@@ -29,18 +41,13 @@
   font-size: var(--text-caption);
   font-weight: normal;
 }
-.assistant-trigger small {
-  margin-left: 6px;
-  font-size: var(--text-small);
-}
-.assistant-trigger[data-state="open"],
 .assistant-tabs button[aria-pressed="true"] {
   background: var(--color-active);
 }
 .assistant-menu {
   display: flex;
   flex-direction: column;
-  width: min(336px, var(--radix-popover-content-available-width));
+  width: min(320px, var(--radix-popover-content-available-width));
   max-height: min(512px, 70dvh, var(--radix-popover-content-available-height));
   background: var(--color-popover);
   color: var(--color-text);
@@ -56,11 +63,14 @@
   margin-bottom: 4px;
   border-bottom: 1px solid var(--color-border);
 }
-.assistant-tabs button,
+.assistant-tabs button[aria-pressed],
 .assistant-actions button {
   padding: 5px 10px;
   border-radius: 8px;
   font-size: var(--text-caption);
+}
+.assistant-tabs .task-activity-control {
+  margin-left: auto;
 }
 .assistant-list {
   overflow-y: auto;

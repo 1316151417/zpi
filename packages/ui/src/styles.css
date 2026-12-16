@@ -360,19 +360,37 @@ small {
   color: var(--color-text-subtle);
   font-size: var(--text-body);
 }
+.report-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .notification-link {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
   text-align: left;
-  overflow-wrap: anywhere;
+}
+.notification-link span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .notification-link svg {
-  display: inline;
-  vertical-align: middle;
-  margin-left: 5px;
+  flex-shrink: 0;
 }
 /* Process layout follows ZCode ConversationTurnGroup and ToolSummaryRow. */
 .progress-heading {
   border-bottom: 1px solid color-mix(in oklab, var(--color-border) 50%, transparent);
   padding-bottom: 8px;
+}
+.report-heading .progress-heading {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  display: flex;
 }
 .progress,
 .block-toggle {

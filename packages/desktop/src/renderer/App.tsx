@@ -1014,14 +1014,10 @@ export function App() {
           onFocusCapture={() => selected && paneTask(markSessionRead(selected))}
         >
           <header className="topbar">
-            {assistant ? (
-              <AssistantMenu />
-            ) : (
-              <div className="topbar-title" title={taskTitle}>
-                <Folder size={16} />
-                <span>{taskTitle}</span>
-              </div>
-            )}
+            <div className="topbar-title" title={assistant ? "助理" : taskTitle}>
+              {assistant ? <BotMessageSquare size={16} /> : <Folder size={16} />}
+              <span>{assistant ? "助理" : taskTitle}</span>
+            </div>
             {record && !assistant && (
               <TaskMenu
                 key={record.id}
@@ -1047,12 +1043,16 @@ export function App() {
           )}
           {view ? (
             <div className="task-body">
-              <TaskActivity
-                key={view.sessionId}
-                sessionId={view.sessionId}
-                agents={view.subagents}
-                commands={view.backgroundTasks}
-              />
+              {assistant ? (
+                <AssistantMenu />
+              ) : (
+                <TaskActivity
+                  key={view.sessionId}
+                  sessionId={view.sessionId}
+                  agents={view.subagents}
+                  commands={view.backgroundTasks}
+                />
+              )}
               <Conversation
                 renderToolResult={assistant ? undefined : renderToolResult}
                 onOpenNotification={assistant ? showAssistantTask : undefined}

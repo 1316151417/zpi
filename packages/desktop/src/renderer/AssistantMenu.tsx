@@ -1,6 +1,5 @@
 import * as Popover from "@radix-ui/react-popover";
 import {
-  BotMessageSquare,
   CalendarClock,
   ChevronDown,
   ChevronRight,
@@ -8,8 +7,11 @@ import {
   CircleCheck,
   CirclePause,
   CircleStop,
+  ListChecks,
   Loader,
+  Maximize2,
   MessageCircleQuestion,
+  Minimize2,
 } from "lucide-react";
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -136,6 +138,16 @@ export function AssistantMenu() {
   const waiting = tasks.filter((t) => t.pendingQuestion).length;
   const running = tasks.filter((t) => t.running).length;
   const failures = useStore((s) => s.assistant?.automations.filter(hasAutomationFailureState).length ?? 0);
+  const jobCount = useStore((s) => s.assistant?.automations.length ?? 0);
+  const hasTasks = tasks.some((t) => t.assistant?.kind === "task" && !t.assistant.automationId);
+  const Icon = waiting ? MessageCircleQuestion : running ? Loader : failures ? CircleAlert : ListChecks;
+  const label = waiting
+    ? `${waiting} 项等待回答`
+    : running
+      ? `${running} 项运行中`
+      : failures
+        ? `${failures} 项定时任务异常`
+        : "任务";
   const dismiss = () => setOpen(false);
   const visible = open
     ? tasks
@@ -154,38 +166,36 @@ export function AssistantMenu() {
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setScheduled(!waiting && !running && failures > 0);
+          setScheduled(!waiting && !running && (failures > 0 || (!hasTasks && jobCount > 0)));
           setEnded(false);
         }
       }}
     >
-      <Popover.Trigger className="assistant-trigger" aria-label="助理任务与定时任务">
-        <BotMessageSquare size={16} />
-        助理
-        <ChevronDown size={14} />
-        {waiting ? (
-          <small>
-            <MessageCircleQuestion size={14} />
-            {waiting} 项等待回答
-          </small>
-        ) : running ? (
-          <small>
-            <Loader size={14} className="task-running-icon" />
-            {running} 项运行中
-          </small>
-        ) : failures ? (
-          <small>
-            <CircleAlert size={14} />
-            {failures} 项定时任务异常
-          </small>
-        ) : null}
-      </Popover.Trigger>
+      <Popover.Anchor asChild>
+        <aside
+          className="task-activity assistant-activity"
+          data-display-mode="mini"
+          aria-label="助理任务状态"
+        >
+          <Popover.Trigger
+            className="task-activity-toggle assistant-trigger"
+            aria-label="助理任务与定时任务"
+            title="任务与定时任务"
+          >
+            <span className="task-summary-icon">
+              <Icon size={16} className={!waiting && running ? "task-running-icon" : undefined} />
+              <Maximize2 size={16} />
+            </span>
+            <span>{label}</span>
+          </Popover.Trigger>
+        </aside>
+      </Popover.Anchor>
       <Popover.Portal>
         <Popover.Content
           className="assistant-menu"
           aria-label="助理任务与定时任务"
-          align="start"
-          sideOffset={6}
+          align="end"
+          sideOffset={-34}
           collisionPadding={10}
         >
           <div className="assistant-tabs">
@@ -195,6 +205,9 @@ export function AssistantMenu() {
             <button aria-pressed={scheduled} onClick={() => setScheduled(true)}>
               定时任务
             </button>
+            <Popover.Close className="task-activity-control" aria-label="收起为胶囊" title="收起为胶囊">
+              <Minimize2 size={14} />
+            </Popover.Close>
           </div>
           <div className="assistant-list" key={String(scheduled)}>
             {scheduled ? (
