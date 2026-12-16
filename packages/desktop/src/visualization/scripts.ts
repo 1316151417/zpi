@@ -1,5 +1,4 @@
 // Adapted from Michaelliv/pi-generative-ui d1abf2c, runtime/morph.ts (MIT).
-import morphdom from "morphdom";
 
 // Only the exact versions supplied with the skill resolve locally. CSP stays offline.
 const bundledScripts = new Map([
@@ -14,24 +13,6 @@ const bundledScripts = new Map([
   ],
   ["https://unpkg.com/lucide@1.17.0/dist/umd/lucide.js", "/lucide-1.17.0.js"],
 ]);
-
-/**
- * Apply an HTML fragment to a root element by morphing — preserves DOM
- * identity across updates (no script re-execution, no focus/scroll loss).
- *
- * Scripts inside the fragment are inert until `runScripts()` is called,
- * which clones each <script> in #root into a fresh element so the browser
- * actually executes it. Call once on the final chunk only.
- */
-
-export function applyHTML(root: HTMLElement, html: string): void {
-  const next = root.cloneNode(false) as HTMLElement;
-  next.innerHTML = html;
-
-  morphdom(root, next, {
-    onBeforeElUpdated: (from, to) => !from.isEqualNode(to),
-  });
-}
 
 /**
  * Activate scripts in document order. Wait for external dependencies such as

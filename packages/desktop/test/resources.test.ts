@@ -223,7 +223,6 @@ test("prompt snapshots survive live skill settings and restart", async () => {
     "AskUserQuestion",
     "Agent",
     "SendMessage",
-    "show_widget",
     "TaskStop",
     "CronCreate",
     "CronList",

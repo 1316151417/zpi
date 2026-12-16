@@ -1,21 +1,11 @@
-import { visualizationSizeError } from "@zpi-dev/builtin-plugins/visualization";
-import { CircleAlert, TriangleAlert } from "lucide-react";
-import {
-  memo,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { createPortal } from "react-dom";
-import type { RunView, VisualizationDraft } from "../types.ts";
+import type {
+  VisualizationPart,
+  VisualizationReference,
+} from "@zpi-dev/builtin-plugins/visualization-references";
+import { CircleAlert } from "lucide-react";
+import { memo, type ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import type { RunView } from "../types.ts";
 import { startWidgetImageDrag } from "./attachment-drag.ts";
-import { isVisualizationBlock, visualizationToolPreview } from "./tool-input-preview.ts";
-import type { ToolView } from "./tool-presentation.ts";
-import type { VisualizationItem } from "./visualization-layout.ts";
 
 // Sent only on the private MessagePort shared with the card runtime.
 export type VisualizationAction =
@@ -30,62 +20,21 @@ export interface VisualizationServices {
   openLink(url: string): void;
   interact(sessionId: string): void;
   showImageMenu(png: Uint8Array): Promise<void>;
-  read(sessionId: string, runId: string, artifactId: string): Promise<string>;
-  drafts(sessionId: string, runId: string): Promise<VisualizationDraft[]>;
-  regenerate(sessionId: string, title: string): Promise<void>;
+  read(sessionId: string, runId: string, path: string): Promise<string>;
 }
 
-const previewInterval = 150;
-const noDrafts: VisualizationDraft[] = [];
-
-// The model often starts with an unfinished tag or its stylesheet. Wait for
-// something the user can see before reserving an iframe in the conversation.
-function hasPreviewContent(html: string) {
-  let body = html.trimStart();
-  while (body.startsWith("<!--") || /^<style\b/i.test(body)) {
-    const closing = body.startsWith("<!--") ? /-->/ : /<\/style\s*>/i;
-    const end = closing.exec(body);
-    if (!end) return false;
-    body = body.slice(end.index + end[0].length).trimStart();
-  }
-  return body.length > 0 && (!body.startsWith("<") || /^<[a-z][^>]*>/i.test(body));
-}
-
-// Adapted from pi-generative-ui's WidgetSession coalescing and final flush.
-function useStreamingPreview(block: ToolView | undefined, running: boolean, readFailed: boolean) {
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [preview, setPreview] = useState<ReturnType<typeof visualizationToolPreview>>();
-  const flush = useEffectEvent(() => {
-    timer.current = undefined;
-    const next = block && visualizationToolPreview(block);
-    if (next) setPreview(next);
-  });
-  const args = block?.argsText;
-  const saved = Boolean(block?.visualization) && !readFailed;
-  const streaming = running && !block?.isError && !block?.visualization;
-  const schedule = useEffectEvent((live: boolean, useArtifact: boolean) => {
-    if (live) {
-      if (timer.current === undefined) timer.current = setTimeout(flush, preview ? previewInterval : 0);
-      return;
-    }
-    // Flush the last delta on a live transition. A cold completed card can
-    // read its artifact directly, and only needs tool arguments if that fails.
-    const pending = timer.current !== undefined;
-    clearTimeout(timer.current);
-    timer.current = undefined;
-    if (!useArtifact || pending || preview) flush();
-  });
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current);
-      timer.current = undefined;
-    },
-    [],
+function VisualizationError({ message, onReload }: { message: string; onReload: () => void }) {
+  return (
+    <div className="visualization-actions">
+      <span className="visualization-status" role="alert">
+        <CircleAlert size={15} aria-hidden="true" />
+        {message}
+      </span>
+      <button type="button" className="visualization-retry" onClick={onReload}>
+        重新加载
+      </button>
+    </div>
   );
-  useEffect(() => {
-    if (args) schedule(streaming, saved);
-  }, [args, saved, streaming]);
-  return preview;
 }
 
 const VisualizationFrame = memo(function VisualizationFrame({
@@ -93,20 +42,18 @@ const VisualizationFrame = memo(function VisualizationFrame({
   sessionId,
   title,
   html,
-  final,
   onReload,
 }: {
   services: VisualizationServices;
   sessionId: string;
   title: string;
   html: string;
-  final: boolean;
   onReload: () => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [load, setLoad] = useState(0);
   const [ready, setReady] = useState(false);
-  const [size, setSize] = useState({ height: 240, preview: false });
+  const [height, setHeight] = useState(240);
   const [failure, setFailure] = useState<"load" | "script">();
   const [imageError, setImageError] = useState(false);
   const handleAction = useEffectEvent((action: unknown) => {
@@ -129,10 +76,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
       }
       if (event.data?.type === "zpi:widget:error") setFailure("script");
       if (event.data?.type === "zpi:widget:height" && Number.isFinite(event.data.height))
-        setSize({
-          height: Math.min(10_000, Math.max(0, Math.ceil(event.data.height))),
-          preview: event.data.preview === true,
-        });
+        setHeight(Math.min(10_000, Math.max(0, Math.ceil(event.data.height))));
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -185,8 +129,8 @@ const VisualizationFrame = memo(function VisualizationFrame({
     return () => appearance.disconnect();
   }, [ready]);
   useEffect(() => {
-    if (ready) frame.current?.contentWindow?.postMessage({ type: "zpi:widget:update", html, final }, "*");
-  }, [ready, html, final]);
+    if (ready) frame.current?.contentWindow?.postMessage({ type: "zpi:widget:update", html }, "*");
+  }, [ready, html]);
   return (
     <>
       <iframe
@@ -195,7 +139,7 @@ const VisualizationFrame = memo(function VisualizationFrame({
         src={services.url}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        style={{ height: size.height, maxHeight: size.preview ? "min(65vh, 640px)" : undefined }}
+        style={{ height }}
         onLoad={() => {
           setReady(false);
           setLoad((previous) => previous + 1);
@@ -207,157 +151,64 @@ const VisualizationFrame = memo(function VisualizationFrame({
         </p>
       )}
       {failure && (
-        <div className="visualization-actions">
-          <span className="visualization-status" role="alert">
-            <CircleAlert size={15} aria-hidden="true" />
-            {failure === "script" ? "卡片交互运行失败" : "卡片未能载入"}
-          </span>
-          <button type="button" className="visualization-retry" onClick={onReload}>
-            重新加载
-          </button>
-        </div>
+        <VisualizationError
+          message={failure === "script" ? "卡片交互运行失败" : "卡片未能载入"}
+          onReload={onReload}
+        />
       )}
     </>
   );
 });
 
-function interruptedStatus(block: ToolView | undefined, hasPreview: boolean) {
-  if (block?.isError && block.output === visualizationSizeError)
-    return hasPreview ? "内容超过 256 KiB，已保留上一次预览" : "内容超过 256 KiB，无法显示预览";
-  return hasPreview ? "生成已中断 · 仅预览" : "可视化生成失败";
-}
-
-// React moves keyed siblings with insertBefore, which reloads an iframe even
-// when its DOM identity survives. Let React move an inert anchor and position
-// the live section next to it without disconnecting its browsing context.
-function CardSurface({ title, children }: { title: string; children: ReactNode }) {
-  const anchor = useRef<HTMLTemplateElement>(null);
-  const [section] = useState(() => {
-    const element = document.createElement("section");
-    element.className = "visualization-card";
-    element.dataset.testid = "visualization-card";
-    return element;
-  });
-  useLayoutEffect(() => {
-    const target = anchor.current;
-    const parent = target?.parentElement;
-    if (!target || !parent) return;
-    if (section.getAttribute("aria-label") !== title) section.setAttribute("aria-label", title);
-    if (section.nextSibling === target) return;
-    if (section.isConnected && parent.moveBefore) parent.moveBefore(section, target);
-    else parent.insertBefore(section, target);
-  });
-  useLayoutEffect(() => () => section.remove(), [section]);
-  return (
-    <>
-      <template ref={anchor} />
-      {createPortal(children, section)}
-    </>
-  );
-}
-
 function VisualizationCard({
   sessionId,
   runId,
   services,
-  block,
-  draft,
-  running,
+  reference,
+  status,
 }: {
   sessionId: string;
   runId: string;
   services: VisualizationServices;
-  block?: ToolView;
-  draft?: VisualizationDraft;
-  running: boolean;
+  reference: VisualizationReference;
+  status: RunView["status"];
 }) {
-  const artifact = block?.visualization;
-  const [retryState, setRetryState] = useState<"idle" | "sending" | "sent" | "error">("idle");
-  const [loaded, setLoaded] = useState<{ id: string; attempt: number; html?: string }>();
-  const [attempt, setAttempt] = useState(0);
-  const reload = useCallback(() => setAttempt((previous) => previous + 1), []);
-  const artifactId = artifact?.id;
+  const { path, title = "可视化" } = reference;
+  const [html, setHtml] = useState<string | null>();
+  const reload = useCallback(() => setHtml(undefined), []);
   useEffect(() => {
-    if (!artifactId) return;
+    if (status !== "completed" || html !== undefined) return;
     let current = true;
-    void services.read(sessionId, runId, artifactId).then(
-      (html) => {
-        if (current) setLoaded({ id: artifactId, attempt, html });
+    void services.read(sessionId, runId, path).then(
+      (source) => {
+        if (current) setHtml(source);
       },
       () => {
-        if (current) setLoaded({ id: artifactId, attempt });
+        if (current) setHtml(null);
       },
     );
     return () => {
       current = false;
     };
-  }, [artifactId, services, sessionId, runId, attempt]);
-  const result = artifact && loaded?.id === artifact.id && loaded.attempt === attempt ? loaded : undefined;
-  const complete = result?.html !== undefined;
-  const readFailed = result !== undefined && !complete;
-  const stream = useStreamingPreview(block, running, readFailed);
-  // A failed tool result may only contain a prefix of the last checkpoint.
-  const preview = draft && (!stream || draft.html.startsWith(stream.html)) ? draft : stream;
-  const title = artifact?.title ?? preview?.title ?? "可视化";
-  const html = result?.html ?? (preview && hasPreviewContent(preview.html) ? preview.html : undefined);
-  const interrupted = !artifact && (block?.isError || !running);
-  if (!html && !artifact && !block?.isError && !running) return null;
-  const status = readFailed
-    ? "可视化内容不可用"
-    : artifact && !complete && !running
-      ? "正在载入可视化"
-      : interrupted
-        ? interruptedStatus(block, Boolean(html))
-        : undefined;
-  if (!html && !status) return null;
+  }, [path, services, sessionId, runId, status, html]);
   return (
-    <CardSurface title={title}>
-      {html && (
+    <section className="visualization-card" data-testid="visualization-card" aria-label={title}>
+      {status !== "completed" || html === undefined ? (
+        <span className="visualization-status" role="status">
+          {status === "running" ? "等待回复完成" : status === "completed" ? "正在载入可视化" : "回复已中断"}
+        </span>
+      ) : html === null ? (
+        <VisualizationError message="可视化内容不可用" onReload={reload} />
+      ) : (
         <VisualizationFrame
-          key={attempt}
           services={services}
           sessionId={sessionId}
           title={title}
           html={html}
-          final={complete}
           onReload={reload}
         />
       )}
-      {status && (
-        <div className="visualization-actions">
-          <span className="visualization-status" role="status">
-            {(readFailed || interrupted) && <TriangleAlert size={15} aria-hidden="true" />}
-            {status}
-          </span>
-          {readFailed && (
-            <button type="button" className="visualization-retry" onClick={reload}>
-              重新加载
-            </button>
-          )}
-          {interrupted && (
-            <button
-              type="button"
-              className="visualization-retry"
-              disabled={retryState === "sending" || retryState === "sent"}
-              onClick={() => {
-                setRetryState("sending");
-                void services.regenerate(sessionId, title).then(
-                  () => setRetryState("sent"),
-                  () => setRetryState("error"),
-                );
-              }}
-            >
-              {retryState === "sent" ? "已发起重新生成" : "重新生成"}
-            </button>
-          )}
-        </div>
-      )}
-      {retryState === "error" && (
-        <p className="visualization-status" role="alert">
-          无法开始重新生成，请检查任务状态后重试。
-        </p>
-      )}
-    </CardSurface>
+    </section>
   );
 }
 
@@ -371,47 +222,21 @@ export function VisualizationCards({
   sessionId: string;
   run: RunView;
   services: VisualizationServices;
-  parts?: VisualizationItem[];
+  parts: VisualizationPart[];
   renderText: (text: string, index: number, streaming: boolean) => ReactNode;
 }) {
-  const running = run.status === "running";
-  const [saved, setSaved] = useState<{ runId: string; drafts: VisualizationDraft[] }>();
-  const { runId } = run;
-  const recoverable =
-    !running &&
-    (run.status !== "completed" ||
-      run.orderedBlocks.some((block) => isVisualizationBlock(block) && block.isError));
-  useEffect(() => {
-    if (!recoverable) return;
-    let current = true;
-    void services.drafts(sessionId, runId).then(
-      (drafts) => {
-        if (current && drafts.length) setSaved({ runId, drafts });
-      },
-      () => {},
-    );
-    return () => {
-      current = false;
-    };
-  }, [recoverable, sessionId, runId, services]);
-  const drafts = recoverable && saved?.runId === runId ? saved.drafts : noDrafts;
-  const pending = new Map(drafts.map((draft) => [draft.id, draft]));
-  const calls = new Map(drafts.filter((draft) => draft.toolCallId).map((draft) => [draft.toolCallId, draft]));
-
-  const output: ReactNode[] = [];
-  for (const part of parts ?? []) {
-    if (part.kind === "text") {
-      output.push(renderText(part.text, part.index, part.streaming));
-      continue;
-    }
-    const { block } = part;
-    const draft = pending.get(block.id) ?? calls.get(block.toolCallId);
-    if (draft) pending.delete(draft.id);
-    output.push(
-      <VisualizationCard key={block.id} {...{ sessionId, runId, services, block, draft, running }} />,
-    );
-  }
-  for (const draft of pending.values())
-    output.push(<VisualizationCard key={draft.id} {...{ sessionId, runId, services, draft, running }} />);
-  return output;
+  return parts.map((part, index) =>
+    part.kind === "text" ? (
+      renderText(part.text, part.index, run.status === "running" && index === parts.length - 1)
+    ) : (
+      <VisualizationCard
+        key={JSON.stringify([sessionId, run.runId, part.path])}
+        sessionId={sessionId}
+        runId={run.runId}
+        services={services}
+        reference={part}
+        status={run.status}
+      />
+    ),
+  );
 }

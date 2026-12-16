@@ -7,6 +7,7 @@ import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
+import { writeVisualizations } from "../helpers/visualizations.ts";
 
 async function withWidgets(
   widgets: string[],
@@ -16,24 +17,16 @@ async function withWidgets(
   const dir = await mkdtemp(join(tmpdir(), "zpi-widget-runtime-"));
   const project = join(dir, "project");
   await mkdir(project);
-  const server = await fakeServer((_, response, index) => {
+  let markers = "";
+  const server = await fakeServer((body, response, index) => {
     if (index === 0) {
-      send(
-        response,
-        chunk({
-          tool_calls: widgets.map((html, i) => ({
-            index: i,
-            id: `widget-${i}`,
-            type: "function",
-            function: {
-              name: "show_widget",
-              arguments: JSON.stringify({ title: `组件 ${i + 1}`, widget_code: html }),
-            },
-          })),
-        }),
-      );
-      done(response, "tool_calls");
-    } else done(response);
+      markers = writeVisualizations(body, response, widgets)
+        .map(({ marker }) => marker)
+        .join("\n");
+      return;
+    }
+    if (index === 1) send(response, chunk({ content: markers }));
+    done(response);
   });
   let app: ElectronApplication | undefined;
   try {
@@ -582,7 +575,7 @@ test("copies the current widget image, canvas or styled SVG only through the ima
   );
 });
 
-test("initializes bundled controls and icons after a streamed fragment completes", async () => {
+test("initializes bundled controls and icons after the reply completes", async () => {
   await withWidgets(
     [
       `<div class="nav nav-pills" role="tablist" aria-label="视图">

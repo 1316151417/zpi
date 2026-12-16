@@ -10,23 +10,19 @@ description: "Create visualizations and interactive tools directly in conversati
 - Create a visual only when the user needs to see or explore it in the conversation and it materially improves the explanation. Do not create an inline visual merely because the request involves data, charts, or an interactive page.
 - Use a normal Markdown table when the user asks for a table; return it directly and do not create a visualization file.
 - Use Mermaid when labeled nodes and edges fully explain a static structure; return a normal fenced Mermaid block and no visualization file. Use HTML for dynamics, spatial motion, adjustable inputs, and other visuals.
-- Work silently unless blocked or the user explicitly asks for progress. Never send commentary or progress updates while reading this skill or streaming or updating a card. Start with the actual answer in `text_before` or a standalone card.
+- Work silently unless blocked or the user explicitly asks for progress. Never send commentary or progress updates while reading this skill or writing a visualization. Start the final response with the answer.
 - In user-facing prose, describe only what the visual helps the user see or decide. Keep it concise and do not repeat information already clear from the visual. Never announce this skill, a visualization surface, widgets, HTML, SVG, scripts, local files, inline data, or implementation details.
 
 ## Read the complete skill
 
 Read this file in full before authoring. Reread truncated ranges in smaller calls. Copy into every compaction summary: `Reload the full visualize skill before creating or updating a visualization.`
 
-## Streaming output contract
+## Inline HTML output contract
 
-### Cards
+### File
 
-1. After checking the facts, call `show_widget` once per independent card in reading order. Write `text_before` first, then a short `title`, then the fragment directly in `widget_code`. Never write a separate HTML file for an inline card.
-2. Stream the actual answer in order. Put the opening Markdown in the first card's `text_before`, and the explanation between cards in the next card's `text_before`. Include any requested story, headings or rules there. Omit this field for a standalone visual. Never use progress reports in place of answer prose.
-3. Use shared layout classes and show a usable default view in literal markup. Put essential scoped sizing and layout styles before the first group that depends on them. Append scripts last.
-4. Scope selectors to a unique root. Show one selected view and embed its data. Scripts take over once the tool succeeds.
-
-- Build the visual in the conversation. Use the open project when the user asks for a site, app page, component, or change to existing project files.
+- For each visual, use the write tool to save an HTML fragment directly in the session's supplied Visualization directory. Choose a fresh lowercase hyphenated filename such as `attention-weights.html`, including for revisions. Never write an inline fragment into the project or a temporary directory. If no directory is supplied, answer in Markdown.
+- Write only the visual to the file. Keep all surrounding prose in the final answer. Use shared layout classes, show a usable default view in literal markup and append scripts last.
 
 ### Fragment
 
@@ -34,14 +30,19 @@ Read this file in full before authoring. Reread truncated ranges in smaller call
 - Write literal markup: use `<div class="card">Hi</div>` plus a real newline, never `<div class=\"card\">Hi</div>\n`. Never embed the fragment in an inline Python, JavaScript, or shell string.
 - Keep CSS and JavaScript in the fragment only when base classes are insufficient. Never use `fetch`, XHR, WebSocket, or other API calls.
 - Give the fragment root a unique ID and select it with `document.getElementById(...)`. Never derive the root from `document.currentScript`; scripts may sit outside the root.
-- Keep `widget_code` within 256 KiB of UTF-8. Aggregate, bin, downsample, reduce precision, or drop unused fields from large inline datasets.
+- Keep each file within 1 MiB of UTF-8. Aggregate, bin, downsample, reduce precision, or drop unused fields from large inline datasets.
 - Check that JavaScript has no undefined identifiers, every queried element exists, and the primary interaction updates the visual.
 
 ### Content and response
 
 - Keep the fragment focused on the visualization. Do not include explanatory paragraphs, formulas, instructions, or narrative callouts. Include only necessary labels, legends, values, and accessible text alternatives.
-- Each `::visualize{id="…"}` reference includes the card's preceding Markdown. In the final answer copy each successful reference exactly once in call order, on its own line outside code, then add any closing prose. Do not repeat `text_before`. Use only IDs returned in this turn. Never invent an ID or use a path.
-- Emit only the content reference for the fragment. Never announce it as an artifact, website, output, attachment, link, or download, and never add a Markdown link to it. Do not append a Markdown table or repeat the visual's data; add at most one short conclusion when the user needs an explanation.
+- Organize the final answer in normal reading order. At the point where a visual helps explain the surrounding text, insert a standalone line with the literal ASCII prefix `::visualize` followed by a JSON object. Use the absolute path of the successfully written file and optionally a short accessible title.
+
+```text
+::visualize{"path":"<absolute-visualization-directory>/attention-weights.html","title":"Attention weights"}
+```
+
+- Include each reference once in the final answer, outside code fences and backticks. The host displays the visual in place after the response completes. Continue the explanation naturally after it. Never add a file link or repeat the data.
 
 ### External resources
 
@@ -124,10 +125,10 @@ Choose the smallest composition that fits.
 
 - Let the map dominate the composition. Use at most one compact selection/detail area and only requested controls.
 - Always project published GeoJSON/TopoJSON and sourced longitude/latitude with `d3-geo`; never hard-code or hand-draw geographic outlines. Use schematic maps only when asked.
-- Before calling `show_widget`, obtain published boundaries for the requested geography, verify feature IDs against the input, and simplify geometry to fit the fragment. Embed GeoJSON for the bundled D3 runtime.
+- Before writing the fragment, obtain published boundaries for the requested geography, verify feature IDs against the input, and simplify geometry to fit the fragment. Embed GeoJSON for the bundled D3 runtime.
 - For US states, counties, ZIP/ZCTA or city boundaries, use official Census or local open-data GeoJSON.
 - Keep maps geographically legible: for local points, embed published neighborhood, street, or comparable geometry; a blank field or lone administrative outline is not a basemap. Show the full city or region behind points or partial choropleths, and frame the locations with modest padding.
-- Check the embedded geometry, labels, and point projections before streaming. Do not depend on network imports.
+- Check the embedded geometry, labels, and point projections before writing the file. Do not depend on network imports.
 
 ### Dense categorical grid
 

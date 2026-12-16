@@ -1,16 +1,9 @@
-import { visualizationArtifact } from "@zpi-dev/builtin-plugins/visualization";
 import { workDuration } from "./components/process-presentation.ts";
-import { isVisualizationBlock, visualizationToolPreview } from "./components/tool-input-preview.ts";
 import { cancelledWebTool, normalizeWebToolDetails } from "./components/web-tool-data.ts";
 import { advanceConversationRunPartition } from "./conversation-run-partition.ts";
 import type { DesktopEventEnvelope, RunView, SessionView, ViewBlock } from "./types.ts";
 import { resultText } from "./types.ts";
 
-export {
-  completeToolInput,
-  isVisualizationBlock,
-  visualizationToolPreview,
-} from "./components/tool-input-preview.ts";
 export function emptySession(sessionId: string, title = "新对话"): SessionView {
   return { sessionId, title, seq: 0, runs: [] };
 }
@@ -169,7 +162,6 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
       replace(id, {
         ...block,
         streaming: false,
-        ...(event.commentary && { commentary: true }),
         ...(block.startedAt !== undefined ? { endedAt: event.timestamp } : {}),
       });
   } else if (event.type === "settled") {
@@ -306,7 +298,6 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
               fileChange: event.fileChange,
               questionAnswers: event.questionAnswers,
               status: event.isError ? "error" : "completed",
-              visualization: event.visualization,
             }
           : {}),
       });
@@ -352,7 +343,6 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
             fileChange: previous?.type === "tool" ? previous.fileChange : undefined,
             questionAnswers: previous?.type === "tool" ? previous.questionAnswers : undefined,
             web: previous?.type === "tool" ? previous.web : undefined,
-            visualization: previous?.type === "tool" ? previous.visualization : undefined,
           });
         } else {
           const previous = oldBlocks.get(id);
@@ -367,26 +357,9 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
                 : {}),
             text: c.type === "text" ? c.text : c.thinking,
             ...(m.steered && { interrupted: true }),
-            ...(c.type === "text" && c.phase === "commentary" && { commentary: true }),
             streaming: false,
           });
           if (c.type === "text" && c.text.trim()) finalIds.push(id);
-        }
-      }
-      // An aborted stream may omit its unfinished tool call from the terminal
-      // assistant message. Keep the live widget until the durable draft is available.
-      if (m.stopReason === "aborted" || m.stopReason === "error" || m.stopReason === "length") {
-        for (const previous of oldBlocks.values()) {
-          if (
-            previous.messageId !== event.messageId ||
-            !isVisualizationBlock(previous) ||
-            previous.visualization ||
-            !previous.argsText
-          )
-            continue;
-          const closed = run.orderedBlocks.find((block) => block.id === previous.id);
-          if (!closed || (closed.type === "tool" && !visualizationToolPreview(closed)))
-            replace(previous.id, { ...previous, status: "error", isError: true });
         }
       }
       if (hasTools || finalIds.length) run.finalAnswerBlockIds = hasTools || m.steered ? [] : finalIds;
@@ -414,7 +387,6 @@ export function reduceSession(view: SessionView, envelope: DesktopEventEnvelope)
               m.details.hasFileChange === true,
           ),
           isError: m.isError,
-          visualization: visualizationArtifact(m.details, m),
           fileChange:
             m.details && typeof m.details === "object" && "fileChange" in m.details
               ? (m.details.fileChange as unknown as import("./types.ts").FileChangeSummary)

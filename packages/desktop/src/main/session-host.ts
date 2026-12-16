@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { assertSupportedOptions, contentText, isJsonObject, type Model } from "@zpi-dev/ai";
 import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
@@ -14,6 +14,7 @@ import {
 } from "@zpi-dev/builtin-plugins/runtime";
 import { sessionReferenceTranscriptReverse } from "@zpi-dev/builtin-plugins/transcripts";
 import type { PluginNotification } from "@zpi-dev/builtin-plugins/types";
+import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import { publicWebUrl } from "@zpi-dev/builtin-plugins/web/client";
 import {
   type AgentSession,
@@ -59,12 +60,7 @@ import type {
 } from "@zpi-dev/ui";
 import { draftReferenceWarningPrefix } from "@zpi-dev/ui/errors";
 import { splitFileLocation } from "@zpi-dev/ui/links";
-import {
-  isVisualizationBlock,
-  normalizeWebToolDetails,
-  reduceSession,
-  sessionViewBytes,
-} from "@zpi-dev/ui/projection";
+import { normalizeWebToolDetails, reduceSession, sessionViewBytes } from "@zpi-dev/ui/projection";
 import { parseSelectionPrompt, validSelections } from "@zpi-dev/ui/selections";
 import { readResourceText } from "../../../coding-agent/src/core/resources.ts";
 import type { AutoArchiveResult } from "../shared/auto-archive.ts";
@@ -121,7 +117,7 @@ import { isPathInside } from "./path-bounds.ts";
 import { ConfiguredHooks } from "./plugins/configured-hooks.ts";
 import { pluginHookGroups } from "./plugins/hook-catalog.ts";
 import { LocalPlugins } from "./plugins/local-plugins.ts";
-import { migrateVisualizationSnapshots, upgradeSessionPlugins } from "./plugins/settings.ts";
+import { upgradeSessionPlugins } from "./plugins/settings.ts";
 import { projectEvent, restoreView } from "./projection.ts";
 import { sessionActivityAt } from "./session-activity.ts";
 import {
@@ -133,7 +129,7 @@ import type { StorageIntent, TaskState } from "./state-store.ts";
 import type { SettingsStore } from "./storage.ts";
 import { retryStorageCleanup } from "./storage-cleanup.ts";
 import { loadTaskHistories } from "./task-state.ts";
-import { publishedVisualization, VisualizationStore, visualizationSkill } from "./visualization-store.ts";
+import { VisualizationStore, visualizationSkill } from "./visualization-store.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
 import {
@@ -274,9 +270,7 @@ export class SessionHost {
       join(productRoot, "cli", "db", "db.sqlite"),
     );
     this.errors = errors;
-    this.visualizations = new VisualizationStore(join(productRoot, "visualizations"), (error) =>
-      this.errors.write("visualization.draft", error),
-    );
+    this.visualizations = new VisualizationStore(join(productRoot, "visualizations"));
     this.drafts = new DraftStore(settings.state);
     this.requestFetch = requestFetch;
     this.attachments = new AttachmentStore(join(dir, "agent", "attachments"));
@@ -373,11 +367,7 @@ export class SessionHost {
       homeDirectory: homeDir,
       visualization: {
         skill: visualizationSkill(),
-        publish: async (_id, { title }, signal) => {
-          signal?.throwIfAborted();
-          // The tool call already persists the complete fragment in the session.
-          return { id: randomUUID(), title };
-        },
+        directory: (id) => this.visualizationDirectory(id),
       },
       storage: settings.state,
       files: { preview: (id, path) => readFilePreview(this.workspaceInfo(id).cwd, path) },
@@ -552,7 +542,7 @@ export class SessionHost {
             this.visualizations.directory(task.projectId ?? task.cwd ?? this.defaultWorkspace, task.id),
           );
         }
-        await rm(join(this.dir, "agent", "tool-output", task.id), { recursive: true, force: true });
+        await rm(this.toolOutputDirectory(task.id), { recursive: true, force: true });
       }
       this.settings.state.completeIntent(intent.operationId, () => {
         if (!committed) {
@@ -580,7 +570,6 @@ export class SessionHost {
     // Validate all task payloads before recovery writes or runtime restoration.
     const pendingImports = this.settings.state.pendingDesktopImports();
     const tasks = this.settings.state.listTasks("startup");
-    migrateVisualizationSnapshots(this.settings.state);
     this.settings.state.pruneAudit();
 
     // The database owns task identity and location. Unreferenced files are never adopted.
@@ -807,7 +796,7 @@ export class SessionHost {
           if (this.hasSnapshotReaders(owner)) continue;
           await this.attachments.deleteSession(owner);
           await this.plugins.deleteArtifacts(owner);
-          await rm(join(this.dir, "agent", "tool-output", owner), { recursive: true, force: true });
+          await rm(this.toolOutputDirectory(owner), { recursive: true, force: true });
           await rm(join(this.dir, "agent", "session-context", owner), { recursive: true, force: true });
         }
         await this.visualizations.remove(
@@ -1278,8 +1267,8 @@ export class SessionHost {
       if (fork && options.taskType !== "selection_side_chat") {
         await relocateSnapshotPaths(
           Object.values(fork.source.artifacts),
-          join(this.dir, "agent", "tool-output", fork.parentId),
-          join(this.dir, "agent", "tool-output", id),
+          this.toolOutputDirectory(fork.parentId),
+          this.toolOutputDirectory(id),
         );
       }
       if (fork?.attachmentIds?.length) {
@@ -1323,7 +1312,7 @@ export class SessionHost {
     } catch (error) {
       if (fork && !this.settings.state.db.prepare("select 1 from agent_db.session where id=?").get(id)) {
         if (fork.attachmentIds?.length) await this.attachments.deleteSession(id);
-        await rm(join(this.dir, "agent", "tool-output", id), { recursive: true, force: true });
+        await rm(this.toolOutputDirectory(id), { recursive: true, force: true });
       }
       // Leave the intent and file for deterministic recovery; never adopt an orphan by scanning.
       this.errors.write("session.create", error, { sessionId: id });
@@ -2382,18 +2371,25 @@ export class SessionHost {
     }
     return undefined;
   }
+  private toolOutputDirectory(id: string) {
+    return join(this.dir, "agent", "tool-output", id);
+  }
   private recordedChanges(id: string, runId: string, path?: string): FileChange[] {
     this.record(id);
     const index = this.requiredIndex(id);
     const boundary = index.findRun(runId);
     return boundary ? Array.from(index.fileChanges(boundary, path)) : [];
   }
+  // Internal HTML writes remain inspectable as tool operations but are not workspace edits.
+  private workspaceChanges(id: string, runId: string, path?: string) {
+    return this.recordedChanges(id, runId, path).filter((change) => !this.visualizations.isFile(change.path));
+  }
   private async turnChanges(
     id: string,
     changes: FileChange[],
     options: FileChangesOptions = {},
   ): Promise<DiffItem[]> {
-    const job = fileChanges(changes, join(this.dir, "agent", "tool-output", id), "本轮变更", {
+    const job = fileChanges(changes, this.toolOutputDirectory(id), "本轮变更", {
       ...options,
       signal: this.diffAbort.signal,
     });
@@ -2406,7 +2402,7 @@ export class SessionHost {
   }
   getChanges(id: string, runId: string, request: ChangeRequest): Promise<DiffItem[]> {
     const path = typeof request === "object" ? request.path : undefined;
-    return this.turnChanges(id, this.recordedChanges(id, runId, path), {
+    return this.turnChanges(id, this.workspaceChanges(id, runId, path), {
       includePatch: path !== undefined,
       includeStats: request === "stats",
       maxPatchBytes: 64 * 1024,
@@ -2419,12 +2415,12 @@ export class SessionHost {
     return { entries, isRepository: false, runId: latest?.runId };
   }
   async readTurnReviewDiff(id: string, runId: string, path: string): Promise<ReviewDiffData> {
-    const changes = this.recordedChanges(id, runId, path);
+    const changes = this.workspaceChanges(id, runId, path);
     const first = changes[0],
       last = changes.at(-1);
     if (!first || !last) throw new Error("not_found: 此轮文件快照不存在");
     const entry = (await this.turnChanges(id, changes))[0];
-    const root = join(this.dir, "agent", "tool-output", id);
+    const root = this.toolOutputDirectory(id);
     let beforeContent: string | null = null,
       afterContent: string | null = null;
     try {
@@ -2462,17 +2458,13 @@ export class SessionHost {
       if (change.patch) return change.patch;
       if (change.patchFile)
         return (
-          await readFileSnapshot(
-            change.patchFile,
-            join(this.dir, "agent", "tool-output", id),
-            8 * 1024 * 1024,
-          )
+          await readFileSnapshot(change.patchFile, this.toolOutputDirectory(id), 8 * 1024 * 1024)
         ).toString("utf8");
       return change.reason ?? "";
     }
     if (!key.startsWith("file:")) throw new Error("not_found: 修改记录不存在");
     const path = key.slice("file:".length);
-    const writes = this.recordedChanges(id, runId, path);
+    const writes = this.workspaceChanges(id, runId, path);
     const change = (await this.turnChanges(id, writes)).find((entry) => entry.id === key);
     if (!change) throw new Error("not_found: 修改记录不存在");
     return change.patch ?? change.reason ?? "";
@@ -2516,27 +2508,27 @@ export class SessionHost {
     const record = this.record(id);
     return this.visualizations.directory(record.projectId ?? this.cwd(record), id);
   }
-  async readVisualization(id: string, runId: string, artifact: string) {
-    const directory = this.visualizationDirectory(id);
-    const run = this.views.get(id)?.runs.find((run) => run.runId === runId);
-    const html = run && publishedVisualization(run, artifact);
-    if (html !== undefined) return html;
-    // Older pages can be outside the host's retained view.
+  async readVisualization(id: string, runId: string, path: string) {
     return this.readWorkspace(id, async () => {
       await this.prepareHistory(id);
-      const { index, start, end } = this.runBoundary(id, runId);
-      if (start <= (this.sideChatInheritance(id)?.hiddenEndSeq ?? 0))
+      const { index, run, start, end } = this.runBoundary(id, runId);
+      const task = this.settings.state.getTask(id);
+      if (end === undefined || start <= (this.sideChatInheritance(id, task)?.hiddenEndSeq ?? 0))
         throw new Error("not_found: 可视化不属于此会话");
-      const snapshot = index.snapshot();
-      return this.visualizations.restore(
+      const reply = index.finalReply(runId, start, end);
+      if (reply?.status !== "completed") throw new Error("not_found: 缺少完整的可视化回复");
+      if (!visualizationReply(reply.text)?.parts.some((part) => part.kind === "card" && part.path === path))
+        throw new Error("not_found: 此回复未引用该可视化");
+      const directory = this.visualizationDirectory(id);
+      let file: string | undefined;
+      if (task?.fork && dirname(path) !== directory)
+        for (const change of index.fileChanges(run, path)) file = change.afterFile;
+      return this.visualizations.read(
         directory,
-        artifact,
-        index.readRange(start, end ?? snapshot.endSeq, snapshot, ["message"]),
+        path,
+        file ? { file, root: this.toolOutputDirectory(id) } : undefined,
       );
     });
-  }
-  readVisualizationDrafts(id: string, runId: string) {
-    return this.visualizations.readDrafts(this.visualizationDirectory(id), runId);
   }
   async deleteSession(id: string): Promise<void> {
     if (
@@ -2629,30 +2621,7 @@ export class SessionHost {
       event,
       ...(activityAt !== undefined ? { activityAt } : {}),
     };
-    if (view) {
-      const updated = reduceSession(view, envelope);
-      this.views.set(id, updated);
-      const run = updated.runs.at(-1);
-      if (run?.runId === runId) {
-        if (
-          event.type === "block_start" ||
-          event.type === "block_delta" ||
-          event.type === "tool_ready" ||
-          event.type === "tool_start" ||
-          event.type === "tool_end"
-        ) {
-          // These events replace one block. The last block is normally the
-          // changed one, including for plain text after a published widget.
-          const before = view.runs.at(-1)?.orderedBlocks;
-          const index = run.orderedBlocks.findLastIndex((block, i) => block !== before?.[i]);
-          const block = run.orderedBlocks[index];
-          const previous = before?.[index];
-          if ((block && isVisualizationBlock(block)) || (previous && isVisualizationBlock(previous)))
-            this.visualizations.observe(this.visualizationDirectory(id), run);
-        } else if (event.type === "message_end" || event.type === "message_reset" || event.type === "settled")
-          this.visualizations.observe(this.visualizationDirectory(id), run);
-      }
-    }
+    if (view) this.views.set(id, reduceSession(view, envelope));
     for (const listener of this.listeners) {
       try {
         listener(structuredClone(envelope));
@@ -2844,25 +2813,10 @@ export class SessionHost {
     this.manager(id);
     const { index, start, end } = this.runBoundary(id, runId);
     if (end === undefined) throw new Error("busy: 只能分叉已结束的回复");
-    const snapshot = { ...index.snapshot(), endSeq: end };
-    const answer = index.lastAssistantSince(start, snapshot);
-    if (
-      answer?.type !== "message" ||
-      answer.message.role !== "assistant" ||
-      answer.message.content.some((part) => part.type === "toolCall") ||
-      !answer.message.content.some((part) => part.type === "text" && part.text.trim())
-    )
-      throw new Error("invalid_input: 此回复没有可分叉的完整正文");
-    const ending = index.getTail(snapshot)?.entry;
-    if (
-      ending?.type !== "custom" ||
-      ending.customType !== "zpi.run" ||
-      !isJsonObject(ending.data) ||
-      ending.data.phase !== "end" ||
-      ending.data.runId !== runId
-    )
-      throw new Error("storage: Invalid run end");
-    const status = ending.data.status as RunStatus;
+    const reply = index.finalReply(runId, start, end);
+    if (!reply) throw new Error("invalid_input: 此回复没有可分叉的完整正文");
+    const { snapshot } = reply;
+    const status = reply.status as RunStatus;
     await this.ensureSessionResources(id);
     const inherited = index.getStateAt(snapshot);
     const childId = randomUUID();
@@ -3007,8 +2961,8 @@ export class SessionHost {
         if (shellEffects)
           return { conflicts: [{ path: "bash/shell", reason: "bash/shell 修改已忽略", ignored: true }] };
         const plan = await planFileRewind(
-          this.recordedChanges(id, runId),
-          join(this.dir, "agent", "tool-output", id),
+          this.workspaceChanges(id, runId),
+          this.toolOutputDirectory(id),
           this.cwd(record),
         );
         if (plan.conflicts.length) return { conflicts: plan.conflicts };
@@ -3758,7 +3712,6 @@ export class SessionHost {
     for (const s of this.sessions.values()) await cleanup(() => s.dispose());
     await queueClose;
     await cleanup(() => this.automations.close());
-    await cleanup(() => this.visualizations.close());
     await cleanup(() => this.historyStorage.close());
     this.indexes.clear();
     if (errors.length === 1) throw errors[0];

@@ -128,7 +128,6 @@ import { filterSessionSuggestions } from "./session-suggestions.ts";
 import { filterSkillSuggestions, filterSubagentSuggestions } from "./skill-suggestions.ts";
 import { ToolBlock } from "./ToolBlock.tsx";
 import { ToolGroup } from "./ToolGroup.tsx";
-import { isVisualizationBlock } from "./tool-input-preview.ts";
 import { type ProcessItem, processItems } from "./tool-presentation.ts";
 import { UserMessageBody } from "./UserMessageBody.tsx";
 import { useTextFind } from "./use-text-find.ts";
@@ -628,32 +627,36 @@ export const RunGroup = memo(function RunGroup({
   useEffect(() => {
     if (!onEdit) setEditing(false);
   }, [onEdit]);
-  const presentation = runPresentation(run);
-  const { answer } = presentation;
-  const { inlineVisualizations, reply, placement } = useMemo(
-    () => replyPresentation(run, Boolean(visualizationServices && sessionId), answer),
-    [run, visualizationServices, sessionId, answer],
+  const presentation = useMemo(
+    () => replyPresentation(run, Boolean(visualizationServices && sessionId)),
+    [run, visualizationServices, sessionId],
   );
+  const { reply, placement } = presentation;
+  const { answer, process, defaultOpen } = runPresentation(run, presentation);
   const copyText = placement?.text ?? answer?.text;
-  const mayHaveDrafts = run.status !== "running" && run.status !== "completed";
-  const defaultOpen = !inlineVisualizations && presentation.defaultOpen;
-  const process = inlineVisualizations
-    ? presentation.process.filter(
-        (block) => block !== reply && !placement?.transient.has(block.id) && !isVisualizationBlock(block),
-      )
-    : presentation.process;
   const answerSources = useMemo(() => collectAnswerSources(run, answer?.id), [run, answer?.id]);
-  const latestText = run.orderedBlocks.findLast((block) => block.type === "text");
-  const previews =
-    previewServices && sessionId && workspace && latestText && run.status !== "running" ? (
-      <AssistantTurnPreviews
-        run={run}
-        sessionId={sessionId}
-        workspace={workspace}
-        services={previewServices}
-        autoOpen={previewAutoOpen}
-      />
-    ) : null;
+  const previewText = useMemo(() => {
+    if (run.status === "running" || !previewServices) return "";
+    return run.orderedBlocks
+      .flatMap((block) => {
+        if (block.type !== "text") return [];
+        const text = block === answer ? copyText : block.text;
+        return text?.trim() ? [text] : [];
+      })
+      .join("\n\n");
+  }, [answer, copyText, previewServices, run]);
+  const previews = previewText && previewServices && sessionId && workspace && (
+    <AssistantTurnPreviews
+      runId={run.runId}
+      text={previewText}
+      sessionId={sessionId}
+      workspace={workspace}
+      services={previewServices}
+      autoOpen={previewAutoOpen}
+    />
+  );
+  // An interrupted turn may only have process text, with no separate final answer.
+  const previewAnchor = previews && !answer ? process.findLast((block) => block.type === "text") : undefined;
   // 工具行保留在工作过程里，结果卡片等整轮回复结束后再跟随正文展示。
   const resultCards: ReactNode[] = [];
   if (renderToolResult && run.status !== "running") {
@@ -826,7 +829,7 @@ export const RunGroup = memo(function RunGroup({
             )}
           </div>
         )}
-        {!run.subagentNotification && (!inlineVisualizations || items.length > 0) && (
+        {!run.subagentNotification && (!placement || items.length > 0) && (
           <WorkProgress
             run={run}
             expanded={open}
@@ -890,7 +893,7 @@ export const RunGroup = memo(function RunGroup({
                       onLoadPatch={onLoadToolPatch ? loadToolPatch : undefined}
                     />
                   </StreamEntrance>
-                  {item.id === latestText?.id && previews}
+                  {item.id === previewAnchor?.id && previews}
                 </Fragment>
               ),
             )}
@@ -936,22 +939,22 @@ export const RunGroup = memo(function RunGroup({
             {run.notice}
           </div>
         )}
-        {!inlineVisualizations && loading}
+        {!placement && loading}
         {run.error && run.status !== "running" && (
           <Notice scope="turn" message={userErrorMessage(run.error)} />
         )}
         <div className="assistant-message-row">
-          {visualizationServices && sessionId && (inlineVisualizations || mayHaveDrafts) && (
+          {visualizationServices && sessionId && placement && (
             <VisualizationCards
               sessionId={sessionId}
               run={run}
               services={visualizationServices}
-              parts={placement?.parts}
+              parts={placement.parts}
               renderText={renderAssistantText}
             />
           )}
           {reply && !placement && renderAssistantText(reply.text)}
-          {inlineVisualizations && loading}
+          {placement && loading}
           {answer && previews}
           {resultCards.length > 0 && <div className="tool-result-cards">{resultCards}</div>}
           <ChangedFiles
@@ -1096,12 +1099,7 @@ export function Conversation({
       processedRuns.current.add(run);
       const key = `run:${view.sessionId}:${run.runId}`;
       const wasRunning = lifecycle.current.get(key);
-      if (
-        wasRunning &&
-        run.status !== "running" &&
-        !(visualizationServices && run.orderedBlocks.some(isVisualizationBlock))
-      )
-        runUpdates[run.runId] = false;
+      if (wasRunning && run.status !== "running") runUpdates[run.runId] = false;
       lifecycle.current.set(key, run.status === "running");
       for (const block of runPresentation(run).process) {
         if (block.type !== "thinking" || processedBlocks.current.has(block)) continue;
@@ -1115,7 +1113,7 @@ export function Conversation({
     }
     if (Object.keys(runUpdates).length) setExpanded((current) => ({ ...current, ...runUpdates }));
     if (Object.keys(blockUpdates).length) setBlocks((current) => ({ ...current, ...blockUpdates }));
-  }, [view.runs, view.sessionId, visualizationServices]);
+  }, [view.runs, view.sessionId]);
   const toggleBlock = useCallback(
     (blockId: string, value: boolean) => {
       manualBlocks.current.add(`${view.sessionId}:${blockId}`);

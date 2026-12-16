@@ -20,14 +20,5 @@ export const visualizationServices: VisualizationServices = {
       paneTask(window.zpi.setVisibleSideChat(sessionId).then(unwrap));
   },
   showImageMenu: (png) => window.zpi.showWidgetImageMenu(png).then(unwrap),
-  read: (sessionId, runId, id) => window.zpi.readVisualization(sessionId, runId, id).then(unwrap),
-  regenerate: async (sessionId, title) => {
-    unwrap(
-      await window.zpi.startRun({
-        sessionId,
-        text: `请重新生成中断的可视化 ${JSON.stringify(title)}。用 show_widget 生成这一张图。`,
-      }),
-    );
-  },
-  drafts: (sessionId, runId) => window.zpi.readVisualizationDrafts(sessionId, runId).then(unwrap),
+  read: (sessionId, runId, path) => window.zpi.readVisualization(sessionId, runId, path).then(unwrap),
 };

@@ -51,7 +51,6 @@ test("desktop Bash and shared controls work with subagents disabled; services ou
     "edit",
     "write",
     "AskUserQuestion",
-    "show_widget",
     "TaskStop",
     "CronCreate",
     "CronList",

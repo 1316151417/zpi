@@ -148,7 +148,7 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
     // A desktop without the viewer can still resume sessions containing this declaration.
     version: "1",
     name: "交互式可视化",
-    description: "在对话内逐步生成并展示可交互的图表和解释。",
+    description: "在回复正文中嵌入可交互的图表和演示。",
   },
 ];
 export const builtinPluginCatalog: readonly PluginSnapshot[] = [...builtinPlugins, ...desktopPluginManifests];

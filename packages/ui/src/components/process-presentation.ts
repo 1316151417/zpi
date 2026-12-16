@@ -2,11 +2,10 @@
 // v4/conversationTurnWorkSegments.ts (Apache-2.0).
 // See licenses/third-party-notices.txt for provenance.
 
+import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import type { RunView, ViewBlock } from "../types.ts";
-import { isVisualizationBlock } from "./tool-input-preview.ts";
-import { visualizationLayout } from "./visualization-layout.ts";
 
-export function runAnswerCandidate(run: RunView) {
+function runAnswerCandidate(run: RunView) {
   // 与轮尾展示共用判定：后续思考不遮挡答复，工具收尾或未标记的过程正文不能冒充最终答复。
   const tail = run.orderedBlocks.findLast(
     (block) => block.type === "tool" || (block.type === "text" && block.text.trim()),
@@ -14,24 +13,22 @@ export function runAnswerCandidate(run: RunView) {
   return tail?.type === "text" && run.finalAnswerBlockIds.includes(tail.id) ? tail : undefined;
 }
 
-export function runFinalAnswer(run: RunView) {
-  return run.status === "running" ? undefined : runAnswerCandidate(run);
-}
-
-// Reply rendering and in-conversation search must split exactly the same
-// Markdown. A subsequent tool call returns intermediate text to the work fold.
-export function replyPresentation(run: RunView, enabled: boolean, answer = runFinalAnswer(run)) {
-  const inlineVisualizations = enabled && run.orderedBlocks.some(isVisualizationBlock);
-  const reply = inlineVisualizations && run.status === "running" ? runAnswerCandidate(run) : answer;
-  const placement = inlineVisualizations ? visualizationLayout(run, reply) : undefined;
-  return { inlineVisualizations, reply, placement };
+// Streaming prose stays in the work fold unless it contains a visual.
+// Rendering and search must agree on which block and paragraphs are visible.
+export function replyPresentation(run: RunView, enabled: boolean) {
+  const candidate = enabled || run.status !== "running" ? runAnswerCandidate(run) : undefined;
+  const placement =
+    enabled && candidate
+      ? visualizationReply(candidate.text, Boolean(candidate.streaming || candidate.interrupted))
+      : undefined;
+  return { reply: run.status === "running" && !placement ? undefined : candidate, placement };
 }
 
 export function replyPartKey(base: string, index: number) {
   return index ? `${base}:part:${index}` : base;
 }
 
-export function runPresentation(run: RunView) {
+export function runPresentation(run: RunView, { reply, placement } = replyPresentation(run, false)) {
   const merged: (ViewBlock & { lastBlockId?: string })[] = [];
   const boundaries = new Set(run.compactions?.map((marker) => marker.afterBlockId));
   for (const block of run.orderedBlocks) {
@@ -54,14 +51,11 @@ export function runPresentation(run: RunView) {
       };
     } else merged.push(block);
   }
-  const visible = merged.filter((block) => block.type === "tool" || block.text.trim());
-  // ZCode 运行中把正文和思考、工具按原序放在工作区；终态只把末段正文移到折叠区外。
-  // 不能按 finalAnswerBlockIds 提前抽走全部正文，否则工具开始后正文会跳位，早期段落也会外露。
-  const answer = runFinalAnswer(run);
+  const process = merged.filter((block) => block !== reply && (block.type === "tool" || block.text.trim()));
   return {
-    process: visible.filter((block) => block !== answer),
-    answer,
-    defaultOpen: run.status !== "completed" || (!answer && visible.length > 0),
+    process,
+    answer: run.status === "running" ? undefined : reply,
+    defaultOpen: !placement && (run.status !== "completed" || (!reply && process.length > 0)),
   };
 }
 

@@ -63,7 +63,6 @@ export const visualizationBuild = {
   publicDir: "packages/desktop/src/visualization/assets",
   format: ["iife"],
   platform: "browser",
-  noExternal: ["dompurify", "morphdom"],
   bundle: true,
   target: "chrome120",
 };

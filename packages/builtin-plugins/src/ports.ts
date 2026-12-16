@@ -16,7 +16,6 @@ import type {
   SubagentTask,
   UserQuestionRequest,
 } from "./types.ts";
-import type { VisualizationArtifact, VisualizationContent } from "./visualization.ts";
 
 export interface PluginStorage {
   getSetting<T>(key: string): T | undefined;
@@ -72,7 +71,7 @@ export interface BuiltinPluginPorts {
   directory: string;
   visualization?: {
     skill: PluginSkill;
-    publish(id: string, content: VisualizationContent, signal?: AbortSignal): Promise<VisualizationArtifact>;
+    directory(id: string): string;
   };
   homeDirectory: string;
   storage: PluginStorage & {

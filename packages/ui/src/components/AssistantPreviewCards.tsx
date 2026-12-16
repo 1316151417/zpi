@@ -4,12 +4,8 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import type { LinkContext } from "../link-target.ts";
 import type { AssistantPreviewCard } from "../preview/assistant-preview-cards.ts";
 import { getAssistantPreviewCardsValidationSignature } from "../preview/assistant-preview-validation.ts";
-import {
-  advancePreviewAutoOpen,
-  type PreviewServices,
-  previewInputKey,
-} from "../preview/preview-lifecycle.ts";
-import type { RunView, SessionView } from "../types.ts";
+import { advancePreviewAutoOpen, type PreviewServices } from "../preview/preview-lifecycle.ts";
+import type { SessionView } from "../types.ts";
 import { userErrorMessage } from "../user-error.ts";
 import { OpenFileButton } from "./OpenFileButton.tsx";
 import { FileIcon } from "./Reference.tsx";
@@ -43,55 +39,44 @@ export function usePreviewAutoOpen(view: SessionView) {
   return useMemo(() => ({ target, consume }), [target, consume]);
 }
 export function AssistantTurnPreviews({
-  run,
+  runId,
+  text,
   sessionId,
   workspace,
   services,
   autoOpen,
 }: {
-  run: RunView;
+  runId: string;
+  text: string;
   sessionId: string;
   workspace: LinkContext;
   services: PreviewServices;
   autoOpen?: ReturnType<typeof usePreviewAutoOpen>;
 }) {
-  const text = run.orderedBlocks
-    .flatMap((block) => (block.type === "text" && block.text.trim() ? [block.text] : []))
-    .join("\n\n");
-  const input = { sessionId, runId: run.runId, text, cwd: workspace.cwd ?? "", home: workspace.home };
-  const key = previewInputKey(input);
+  const input = useMemo(
+    () => ({ sessionId, runId, text, cwd: workspace.cwd ?? "", home: workspace.home }),
+    [sessionId, runId, text, workspace.cwd, workspace.home],
+  );
   const [result, setResult] = useState<{
-    key: string;
+    input: typeof input;
     services: PreviewServices;
     cards: AssistantPreviewCard[];
   }>();
   const [error, setError] = useState("");
-  const canLoad = run.status !== "running" && Boolean(text.trim() && workspace.cwd);
   useEffect(() => {
-    if (!canLoad) return;
+    if (!input.cwd) return;
     let disposed = false;
-    const snapshot = JSON.parse(key) as string[];
-    void services
-      .load({
-        sessionId: snapshot[0],
-        runId: snapshot[1],
-        cwd: snapshot[2],
-        home: snapshot[3] || undefined,
-        text: snapshot[4],
-      })
-      .then(
-        (cards) => {
-          if (!disposed) setResult({ key, services, cards });
-        },
-        () => {
-          if (!disposed) setResult({ key, services, cards: [] });
-        },
-      );
+    void services.load(input).then(
+      (cards) => {
+        if (!disposed) setResult({ input, services, cards });
+      },
+      () => {},
+    );
     return () => {
       disposed = true;
     };
-  }, [canLoad, key, services]);
-  const visible = canLoad && result?.key === key && result.services === services ? result.cards : undefined;
+  }, [input, services]);
+  const visible = result?.input === input && result.services === services ? result.cards : undefined;
   const pptx = useMemo(
     () =>
       visible?.filter(
@@ -101,13 +86,13 @@ export function AssistantTurnPreviews({
     [visible],
   );
   useEffect(() => {
-    if (!autoOpen || autoOpen.target !== `${sessionId}:${run.runId}` || !pptx.length) return;
+    if (!autoOpen || autoOpen.target !== `${sessionId}:${runId}` || !pptx.length) return;
     const consumedKey = JSON.stringify([autoOpen.target, getAssistantPreviewCardsValidationSignature(pptx)]);
     if (!autoOpen.consume(consumedKey)) return;
     void (async () => {
       for (const card of pptx) await services.openFile(sessionId, card.path);
     })().catch((error) => setError(userErrorMessage(error)));
-  }, [autoOpen?.target, autoOpen?.consume, pptx, services, sessionId, run.runId]);
+  }, [autoOpen?.target, autoOpen?.consume, pptx, services, sessionId, runId]);
   if (!visible?.length) return null;
   return (
     <div className="assistant-preview-cards" data-testid="assistant-preview-cards">

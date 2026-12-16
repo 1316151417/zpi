@@ -602,7 +602,6 @@ async function launch(): Promise<void> {
         getWorkspaceInfo: 1,
         showWidgetImageMenu: 1,
         readVisualization: 3,
-        readVisualizationDrafts: 2,
         readFilePreview: 3,
         readWorkspaceDirectory: 3,
         workspaceGitStatus: 2,
@@ -977,9 +976,6 @@ async function launch(): Promise<void> {
           break;
         case "readVisualization":
           value = await host.readVisualization(string(0), string(1), string(2));
-          break;
-        case "readVisualizationDrafts":
-          value = await host.readVisualizationDrafts(string(0), string(1));
           break;
         case "readFilePreview":
           value = await readFilePreview(host.workspaceInfo(string(0)).cwd, string(1), args[2]);

@@ -3,7 +3,6 @@ import { dirname, join } from "node:path";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@zpi-dev/ai";
 import { contentText, isJsonObject, type UserMessage } from "@zpi-dev/ai";
-import { visualizationMaxIntroLength, visualizationToolName } from "@zpi-dev/builtin-plugins/visualization";
 import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import type {
   HistoryConfiguration,
@@ -636,12 +635,6 @@ export class HistoryIndex implements TranscriptStore {
     } else if (entry.type === "message" && entry.message.role === "assistant") {
       const source = contentText(entry.message.content);
       text = visualizationReply(source)?.text ?? source;
-      for (const part of entry.message.content) {
-        if (part.type !== "toolCall" || part.name !== visualizationToolName) continue;
-        const before = part.arguments.text_before;
-        if (typeof before === "string" && before.trim() && before.length <= visualizationMaxIntroLength)
-          text = text ? `${text}\n\n${before}` : before;
-      }
     }
     if (text) this.run("INSERT INTO transcript_search VALUES(?,?,?,?)", seq, this.currentRun, text);
   }
@@ -782,14 +775,30 @@ export class HistoryIndex implements TranscriptStore {
     state.lastMessageSeq = Number(last?.seq ?? state.lastMessageSeq);
     return state;
   }
-  lastAssistantSince(start: number, snapshot: TranscriptSnapshot) {
+  finalReply(runId: string, start: number, end: number) {
+    const snapshot = { ...this.snapshot(), endSeq: end };
     this.check(snapshot);
     const row = this.one(
       "SELECT seq,entry_id,length FROM transcript_entries WHERE path=? AND type='message' AND role='assistant' AND seq BETWEEN ? AND ? ORDER BY seq DESC LIMIT 1",
       start,
       snapshot.endSeq,
     );
-    return row ? this.readIndexedEntry(row, snapshot).entry : undefined;
+    const entry = row && this.readIndexedEntry(row, snapshot).entry;
+    if (entry?.type !== "message" || entry.message.role !== "assistant") return;
+    const { content } = entry.message;
+    if (content.some((part) => part.type === "toolCall")) return;
+    const reply = content.findLast((part) => part.type === "text" && part.text.trim());
+    if (reply?.type !== "text") return;
+    const ending = this.getTail(snapshot)?.entry;
+    if (
+      ending?.type !== "custom" ||
+      ending.customType !== "zpi.run" ||
+      !isJsonObject(ending.data) ||
+      ending.data.phase !== "end" ||
+      ending.data.runId !== runId
+    )
+      throw new Error("storage: Invalid run end");
+    return { text: reply.text, status: ending.data.status, snapshot };
   }
   firstUserAfter(start: number, end: number): number | undefined {
     const row = this.one(

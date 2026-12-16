@@ -20,7 +20,7 @@ export interface PreviewServices {
   openExternal(sessionId: string, url: string, localPath?: string): Promise<void>;
   fileAction(sessionId: string, path: string, action: FileAction): Promise<void>;
 }
-export function previewInputKey(input: PreviewInput): string {
+function previewInputKey(input: PreviewInput): string {
   return JSON.stringify([input.sessionId, input.runId, input.cwd, input.home ?? "", input.text]);
 }
 export function createPreviewLoader(services: {

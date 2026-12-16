@@ -182,28 +182,22 @@ function widgetFixture() {
     if (tag === "iframe") node.setAttribute("srcdoc", "");
     return node;
   }) as typeof document.createElement);
-  const cards = ["A", "B", "C"].map((title, index) => ({
-    id: title,
-    messageId: "tools",
-    type: "tool" as const,
-    toolCallId: title,
-    name: "show_widget",
-    argsText: "{}",
-    output: "",
-    status: "completed" as const,
-    visualization: { id: `95a053b7-b1ab-4d6e-ad69-c6bead0143b${index}`, title },
-  }));
-  const [a, b] = cards.map(({ visualization }) => `::visualize{id="${visualization.id}"}`);
-  const foreign = '::visualize{id="95a053b7-b1ab-4d6e-ad69-c6bead0143bf"}';
+  const a = '::visualize{"path":"/visuals/a.html","title":"A"}';
+  const b = '::visualize{"path":"/visuals/b.html","title":"B"}';
   const onCopy = vi.fn(async () => {});
+  const previewServices = {
+    load: vi.fn(async () => []),
+    openFile: vi.fn(),
+    openWebsite: vi.fn(),
+    openExternal: vi.fn(),
+    fileAction: vi.fn(),
+  };
   const services = {
     url: "about:blank",
     openLink: vi.fn(),
     interact: vi.fn(),
     showImageMenu: vi.fn(),
     read: vi.fn(async () => "<p>demo</p>"),
-    drafts: vi.fn(),
-    regenerate: vi.fn(),
   };
   const renderRun = async (run: RunView) => {
     await act(async () =>
@@ -216,6 +210,8 @@ function widgetFixture() {
           blocks: {},
           onBlockToggle: vi.fn(),
           onLink: vi.fn(),
+          workspace,
+          previewServices,
           visualizationServices: services,
           onCopy,
         }),
@@ -228,112 +224,11 @@ function widgetFixture() {
       container.querySelectorAll(".assistant-message-row > :is(.answer,.visualization-card)"),
       (node) => node.getAttribute("aria-label") ?? node.textContent,
     );
-  return { cards, a, b, foreign, order, services, onCopy, renderRun };
+  return { a, b, order, services, previewServices, onCopy, renderRun };
 }
 
-it("caps large preview measurements until the frame reports its final height", async () => {
-  const { cards, renderRun } = widgetFixture();
-  await renderRun({
-    runId: "run",
-    status: "running",
-    startedAt: 1,
-    userMessage: "问题",
-    orderedBlocks: [cards[0]],
-    finalAnswerBlockIds: [],
-  });
-  const frame = container.querySelector("iframe");
-  if (!frame?.contentWindow) throw new Error("Missing widget frame");
-  const measure = async (height: number, preview: boolean) => {
-    await act(async () => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          source: frame.contentWindow,
-          data: { type: "zpi:widget:height", height, preview },
-        }),
-      );
-    });
-  };
-  await measure(2557, true);
-  expect(frame.style.maxHeight).toBe("min(65vh, 640px)");
-  await measure(584, true);
-  expect(frame.style.maxHeight).toBe("min(65vh, 640px)");
-  await measure(584, false);
-  expect(frame.style.maxHeight).toBe("");
-  expect(frame.style.height).toBe("584px");
-});
-
-it("streams introductory Markdown before either iframe and keeps the order as partial references arrive", async () => {
-  const { cards, a, b, order, services, onCopy, renderRun } = widgetFixture();
-  const [first, second] = cards.map((card, i) => ({
-    ...card,
-    argsText: JSON.stringify({
-      text_before: i ? "**过渡**" : "开场",
-      title: card.id,
-      widget_code: "<p>demo</p>",
-    }),
-  }));
-  const partial = (card: typeof first, argsText: string) => ({
-    ...card,
-    status: "preparing" as const,
-    visualization: undefined,
-    argsText,
-  });
-  const render = async (blocks: RunView["orderedBlocks"], text = "", done = false) =>
-    renderRun({
-      runId: "run",
-      userMessage: "问题",
-      startedAt: 1,
-      status: done ? "completed" : "running",
-      orderedBlocks: text
-        ? [...blocks, { type: "text", messageId: "end", id: "reply", text, streaming: !done }]
-        : blocks,
-      finalAnswerBlockIds: text ? ["reply"] : [],
-    });
-  await render([partial(first, '{"text_before":"开')]);
-  expect(order()).toEqual(["开"]);
-  const opening = container.querySelector(".answer");
-  await render([first]);
-  const frame = container.querySelector('iframe[title="A"]');
-  expect(frame).not.toBeNull();
-  expect(order()).toEqual(["开场", "A"]);
-  await render([first, partial(second, '{"text_before":"**过渡**","title":"B"')]);
-  expect(order()).toEqual(["开场", "A", "过渡"]);
-  for (const prefix of [
-    "",
-    a.slice(0, 8),
-    a,
-    `${a}\n\n${b.slice(0, -2)}`,
-    `${a}\n${b}`,
-    "开场",
-    `开场\n${a}\n**过`,
-  ]) {
-    await render([first, second], prefix);
-    expect(order()).toEqual(["开场", "A", "过渡", "B"]);
-  }
-  const end = `${a}\n\n${b}\n\n结尾`;
-  await render([first, second], end);
-  expect(order()).toEqual(["开场", "A", "过渡", "B", "结尾"]);
-  const run = await render([first, second], end, true);
-  expect(order()).toEqual(["开场", "A", "过渡", "B", "结尾"]);
-  expect(container.querySelector('iframe[title="A"]')).toBe(frame);
-  expect(container.querySelector(".answer")).toBe(opening);
-  expect(services.read).toHaveBeenCalledTimes(2);
-  const targets = createConversationFindIndex(workspace, [], [], true).read(run);
-  expect(targets.slice(1).map((target) => target.text)).toEqual(["开场", "过渡", "结尾"]);
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>('.assistant-message-actions [aria-label="复制"]')?.click(),
-  );
-  expect(onCopy).toHaveBeenCalledWith("开场\n\n**过渡**\n\n结尾");
-  await render([first, second], `开场\n${a}\n结尾`, true);
-  expect(order()).toEqual(["开场", "A", "过渡", "B", "结尾"]);
-  await render([first, second], `补充\n${a}\n${b}`, true);
-  expect(order().slice(1)).toEqual(["A", "过渡", "B"]);
-  expect(order()[0]).toContain("开场");
-  expect(order()[0]).toContain("补充");
-});
-
-it("places only this turn's widgets between searchable Markdown sections and copies just the prose", async () => {
-  const { cards, a, b, foreign, order, services, onCopy, renderRun } = widgetFixture();
+it("loads referenced files only on completion, in prose order, and copies and searches just the Markdown", async () => {
+  const { a, b, order, services, previewServices, onCopy, renderRun } = widgetFixture();
   const render = async (text: string, streaming = false) => {
     const run: RunView = {
       runId: "run",
@@ -342,7 +237,6 @@ it("places only this turn's widgets between searchable Markdown sections and cop
       userMessage: "问题",
       orderedBlocks: [
         { id: "work", type: "text", messageId: "tools", text: "过程提示" },
-        ...cards,
         { id: "reply", type: "text", messageId: "end", text, streaming },
       ],
       finalAnswerBlockIds: ["reply"],
@@ -350,19 +244,23 @@ it("places only this turn's widgets between searchable Markdown sections and cop
     return renderRun(run);
   };
   await render("引言", true);
-  const first = container.querySelector(".assistant-message-row > .answer");
   await render(`引言\n\n${b.slice(0, -3)}`, true);
-  expect(order()).toEqual(["A", "B", "C", "引言"]);
-  const frame = container.querySelector('iframe[title="B"]');
-  expect(frame).not.toBeNull();
+  expect(order()).toEqual(["引言"]);
   const prose = `引言\n\n${b}\n\n**分析**\n\n${a}\n\n结论`;
   await render(prose, true);
-  expect(order()).toEqual(["C", "引言", "B", "分析", "A", "结论"]);
-  expect(container.querySelector(".assistant-message-row > .answer")).toBe(first);
-  const run = await render(`${prose}\n\n${b}\n\n${foreign}`);
-  expect(order()).toEqual(["C", "引言", "B", "分析", "A", "结论"]);
-  expect(container.querySelector('iframe[title="B"]')).toBe(frame);
-  expect(services.read).toHaveBeenCalledTimes(3);
+  expect(order()).toEqual(["引言", "B", "分析", "A", "结论"]);
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(services.read).not.toHaveBeenCalled();
+  const run = await render(`${prose}\n\n${b}`);
+  expect(order()).toEqual(["引言", "B", "分析", "A", "结论"]);
+  expect(services.read.mock.calls).toEqual([
+    ["session", "run", "/visuals/b.html"],
+    ["session", "run", "/visuals/a.html"],
+  ]);
+  expect(container.querySelectorAll("iframe")).toHaveLength(2);
+  expect(previewServices.load).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "过程提示\n\n引言\n\n**分析**\n\n结论" }),
+  );
   expect(container.textContent).not.toContain("过程提示");
   const targets = createConversationFindIndex(workspace, [], [], true).read(run).slice(2);
   expect(targets.map((target) => target.text)).toEqual(["引言", "分析", "结论"]);
@@ -375,10 +273,30 @@ it("places only this turn's widgets between searchable Markdown sections and cop
   );
   expect(onCopy).toHaveBeenCalledWith("引言\n\n**分析**\n\n结论");
   await render(a);
-  expect(order()).toEqual(["B", "C", "A"]);
+  expect(order()).toEqual(["A"]);
   expect(container.querySelector('.assistant-message-actions [aria-label="复制"]')).toBeNull();
   await render("旧回复");
-  expect(order()).toEqual(["A", "B", "C", "旧回复"]);
+  expect(order()).toEqual(["旧回复"]);
+});
+
+it("retries a failed file read without reloading adjacent cards", async () => {
+  const { a, b, services, renderRun } = widgetFixture();
+  services.read.mockRejectedValueOnce(new Error("missing"));
+  await renderRun({
+    runId: "run",
+    status: "completed",
+    startedAt: 1,
+    userMessage: "问题",
+    orderedBlocks: [{ id: "reply", messageId: "end", type: "text", text: `${a}\n${b}` }],
+    finalAnswerBlockIds: ["reply"],
+  });
+  const sibling = container.querySelector('iframe[title="B"]');
+  expect(sibling).not.toBeNull();
+  expect(container.querySelector(".visualization-status")?.textContent).toBe("可视化内容不可用");
+  await act(async () => container.querySelector<HTMLButtonElement>(".visualization-retry")?.click());
+  expect(services.read).toHaveBeenCalledTimes(3);
+  expect(container.querySelector('iframe[title="B"]')).toBe(sibling);
+  expect(container.querySelectorAll("iframe")).toHaveLength(2);
 });
 
 it("indexes a background result heading using the same rendered key", async () => {

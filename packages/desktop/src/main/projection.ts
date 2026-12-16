@@ -1,6 +1,5 @@
 import type { Message } from "@zpi-dev/ai";
 import { isJsonObject } from "@zpi-dev/ai";
-import { visualizationArtifact } from "@zpi-dev/builtin-plugins/visualization";
 import type { AgentSessionEvent, Attachment, SessionEntry } from "@zpi-dev/coding-agent";
 import { patchLineCounts, projectStreamedToolJournal } from "@zpi-dev/coding-agent";
 import type {
@@ -87,16 +86,8 @@ export function projectEvent(event: AgentSessionEvent, messageId: string): Deskt
       return { type: "block_delta", messageId, contentIndex: e.contentIndex, delta: e.delta };
     if (e.type === "toolcall_end")
       return { type: "tool_ready", messageId, contentIndex: e.contentIndex, toolCall: e.toolCall };
-    if (e.type === "thinking_end" || e.type === "text_end") {
-      const part = e.partial.content[e.contentIndex];
-      return {
-        type: "block_end",
-        messageId,
-        contentIndex: e.contentIndex,
-        timestamp: Date.now(),
-        ...(part?.type === "text" && part.phase === "commentary" && { commentary: true }),
-      };
-    }
+    if (e.type === "thinking_end" || e.type === "text_end")
+      return { type: "block_end", messageId, contentIndex: e.contentIndex, timestamp: Date.now() };
   }
   if (event.type === "tool_execution_start")
     return {
@@ -116,7 +107,6 @@ export function projectEvent(event: AgentSessionEvent, messageId: string): Deskt
       ),
     };
   if (event.type === "tool_execution_end") {
-    const visualization = visualizationArtifact(event.result.details, event);
     return {
       type: "tool_end",
       toolCallId: event.toolCallId,
@@ -125,7 +115,6 @@ export function projectEvent(event: AgentSessionEvent, messageId: string): Deskt
       hasFileChange: isJsonObject(event.result.details) && isJsonObject(event.result.details.fileChange),
       fileChange: fileChangeSummary(event.result.details),
       questionAnswers: questionAnswers(event.toolName, event.result.details),
-      ...(visualization && { visualization }),
       web: normalizeWebToolDetails(
         isJsonObject(event.result.details) ? event.result.details.web : undefined,
         event.toolName,
@@ -294,7 +283,6 @@ function visibleMessage(message: Message): Message {
   if (message.role === "toolResult") {
     const fileChange = fileChangeSummary(message.details);
     const answers = questionAnswers(message.toolName, message.details);
-    const artifact = visualizationArtifact(message.details, message);
     const web = normalizeWebToolDetails(
       isJsonObject(message.details) ? message.details.web : undefined,
       message.toolName,
@@ -305,7 +293,6 @@ function visibleMessage(message: Message): Message {
         hasFileChange: isJsonObject(message.details) && isJsonObject(message.details.fileChange),
         ...(fileChange ? { fileChange: { ...fileChange } } : {}),
         ...(answers ? { questionAnswers: { answers: answers.answers } } : {}),
-        ...(artifact ? { visualization: artifact } : {}),
         ...(web ? { web: JSON.parse(JSON.stringify(web)) } : {}),
       },
       content: message.content.map((c) =>

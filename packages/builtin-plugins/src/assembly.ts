@@ -33,7 +33,7 @@ export interface BuiltinPluginBindings {
   };
   questionTool(sessionId: string): ToolDefinition;
   webTools(): ToolDefinition[];
-  visualizationTool?(sessionId: string): ToolDefinition;
+  visualizationDirectory?(sessionId: string): string;
   background: {
     tool(sessionId: string, cwd: string, child: boolean): ToolDefinition;
     taskBackend(): TaskBackend;
@@ -157,8 +157,12 @@ export function resolveBuiltinPlugins(
     }),
   };
   const resolved = snapshots.map((snapshot): RuntimeContribution => {
-    if (snapshot.id === desktopPluginIds.visualization && ports.visualizationTool)
-      return { plugin: { ...snapshot, tools: [ports.visualizationTool(context.sessionId)] } };
+    if (snapshot.id === desktopPluginIds.visualization && ports.visualizationDirectory && !context.preview) {
+      const directory = ports.visualizationDirectory(context.sessionId);
+      const output = `For inline visuals, follow the visualize skill. Use write to save each HTML fragment in this session's visualization directory. In your final answer, put ::visualize{"path":"<absolute-path>"} on its own line where the visual belongs.
+Visualization directory: ${JSON.stringify(directory)}`;
+      return { plugin: { ...snapshot, contextInstructions: () => ({ output }) } };
+    }
     if (!snapshot.runtime) return { plugin: snapshot };
     if (!runtimes[snapshot.runtime] && ports.external) return { plugin: ports.external.bind(snapshot) };
     return runtimes[snapshot.runtime](snapshot);

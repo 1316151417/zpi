@@ -1,48 +1,9 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { PluginSnapshot } from "@zpi-dev/coding-agent";
 import { expect, test } from "vitest";
 import { SessionHost } from "../src/main/session-host.ts";
 import { SettingsStore } from "../src/main/storage.ts";
-import { cleanup, codec, fixture, run } from "./helpers/context-fixture.ts";
-
-test("old preview sessions become portable on startup, including sessions which are never opened", async () => {
-  const f = await fixture();
-  await run(f, "first request");
-  const id = f.session.id;
-  const task = f.settings.state.getTask(id);
-  if (!task) throw new Error("Missing test session");
-  const frozen = task.frozenConfiguration as { plugins: PluginSnapshot[] };
-  const widget = frozen.plugins.find((plugin) => plugin.id === "zpi.visualize");
-  if (!widget) throw new Error("Missing visualization declaration");
-  expect(widget.runtime).toBeUndefined();
-  expect(widget.skills).toBeUndefined();
-  const portable = structuredClone(frozen);
-
-  // Recreate the previous preview's frozen declaration and start the new desktop on that profile.
-  await f.host.close();
-  widget.runtime = "desktop.visualization";
-  widget.skills = [
-    { name: "zpi-visualize", path: "/old/SKILL.md", baseDir: "/old", body: "old", description: "old" },
-  ];
-  f.settings.state.upsertTask({ ...task, frozenConfiguration: frozen });
-  f.settings.state.db
-    .prepare("DELETE FROM app_settings WHERE key=?")
-    .run("migration.visualization-optional-v1");
-  f.settings.setPluginEnabled("zpi.visualize", false);
-  const settings = new SettingsStore(f.dir, codec);
-  const restored = new SessionHost(f.dir, settings, f.resources, f.workspace);
-  cleanup.push(() => restored.close());
-  await restored.init();
-  expect(settings.state.getTask(id)?.frozenConfiguration).toEqual(portable);
-  expect((await restored.getSkillSettings()).skills).toEqual([]);
-  await restored.startRun({ sessionId: id, text: "continue" });
-  await restored.activeRuns.get(id)?.done;
-  expect(f.server.requests.at(-1)?.tools).toContainEqual(
-    expect.objectContaining({ function: expect.objectContaining({ name: "show_widget" }) }),
-  );
-  expect((await restored.listSessionSkills(id)).skills.map((skill) => skill.name)).toContain("visualize");
-});
+import { cleanup, codec, fixture } from "./helpers/context-fixture.ts";
 
 test("settings expose visualize only while its plugin supplies the global skill", async () => {
   const f = await fixture();
@@ -99,7 +60,7 @@ test("interrupted visualization directory cleanup is retried after restart", asy
   expect(f.settings.state.pendingCleanup()).toHaveLength(0);
 });
 
-test("a same-name project visualization skill wins while the widget tool remains usable across restart", async () => {
+test("a same-name project visualization skill wins while the session directory remains available across restart", async () => {
   const f = await fixture();
   const name = "visualize";
   const description = "Use the project diagram conventions";
@@ -120,9 +81,7 @@ test("a same-name project visualization skill wins while the widget tool remains
     await host.activeRuns.get(id)?.done;
     const request = f.server.requests.at(-1);
     expect(request?.messages).toContainEqual(expect.objectContaining({ role: "user", content: text }));
-    expect(request?.tools).toContainEqual(
-      expect.objectContaining({ function: expect.objectContaining({ name: "show_widget" }) }),
-    );
+    expect(JSON.stringify(request?.messages)).toContain("Visualization directory: ");
     const messages = JSON.stringify(request?.messages);
     expect(messages.match(/<name>visualize<\/name>/g)).toHaveLength(1);
     expect(messages).toContain(description);

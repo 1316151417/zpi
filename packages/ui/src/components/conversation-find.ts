@@ -69,7 +69,7 @@ export function createConversationFindIndex(
       };
       const answerKey = `${run.runId}:answer`;
       for (const block of run.orderedBlocks) {
-        if (block.type !== "text" || placement?.transient.has(block.id)) continue;
+        if (block.type !== "text") continue;
         if (block === reply && placement) continue;
         add(block === reply ? answerKey : block.id, block.text);
       }

@@ -305,9 +305,6 @@
 .visualization-status[role="alert"] {
   color: var(--color-error);
 }
-.visualization-status[role="status"] svg {
-  color: var(--color-waiting);
-}
 .visualization-card iframe {
   /* Offset the widget's 5px paint gutter so its content aligns with prose. */
   display: block;
@@ -357,10 +354,7 @@
   font-size: var(--text-caption);
   font-weight: 500;
 }
-.visualization-retry:hover:not(:disabled) {
+.visualization-retry:hover {
   background: var(--color-hover);
   border-color: var(--color-border-strong);
-}
-.visualization-retry:disabled {
-  color: var(--color-text-muted);
 }

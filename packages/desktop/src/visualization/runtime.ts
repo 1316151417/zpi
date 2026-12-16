@@ -1,7 +1,7 @@
 import type { VisualizationAction } from "@zpi-dev/ui";
-import DOMPurify from "dompurify";
+import { visualizationMaxBytes } from "../shared/visualization.ts";
 import { widgetImageAt, widgetImagePng } from "./image.ts";
-import { applyHTML, runScripts } from "./morph.ts";
+import { runScripts } from "./scripts.ts";
 
 const root = document.getElementById("widget");
 const components = document.querySelector<HTMLTemplateElement>("#zpi-components");
@@ -12,8 +12,7 @@ helpers.innerHTML = components.innerHTML;
 components.replaceWith(helpers);
 if (!root) throw new Error("Missing visualization root");
 
-let finalized = false;
-let previousPreview: string | undefined;
+let initialized = false;
 let sendAction: ((action: VisualizationAction, options?: StructuredSerializeOptions) => void) | undefined;
 let previousSize: { height: number; viewport: number; width: number } | undefined;
 let reportedHeight = 0;
@@ -30,13 +29,13 @@ const measure = () => {
   }
   if (height === reportedHeight) return;
   reportedHeight = height;
-  parent.postMessage({ type: "zpi:widget:height", height, preview: !finalized }, "*");
+  parent.postMessage({ type: "zpi:widget:height", height }, "*");
 };
 new ResizeObserver(measure).observe(document.body);
 
 let reportedError = false;
 function reportScriptError() {
-  if (!finalized || reportedError) return;
+  if (!initialized || reportedError) return;
   reportedError = true;
   if (root) root.inert = true;
   parent.postMessage({ type: "zpi:widget:error" }, "*");
@@ -77,53 +76,21 @@ window.addEventListener("message", (event) => {
     // Keep the port private to the runtime so only trusted input reaches the host.
     event.stopImmediatePropagation();
     const [port] = event.ports;
-    if (port && !sendAction && !finalized) sendAction = port.postMessage.bind(port);
+    if (port && !sendAction && !initialized) sendAction = port.postMessage.bind(port);
     return;
   }
   if (event.data?.type !== "zpi:widget:update") return;
-  const { html, final } = event.data;
-  if (finalized || typeof html !== "string" || html.length > 256 * 1024) return;
-  finalized = final === true;
-  // Morph only inert markup until the tool succeeds.
-  const markup = finalized
-    ? html
-    : DOMPurify.sanitize(html, {
-        FORCE_BODY: true,
-        // A template's contents live in a separate fragment that morphdom does
-        // not update. Install templates from the completed fragment before scripts run.
-        FORBID_TAGS: ["script", "template", "iframe", "object", "embed", "base", "meta", "link"],
-        // Keep form layout inside the inert root. The iframe sandbox and CSP
-        // disable submission in both phases; previews also omit destinations.
-        FORBID_ATTR: ["action", "formaction"],
-      });
-  // Chunks inside an unfinished script can all sanitize to the same visible frame.
-  if (!finalized && markup === previousPreview) return;
+  const { html } = event.data;
+  if (initialized || typeof html !== "string" || html.length > visualizationMaxBytes) return;
+  initialized = true;
   // Register the calendar before any fragment script assigns its events.
-  const calendar = finalized && /\bviz-calendar\b/i.test(html) ? '<script src="/calendar.js"></script>' : "";
-  applyHTML(root, calendar + markup);
-  if (!finalized) {
-    // Until the author's CSS arrives an unsized SVG takes the full row width.
-    // Give icon-sized viewBoxes intrinsic dimensions only in the inert preview.
-    // Author CSS takes precedence and the final morph restores the original SVG.
-    for (const svg of root.querySelectorAll<SVGSVGElement>("svg[viewBox]:not([width]):not([height])")) {
-      const box = svg.viewBox.baseVal;
-      if (box.width > 0 && box.height > 0 && Math.max(box.width, box.height) <= 64)
-        svg.setAttribute("width", String(box.width));
-    }
-  }
-  previousPreview = finalized ? undefined : markup;
-  if (finalized) {
-    // Release the host's preview limit with the first *final* measurement,
-    // even if the style rules already produced the same height while streaming.
-    previousSize = undefined;
-    reportedHeight = 0;
-    // Initialize shared controls once, after the fragment has populated its DOM.
-    void runScripts(root)
-      .then(() => runScripts(helpers))
-      .then(() => {
-        if (!reportedError) root.inert = false;
-      }, reportScriptError);
-  }
+  const calendar = /\bviz-calendar\b/i.test(html) ? '<script src="/calendar.js"></script>' : "";
+  root.innerHTML = calendar + html;
+  void runScripts(root)
+    .then(() => runScripts(helpers))
+    .then(() => {
+      if (!reportedError) root.inert = false;
+    }, reportScriptError);
   measure();
 });
 
@@ -136,7 +103,7 @@ function openAnchor(event: MouseEvent) {
   event.preventDefault();
   if (
     !root?.inert &&
-    finalized &&
+    initialized &&
     event.isTrusted &&
     navigator.userActivation.isActive &&
     !anchor.hasAttribute("download") &&
@@ -174,7 +141,7 @@ window.addEventListener(
 window.addEventListener(
   "dragstart",
   (event) => {
-    if (!event.isTrusted || !finalized || root.inert || !sendAction || !pointer) return;
+    if (!event.isTrusted || !initialized || root.inert || !sendAction || !pointer) return;
     const image = widgetImageAt(event);
     const file = event.dataTransfer?.files[0];
     if (!(image instanceof HTMLImageElement) || !file?.type.startsWith("image/")) return;
