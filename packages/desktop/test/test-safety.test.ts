@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { finished } from "node:stream/promises";
 import { createPackage } from "@electron/asar";
 import { expect, test } from "vitest";
 import { automationContract } from "../../../tests/helpers/desktop-isolation.ts";
@@ -24,11 +25,11 @@ test("an incomplete packaged build fails before Electron can open a native error
       JSON.stringify({ dependencies: { "detect-libc": "2.1.2" } }),
     );
     const broken = join(dir, "broken.asar");
-    await createPackage(source, broken);
+    await finished(await createPackage(source, broken));
     expect(() => checkPackagedEntry(broken)).toThrow("missing sharp dependency detect-libc");
     await add("node_modules/detect-libc", "package.json", "{}");
     const ready = join(dir, "ready.asar");
-    await createPackage(source, ready);
+    await finished(await createPackage(source, ready));
     expect(() => checkPackagedEntry(ready)).not.toThrow();
   } finally {
     await rm(dir, { recursive: true, force: true });
