@@ -7,7 +7,7 @@ import sharp from "sharp";
 import type { PaneTab } from "../../packages/desktop/src/renderer/pane-store.ts";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
-import { addProjectDraft } from "../helpers/composer.ts";
+import { addProjectDraft, enableTestAssistant } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -69,6 +69,7 @@ const panes = {
   "task-directory": { open: openTaskDirectory, content: ".task-directory" },
   "assistant-automation": {
     async open(page) {
+      await enableTestAssistant(page);
       await button(page, "助理").click();
       await expect(page.locator(".assistant-trigger")).toBeVisible();
       await editor(page).fill("Second paint check");

@@ -26,6 +26,7 @@ export interface AutomationResult {
 }
 interface Runtime {
   changed?(): void;
+  enabledSince?(): number | null;
   workspace(projectId: string | null, automationId: string): string;
   validSelection(model: AutomationInput["modelSelection"]): boolean;
   dispatch(
@@ -351,6 +352,7 @@ export class Automations {
   tick = () => {
     if (this.stopping) return;
     try {
+      if (this.runtime.enabledSince?.() === null) return;
       const now = Date.now();
       for (const task of this.tasks(
         `WHERE data->>'enabled'=1 AND
@@ -368,6 +370,8 @@ export class Automations {
     }
   };
   private claim(task: Automation, manual: boolean) {
+    const since = this.runtime.enabledSince?.();
+    if (since === null) throw new Error("configuration: 助理未开启");
     const now = Date.now();
     const scheduledAt = manual ? now : (task.nextRunAt as number);
     const run: AutomationRun = {
@@ -385,8 +389,13 @@ export class Automations {
         if (!manual) return false;
         throw new Error("busy: 上一条正在运行中，请稍后再试");
       }
-      if (!manual && task.dispatchAttempts === 0 && scheduledAt <= now - 300000) {
-        this.log({ ...run, dispatchStatus: "skipped", error: "computer_asleep_or_app_not_running" });
+      const disabled = since !== undefined && scheduledAt < since;
+      if (!manual && (disabled || (task.dispatchAttempts === 0 && scheduledAt <= now - 300000))) {
+        this.log({
+          ...run,
+          dispatchStatus: "skipped",
+          error: disabled ? "assistant_disabled" : "computer_asleep_or_app_not_running",
+        });
         advance(task, isOneShotAutomation(task) ? null : computeAutomationNextRunAt(task, now));
         this.put(task);
         return false;

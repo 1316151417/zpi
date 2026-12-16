@@ -483,6 +483,7 @@ export class SessionHost {
     const scheduler = (assistant: boolean) =>
       new Automations(join(dir, assistant ? "assistant-automations.sqlite" : "automations.sqlite"), {
         changed: assistant ? () => this.tasksChanged() : undefined,
+        enabledSince: assistant ? () => this.assistant.enabledSince() : undefined,
         report: (error) => this.errors.write("automations", error),
         validSelection: (selection) => settings.isSelectionValid(selection),
         workspace: (id, automationId) => {
@@ -492,6 +493,7 @@ export class SessionHost {
           return project.path;
         },
         dispatch: async (task, runId) => {
+          if (assistant) this.assistant.assertEnabled();
           if (assistant && task.projectId && this.project(task.projectId).hidden)
             throw new Error("configuration: 任务所属项目已移除，请重新添加项目");
           if (!settings.isSelectionValid(task.modelSelection))
@@ -553,8 +555,10 @@ export class SessionHost {
         workspace: this.defaultWorkspace,
         records: this.records,
         projects: () => this.listProjects(),
-        selection: (id) =>
-          id ? (settings.state.getTask(id)?.currentSelection ?? null) : settings.get().lastSelection,
+        selection: (id) => settings.state.getTask(id)?.currentSelection ?? null,
+        enabledSince: () => settings.state.getSetting<number>("assistant.enabledSince") ?? null,
+        saveEnabledSince: (since) => settings.state.setSetting("assistant.enabledSince", since),
+        busy: (id) => this.activeRuns.has(id) || !!this.inputQueue.get(id).items.length,
         valid: (model) => settings.isSelectionValid(model),
         reporting: (id) => !!this.activeRuns.get(id)?.reporting,
         create: (projectId, options) => this.createSessionState(projectId, options),
@@ -662,6 +666,7 @@ export class SessionHost {
       this.sequences.set(task.id, record.activitySeq ?? 0);
     }
     this.assistant.restore();
+    this.assistant.reconcileModel();
     const imports = new Set([
       ...tasks.filter((task) => !task.sessionFile?.startsWith("sqlite:")).map((task) => task.id),
       ...pendingImports.keys(),
@@ -1356,7 +1361,9 @@ export class SessionHost {
       ...record,
       sessionFile: file,
       titleState: options.assistant ? "manual" : "new",
-      currentSelection: options.assistant?.selection ?? this.settings.get().lastSelection ?? undefined,
+      currentSelection: options.assistant
+        ? options.assistant.selection
+        : (this.settings.get().lastSelection ?? undefined),
       ...fork?.task,
     };
     this.settings.state.putIntent({
@@ -2927,6 +2934,7 @@ export class SessionHost {
   interactiveSession(id: string) {
     const record = this.record(id);
     if (record.assistant?.kind === "task") throw new Error("invalid_input: 请通过助理继续任务");
+    if (record.assistant) this.assistant.assertEnabled();
     return record;
   }
   submitInput(
@@ -3189,6 +3197,7 @@ export class SessionHost {
     const { sessionId: id, text } = input;
     const record = this.record(id);
     const root = record.assistant?.kind === "root";
+    if (record.assistant) this.assistant.assertEnabled();
     if (record.assistant?.kind === "task" && record.assistant.closedAt !== undefined)
       throw new Error("not_found: 任务已结束");
     if (record.assistant?.kind === "task" && record.projectId && this.project(record.projectId).hidden)

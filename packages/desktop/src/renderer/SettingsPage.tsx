@@ -57,7 +57,7 @@ import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
 import { SkillsSettings } from "./SkillsSettings.tsx";
 import { SubagentSettings } from "./SubagentSettings.tsx";
-import { refresh, useStore } from "./store.ts";
+import { accept, refresh, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
 import { WebSearchSettings } from "./WebSearchSettings.tsx";
@@ -160,31 +160,76 @@ function FontSizeInput({
 }
 function AssistantSettings({ onSettings }: { onSettings(): void }) {
   const assistant = useStore((s) => s.assistant);
+  const available = useStore((s) =>
+    s.settings?.providers.some((p) => p.enabled !== false && p.models.some((m) => m.enabled !== false)),
+  );
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const group = useRef<HTMLDivElement>(null);
+  const update = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      await refresh();
+    } catch (e) {
+      setError(userErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="settings-group" ref={group}>
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <strong>启用助理</strong>
+          {!assistant?.selectionValid && (
+            <small>{available ? "请先选择可用的默认模型。" : "请先添加或启用模型。"}</small>
+          )}
+          {error && <small role="alert">{error}</small>}
+        </div>
+        <SettingsSwitch
+          aria-label="启用助理"
+          role="switch"
+          checked={!!assistant?.enabled}
+          disabled={busy || !assistant?.selectionValid}
+          onCheckedChange={(enabled) =>
+            void update(async () => {
+              unwrap(await window.zpi.setAssistantEnabled(enabled));
+            })
+          }
+        />
+      </div>
       <div className="settings-row">
         <span className="settings-label">
           <strong>默认模型</strong>
           <SettingsHelp
             label="默认模型"
-            text="用于助理及其新建的任务和定时任务。与助理输入框中的模型选择同步，普通任务的模型保持不变。"
+            text="助理对话、新建任务以及新建或更新的定时任务都使用此模型。普通任务的模型不受影响。"
           />
         </span>
-        <ModelToolbar
-          selection={assistant?.selection}
-          selectionValid={!!assistant?.selectionValid}
-          open={open}
-          onOpenChange={setOpen}
-          onSettings={onSettings}
-          restoreFocus={() => group.current?.querySelector<HTMLButtonElement>(".model-trigger")?.focus()}
-          onSelection={async (selection) => {
-            const root = unwrap(await window.zpi.openAssistant());
-            unwrap(await window.zpi.setSessionSelection(root.id, selection));
-            await refresh();
-          }}
-        />
+        {!available ? (
+          <button className="secondary" onClick={onSettings}>
+            去配置模型
+          </button>
+        ) : (
+          <ModelToolbar
+            mode="settings"
+            selection={assistant?.selection}
+            selectionValid={!!assistant?.selectionValid}
+            open={open}
+            onOpenChange={setOpen}
+            onSettings={onSettings}
+            restoreFocus={() => group.current?.querySelector<HTMLButtonElement>(".model-trigger")?.focus()}
+            onSelection={(selection) =>
+              update(async () => {
+                const snapshot = unwrap(await window.zpi.setAssistantModel(selection));
+                if (useStore.getState().views.has(snapshot.session.id)) accept(snapshot);
+              })
+            }
+          />
+        )}
       </div>
     </div>
   );

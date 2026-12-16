@@ -83,6 +83,7 @@ export interface SessionRecord {
   updatedAt: number;
 }
 export interface AssistantSnapshot {
+  enabled: boolean;
   root?: SessionRecord;
   tasks: SessionRecord[];
   automations: import("./automations.ts").Automation[];
@@ -267,6 +268,8 @@ export type PaneEvent =
   | { type: "terminal"; id: string; data: string; exited?: boolean }
   | { type: "browser"; state: BrowserState };
 export interface DesktopBridge {
+  setAssistantEnabled(enabled: boolean): Promise<Result<void>>;
+  setAssistantModel(selection: CombinedSelection): Promise<Result<SessionSnapshot>>;
   openAssistant(): Promise<Result<SessionRecord>>;
   assistantSnapshot(): Promise<Result<AssistantSnapshot>>;
   assistantAutomation(
@@ -592,6 +595,8 @@ export const methods = [
   "readSkill",
   "setSkillEnabled",
   "automations",
+  "setAssistantEnabled",
+  "setAssistantModel",
   "openAssistant",
   "assistantSnapshot",
   "assistantAutomation",

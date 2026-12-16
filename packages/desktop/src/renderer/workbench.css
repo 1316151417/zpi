@@ -589,6 +589,12 @@
   max-height: min(450px, calc(100dvh - 48px));
   overflow: auto;
 }
+.selection-menu[data-settings-picker] {
+  z-index: 60;
+}
+.settings-row .model-trigger .model-label {
+  margin-right: auto;
+}
 .model-menu,
 .reasoning-menu {
   max-width: min(320px, var(--radix-dropdown-menu-content-available-width), calc(100vw - 24px));

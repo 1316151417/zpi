@@ -21,7 +21,10 @@ interface Ports {
   workspace: string;
   records: ReadonlyMap<string, SessionRecord>;
   projects(): ProjectRecord[];
-  selection(id?: string): CombinedSelection | null;
+  selection(id: string): CombinedSelection | null;
+  enabledSince(): number | null;
+  saveEnabledSince(value: number | null): void;
+  busy(id: string): boolean;
   valid(model: CombinedSelection): boolean;
   reporting(id: string): boolean;
   create(
@@ -71,7 +74,41 @@ export class DesktopAssistant {
       this.rootId = record.id;
     }
   }
-  open(): Promise<SessionRecord> {
+  private model() {
+    return this.rootId ? this.ports.selection(this.rootId) : null;
+  }
+  enabledSince() {
+    const since = this.ports.enabledSince();
+    if (since === null) return null;
+    const model = this.model();
+    return model && this.ports.valid(model) ? since : null;
+  }
+  assertEnabled() {
+    if (this.enabledSince() === null) throw new Error("configuration: 助理未开启或默认模型不可用");
+  }
+  setEnabled(enabled: boolean) {
+    if (enabled) {
+      const model = this.model();
+      if (!model || !this.ports.valid(model)) throw new Error("configuration: 请先选择可用的助理模型");
+    } else if (
+      this.rootId &&
+      (this.ports.busy(this.rootId) || this.tasks((t) => this.ports.busy(t.id)).length)
+    ) {
+      throw new Error("busy: 请先停止助理和正在执行的任务，或等待它们完成");
+    }
+    if (enabled === (this.ports.enabledSince() !== null)) return;
+    this.ports.saveEnabledSince(enabled ? Date.now() : null);
+    this.ports.changed();
+  }
+  // Never silently start schedules again when a removed model is later re-added.
+  reconcileModel() {
+    if (this.ports.enabledSince() !== null && this.enabledSince() === null) this.ports.saveEnabledSince(null);
+  }
+  open() {
+    this.assertEnabled();
+    return structuredClone(this.root());
+  }
+  prepare(): Promise<SessionRecord> {
     if (this.rootId) return Promise.resolve(structuredClone(this.root()));
     this.opening ??= this.ports
       .create(null, {
@@ -107,16 +144,18 @@ export class DesktopAssistant {
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
   snapshot(): AssistantSnapshot {
-    const selection = this.ports.selection(this.rootId);
+    const selection = this.model();
+    const enabled = this.enabledSince() !== null;
     return structuredClone({
-      root: this.rootId ? this.root() : undefined,
+      enabled,
+      root: enabled ? this.root() : undefined,
       // Historical scheduled runs are paged by the scheduler and loaded on demand.
-      tasks: this.rootId
+      tasks: enabled
         ? this.tasks(
             (record, binding) => !binding.automationId || !!record.running || !!record.pendingQuestion,
           )
         : [],
-      automations: this.rootId ? this.automations.list() : [],
+      automations: enabled ? this.automations.list() : [],
       selection,
       selectionValid: !!selection && this.ports.valid(selection),
     });

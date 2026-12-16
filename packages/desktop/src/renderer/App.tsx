@@ -399,6 +399,7 @@ export function App() {
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const record = state.activeRecord;
   const assistant = record?.assistant?.kind === "root";
+  const assistantEnabled = useStore((s) => s.assistant?.enabled === true);
   useEffect(() => {
     if (window.zpi.platform !== "darwin" || !selected || settingsOpen || mainHidden) return;
     const acknowledge = () => {
@@ -674,16 +675,18 @@ export function App() {
                     <span className="sidebar-action-shortcut">{shortcutHint("new-task")}</span>
                   )}
                 </button>
-                <button
-                  type="button"
-                  aria-label="助理"
-                  aria-current={assistant && !automationsOpen ? "page" : undefined}
-                  onClick={() => leaveAutomations(() => task(openAssistant))}
-                >
-                  <BotMessageSquare size={16} aria-hidden="true" />
-                  <span className="sidebar-action-label">助理</span>
-                  <AssistantIndicator />
-                </button>
+                {assistantEnabled && (
+                  <button
+                    type="button"
+                    aria-label="助理"
+                    aria-current={assistant && !automationsOpen ? "page" : undefined}
+                    onClick={() => leaveAutomations(() => task(openAssistant))}
+                  >
+                    <BotMessageSquare size={16} aria-hidden="true" />
+                    <span className="sidebar-action-label">助理</span>
+                    <AssistantIndicator />
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="automations-open"
@@ -925,6 +928,7 @@ export function App() {
             settingsOpen,
             automationsOpen,
             assistant,
+            assistantEnabled,
             leaveAutomations,
             shortcuts,
             shortcutModifierHeld,
@@ -1033,12 +1037,12 @@ export function App() {
             !state.settings.credentialsPersisted && (
               <Notice scope="config" tone="warning" message="系统加密不可用，凭据仅保存在本次应用内存中。" />
             )}
-          {!state.settings?.providers.some((p) => p.models.length) && state.ready && (
+          {!assistant && !state.settings?.providers.some((p) => p.models.length) && state.ready && (
             <Notice
               scope="config"
               tone="warning"
               message="先在设置中添加提供商和模型。"
-              action={{ label: "去设置", onClick: () => setSettingsOpen(assistant ? "models" : true) }}
+              action={{ label: "去设置", onClick: () => setSettingsOpen(true) }}
             />
           )}
           {view ? (
@@ -1151,7 +1155,7 @@ export function App() {
                     shortcutCommand={(event) =>
                       composerShortcutCommand(event, window.zpi.platform, shortcuts)
                     }
-                    onSelectModel={() => setModelOpen(true)}
+                    onSelectModel={assistant ? undefined : () => setModelOpen(true)}
                     onConfigureEnvironment={() => {
                       if (record?.draft && !assistant) setEnvironmentOpen(true);
                     }}
@@ -1159,9 +1163,10 @@ export function App() {
                     toolbar={
                       <SessionToolbar
                         view={view}
-                        open={modelOpen}
+                        contextOnly={assistant}
+                        open={!assistant && modelOpen}
                         onOpenChange={setModelOpen}
-                        onSettings={() => setSettingsOpen(assistant ? "models" : true)}
+                        onSettings={() => setSettingsOpen(true)}
                       />
                     }
                     suggestions={state.activeSuggestions}
@@ -1173,6 +1178,7 @@ export function App() {
                           ...input,
                         });
                         if (
+                          !assistant &&
                           !result.ok &&
                           result.error.code === "configuration" &&
                           !view.controls?.selectionValid
@@ -1182,8 +1188,9 @@ export function App() {
                             visibleMain.current &&
                             selected === view.sessionId &&
                             !views.get(selected)?.controls?.selectionValid
-                          )
+                          ) {
                             setModelOpen(true);
+                          }
                           throw new Error("selection_required");
                         }
                         if (unwrap(result).confirmationRequired) return "confirmationRequired";

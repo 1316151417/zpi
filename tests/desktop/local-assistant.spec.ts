@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
+import { enableTestAssistant } from "../helpers/composer.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
@@ -83,6 +84,7 @@ test("local assistant uses the task composer, tracks private work and shows sche
       await editor.press("Enter");
     };
     await expect(editor).toBeVisible();
+    await enableTestAssistant(page);
     await editor.fill("普通任务草稿");
     await assistant.click();
     await expect(menu).toBeVisible();
@@ -241,6 +243,7 @@ test("a delegated question can be resolved in its pane without switching the ass
     await button("插件").click();
     await page.getByRole("checkbox", { name: "向用户提问", exact: true }).check();
     await button("关闭设置").click();
+    await enableTestAssistant(page);
     await button("助理").click();
     const menu = button("助理任务与定时任务");
     await expect(menu).toBeVisible();
@@ -275,6 +278,109 @@ test("a delegated question can be resolved in its pane without switching the ass
     await expect(page.getByTestId("session-row")).toHaveCount(0);
   } finally {
     pending.resolve();
+    await runCleanup([
+      () => rm(dir, { recursive: true, force: true }),
+      () => server.close(),
+      () => app?.close(),
+    ]);
+  }
+});
+
+test("assistant gets its model only from settings, including on a fresh profile", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-assistant-model-"));
+  const server = await fakeServer((_, res) => {
+    send(res, chunk({ content: "已使用助理模型。" }));
+    done(res);
+  });
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchDesktop({ dir, url: "" });
+    const page = await app.firstWindow();
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const picker = page.locator(".settings-page").getByLabel("模型选择", { exact: true });
+    const editor = page.locator("main").getByLabel("消息", { exact: true });
+    const toggle = page.getByRole("switch", { name: "启用助理" });
+    const settings = async () => {
+      await button("设置").click();
+      await page
+        .getByRole("navigation", { name: "设置分类" })
+        .getByRole("button", { name: "助理", exact: true })
+        .click();
+    };
+    await expect(editor).toBeVisible();
+    await expect(button("助理")).toHaveCount(0);
+    expect(await page.evaluate(async () => (await window.zpi.setAssistantEnabled(true)).ok)).toBe(false);
+    await settings();
+    await expect(toggle).toBeDisabled();
+    await expect(page.getByRole("heading", { name: "助理", exact: true })).toBeVisible();
+    await button("去配置模型").click();
+    await expect(page.getByRole("heading", { name: "模型设置", exact: true })).toBeVisible();
+    await page.evaluate(async (baseUrl) => {
+      const saved = await window.zpi.saveProvider({
+        id: "assistant-test",
+        name: "测试提供商",
+        baseUrl,
+        apiKey: "isolated-key",
+        models: ["first-model", "second-model"].map((id) => ({
+          id,
+          name: id,
+          input: ["text"],
+          reasoning: false,
+          contextWindow: 32768,
+          maxTokens: 4096,
+        })),
+      });
+      if (!saved.ok) throw new Error(saved.error.message);
+    }, server.url);
+    await page.reload();
+    await settings();
+    await expect(toggle).toBeDisabled();
+    await picker.click();
+    await page.getByRole("menuitem", { name: "second-model", exact: true }).click();
+    await expect(picker).toContainText("second-model");
+    await toggle.check();
+    await expect(toggle).toBeChecked();
+    await button("关闭设置").click();
+    await button("助理").click();
+    await expect(button("助理任务与定时任务")).toBeVisible();
+    await expect(page.getByText("请先设置助理的默认模型。")).toHaveCount(0);
+    await editor.press("ControlOrMeta+l");
+    await expect(page.locator(".model-menu")).toHaveCount(0);
+    await editor.fill("检查设置");
+    await editor.press("Enter");
+    await expect(page.locator(".answer")).toContainText("已使用助理模型。");
+    expect(server.requests[0]?.model).toBe("second-model");
+    await page.reload();
+    await expect(button("助理任务与定时任务")).toBeVisible();
+    await expect(page.locator("main .model-trigger")).toHaveCount(0);
+    const state = await page.evaluate(async () => {
+      const result = await window.zpi.assistantSnapshot();
+      return result.ok && result.value.selection;
+    });
+    expect(state).toMatchObject({ modelId: "second-model" });
+    await settings();
+    await toggle.uncheck();
+    await expect(toggle).not.toBeChecked();
+    await button("关闭设置").click();
+    await expect(button("助理")).toHaveCount(0);
+    await expect(page.locator("main .model-trigger")).toBeVisible();
+    await expect(page.locator("main .model-trigger")).not.toContainText("second-model");
+    await settings();
+    await expect(picker).toContainText("second-model");
+    await toggle.check();
+    await expect(toggle).toBeChecked();
+    await button("关闭设置").click();
+    await button("助理").click();
+    await expect(page.locator(".answer")).toContainText("已使用助理模型。");
+    await page.evaluate(async () => {
+      const deleted = await window.zpi.deleteProvider("assistant-test");
+      if (!deleted.ok) throw new Error(deleted.error.message);
+    });
+    await expect(button("助理")).toHaveCount(0);
+    await settings();
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeDisabled();
+  } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
       () => server.close(),

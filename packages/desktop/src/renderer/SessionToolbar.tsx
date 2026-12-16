@@ -17,12 +17,17 @@ interface ToolbarProps {
   onSettings: () => void;
 }
 
-export function SessionToolbar({ view, ...props }: ToolbarProps & { view: SessionView }) {
+export function SessionToolbar({
+  view,
+  contextOnly,
+  ...props
+}: ToolbarProps & { view: SessionView; contextOnly?: boolean }) {
   const controls = view.controls;
   const hasResponse = view.runs.some((run) => run.status !== "running" && run.orderedBlocks.length > 0);
   return (
     <ModelToolbar
       {...props}
+      mode={contextOnly ? "context" : "composer"}
       selection={controls?.selection}
       selectionValid={!!controls?.selectionValid}
       usage={hasResponse ? controls?.usage : undefined}
@@ -36,6 +41,7 @@ export function SessionToolbar({ view, ...props }: ToolbarProps & { view: Sessio
 }
 
 export function ModelToolbar({
+  mode = "composer",
   selection: chosen,
   selectionValid,
   usage,
@@ -45,6 +51,7 @@ export function ModelToolbar({
   onSelection,
   restoreFocus,
 }: ToolbarProps & {
+  mode?: "settings" | "composer" | "context";
   selection: CombinedSelection | null | undefined;
   selectionValid: boolean;
   usage?: SessionControls["usage"];
@@ -75,6 +82,7 @@ export function ModelToolbar({
       supportsFastMode(provider, configured),
   );
   const shortcut = (command: ShortcutCommand) => {
+    if (mode === "settings") return;
     const binding = settings?.shortcuts.enabled && settings.shortcuts.bindings[command];
     return binding ? formatShortcut(binding, window.zpi.platform) : undefined;
   };
@@ -118,7 +126,7 @@ export function ModelToolbar({
   };
   useComposerCommand(
     "toggle-fast-mode",
-    fastSupported && !updating && chosen
+    mode === "composer" && fastSupported && !updating && chosen
       ? () => select(chosen.provider, chosen.modelId, chosen.reasoning, !chosen.fastMode)
       : undefined,
   );
@@ -134,81 +142,89 @@ export function ModelToolbar({
   };
   const compact = (number: number) =>
     new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(number);
+  const context = settings?.interface.showContextUsage && usage?.inputTokens != null && (
+    <Tooltip.Provider delayDuration={0}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button className="context-circle" aria-label="上下文占用">
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+              <circle className="context-track" cx="12" cy="12" r="9" />
+              <circle
+                className={`context-value ${percent == null ? "unknown" : ""}`}
+                cx="12"
+                cy="12"
+                r="9"
+                pathLength="100"
+                strokeDasharray={`${percent == null ? 18 : Math.min(100, Math.max(0, percent))} 100`}
+              />
+            </svg>
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content
+            className="context-tooltip"
+            side="top"
+            align="start"
+            sideOffset={8}
+            collisionBoundary={menuBoundary}
+            collisionPadding={8}
+          >
+            <div className="context-summary">
+              <strong>上下文容量</strong>
+              <span>
+                {usage?.inputTokens == null ? "未知" : compact(usage.inputTokens)}/
+                {usage?.contextWindow ? compact(usage.contextWindow) : "未知"}
+                {percent == null ? "" : `（${percent.toFixed(1)}%）`}
+              </span>
+            </div>
+            <div
+              className="context-progress"
+              role="progressbar"
+              aria-label="上下文容量"
+              aria-valuenow={percent ?? undefined}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <span style={{ width: `${Math.min(100, percent ?? 0)}%` }} />
+            </div>
+            <div
+              className="context-breakdown"
+              data-testid="context-breakdown"
+              title="分类占比按实际请求文本与工具 Schema 的字符数计算；顶部 token 总量来自服务端。"
+            >
+              {(breakdown.length
+                ? [...breakdown].sort((a, b) => b.chars - a.chars)
+                : Object.keys(labels).map((source) => ({
+                    source: source as keyof typeof labels,
+                    chars: 0,
+                  }))
+              ).map((item, index) => (
+                <div key={item.source}>
+                  <i style={{ opacity: Math.max(0.25, 1 - index * 0.17) }} />
+                  <span>{labels[item.source]}</span>
+                  <strong>
+                    {totalChars
+                      ? `${((item.chars / totalChars) * 100).toFixed(1).replace(/\.0$/, "")}%`
+                      : "—"}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  );
+  if (mode === "context")
+    return context ? (
+      <div ref={setToolbar} className="session-toolbar">
+        {context}
+      </div>
+    ) : null;
+  const inSettings = mode === "settings";
   return (
     <div ref={setToolbar} className="session-toolbar">
-      {settings?.interface.showContextUsage && usage?.inputTokens != null && (
-        <Tooltip.Provider delayDuration={0}>
-          <Tooltip.Root>
-            <Tooltip.Trigger asChild>
-              <button className="context-circle" aria-label="上下文占用">
-                <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle className="context-track" cx="12" cy="12" r="9" />
-                  <circle
-                    className={`context-value ${percent == null ? "unknown" : ""}`}
-                    cx="12"
-                    cy="12"
-                    r="9"
-                    pathLength="100"
-                    strokeDasharray={`${percent == null ? 18 : Math.min(100, Math.max(0, percent))} 100`}
-                  />
-                </svg>
-              </button>
-            </Tooltip.Trigger>
-            <Tooltip.Portal>
-              <Tooltip.Content
-                className="context-tooltip"
-                side="top"
-                align="start"
-                sideOffset={8}
-                collisionBoundary={menuBoundary}
-                collisionPadding={8}
-              >
-                <div className="context-summary">
-                  <strong>上下文容量</strong>
-                  <span>
-                    {usage?.inputTokens == null ? "未知" : compact(usage.inputTokens)}/
-                    {usage?.contextWindow ? compact(usage.contextWindow) : "未知"}
-                    {percent == null ? "" : `（${percent.toFixed(1)}%）`}
-                  </span>
-                </div>
-                <div
-                  className="context-progress"
-                  role="progressbar"
-                  aria-label="上下文容量"
-                  aria-valuenow={percent ?? undefined}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <span style={{ width: `${Math.min(100, percent ?? 0)}%` }} />
-                </div>
-                <div
-                  className="context-breakdown"
-                  data-testid="context-breakdown"
-                  title="分类占比按实际请求文本与工具 Schema 的字符数计算；顶部 token 总量来自服务端。"
-                >
-                  {(breakdown.length
-                    ? [...breakdown].sort((a, b) => b.chars - a.chars)
-                    : Object.keys(labels).map((source) => ({
-                        source: source as keyof typeof labels,
-                        chars: 0,
-                      }))
-                  ).map((item, index) => (
-                    <div key={item.source}>
-                      <i style={{ opacity: Math.max(0.25, 1 - index * 0.17) }} />
-                      <span>{labels[item.source]}</span>
-                      <strong>
-                        {totalChars
-                          ? `${((item.chars / totalChars) * 100).toFixed(1).replace(/\.0$/, "")}%`
-                          : "—"}
-                      </strong>
-                    </div>
-                  ))}
-                </div>
-              </Tooltip.Content>
-            </Tooltip.Portal>
-          </Tooltip.Root>
-        </Tooltip.Provider>
-      )}
+      {context}
       <Menu.Root
         open={open}
         onOpenChange={(next) => {
@@ -222,7 +238,11 @@ export function ModelToolbar({
           shortcut={shortcut("select-model")}
           open={open ? false : undefined}
         >
-          <Menu.Trigger className="model-trigger" aria-label="模型选择" disabled={updating}>
+          <Menu.Trigger
+            className={inSettings ? "model-trigger settings-select-trigger" : "model-trigger"}
+            aria-label="模型选择"
+            disabled={updating}
+          >
             <span className="model-label">
               {chosen && configured && selectionValid
                 ? modelDisplayName(configured, provider?.preset)
@@ -249,8 +269,9 @@ export function ModelToolbar({
           <Menu.Content
             ref={mainMenu}
             className="selection-menu model-menu"
+            data-settings-picker={inSettings || undefined}
             data-shortcut-owner="select-model"
-            side="top"
+            side={inSettings ? "bottom" : "top"}
             align="end"
             collisionBoundary={menuBoundary}
             collisionPadding={8}
@@ -339,6 +360,7 @@ export function ModelToolbar({
                           <Menu.Portal>
                             <Menu.SubContent
                               className="selection-menu reasoning-menu"
+                              data-settings-picker={inSettings || undefined}
                               data-shortcut-owner="select-model"
                               collisionBoundary={menuBoundary}
                               collisionPadding={8}

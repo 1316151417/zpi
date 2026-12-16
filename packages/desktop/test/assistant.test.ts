@@ -5,6 +5,13 @@ import { chunk, deferred, done, send } from "../../../tests/fake-server.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
 
+async function enableAssistant(host: SessionHost) {
+  const session = await host.assistant.prepare();
+  await host.setSessionSelection(session.id, { provider: "p", modelId: "vision", reasoning: "none" });
+  host.assistant.setEnabled(true);
+  return host.assistant.open();
+}
+
 function tools(host: SessionHost, owner: string) {
   return async (name: string, args: Record<string, unknown> = {}) => {
     const tool = host.sessions.get(owner)?.state.tools.find((t) => t.name === name);
@@ -20,11 +27,13 @@ it("keeps a single persistent assistant, with its own model, context and tools",
   const f = await fixture();
   const { host, settings } = f;
   await run(f, "private user session");
-  const [a, b] = await Promise.all([host.assistant.open(), host.assistant.open()]);
+  const [a, b] = await Promise.all([host.assistant.prepare(), host.assistant.prepare()]);
   expect(a.id).toBe(b.id);
   expect(a.cwd).toBe(join(f.workspace, "assistant"));
   const selection = { provider: "p", modelId: "plain", reasoning: "none" };
+  expect(() => host.assistant.setEnabled(true)).toThrow("可用");
   await host.setSessionSelection(a.id, selection);
+  host.assistant.setEnabled(true);
   await run({ ...f, session: a }, `直接回答${buildSessionMentionMarkdown(f.session.id, "普通任务")}`);
   const request = f.server.requests.at(-1);
   expect(request?.model).toBe("plain");
@@ -64,7 +73,7 @@ it("keeps a single persistent assistant, with its own model, context and tools",
   const restored = new SessionHost(f.dir, settings, f.resources, f.workspace);
   cleanup.push(() => restored.close());
   await restored.init();
-  expect(await restored.assistant.open()).toMatchObject({ id: a.id });
+  expect(restored.assistant.open()).toMatchObject({ id: a.id });
   expect((await restored.openSessionSnapshot(a.id)).view.runs[0].userMessage).toContain("直接回答");
   await run({ ...f, session: a, host: restored }, "第二轮");
   expect(
@@ -81,7 +90,7 @@ it("isolates project and standalone tasks, returns results, resumes history and 
   const { host } = f;
   await run(f, "私有");
   const p = await host.addProject(f.workspace);
-  const session = await host.assistant.open();
+  const session = await enableAssistant(host);
   await run({ ...f, session }, "hello");
   const call = tools(host, session.id);
   expect(await call("ListProjects")).toMatchObject([{ id: p.id }]);
@@ -167,7 +176,7 @@ it("accepts a real model tool call without waiting on the worker, then wakes the
     done(response);
   });
   const { host } = f;
-  const session = await host.assistant.open();
+  const session = await enableAssistant(host);
   try {
     await run({ ...f, session }, "委托任务");
     const [task] = host.assistant.snapshot().tasks;
@@ -211,7 +220,7 @@ it("scopes automation tools, history and scheduled sessions separately from the 
   const f = await fixture();
   const { host } = f;
   const p = await host.addProject(f.workspace);
-  const session = await host.assistant.open();
+  const session = await enableAssistant(host);
   await run({ ...f, session }, "定时");
   const call = tools(host, session.id);
   const user = host.automations.save({
@@ -284,7 +293,7 @@ it("defers reports that arrive during tools and rejects a real attempt to start 
     done(res);
   });
   const { host } = f;
-  const session = await host.assistant.open();
+  const session = await enableAssistant(host);
   await run({ ...f, session }, "你好");
   const call = tools(host, session.id);
   const { id } = await call("TaskCreate", { title: "独立任务", message: "执行工单" });
@@ -318,7 +327,7 @@ it("queues follow-ups, refuses to close busy work and stops dispatching into rem
   });
   const { host } = f;
   const p = await host.addProject(f.workspace);
-  const session = await host.assistant.open();
+  const session = await enableAssistant(host);
   await run({ ...f, session }, "创建任务");
   const call = tools(host, session.id);
   const { id } = await call("TaskCreate", { title: "分步执行", message: "第一步", projectId: p.id });
@@ -361,7 +370,7 @@ it("queues follow-ups, refuses to close busy work and stops dispatching into rem
 it("recovers a one-time independent schedule on restart and fires exactly once with the assistant model", async () => {
   const f = await fixture();
   const { host } = f;
-  const session = await host.assistant.open();
+  const session = await enableAssistant(host);
   await host.setSessionSelection(session.id, { provider: "p", modelId: "plain", reasoning: "none" });
   await run({ ...f, session }, "稍后提醒我");
   const { id, automation } = await tools(host, session.id)("CronCreate", {
@@ -418,7 +427,7 @@ it("continues with the selected assistant model if a worker's old model is remov
   settings.updatePreferences({ notificationEnabled: false });
   const notify = vi.fn(() => true);
   host.setNotificationSink(notify);
-  const session = await host.assistant.open();
+  const session = await enableAssistant(host);
   await run({ ...f, session }, "你好");
   const call = tools(host, session.id);
   const { id } = await call("TaskCreate", { title: "保存上下文", message: "初始请求" });
@@ -449,4 +458,48 @@ it("continues with the selected assistant model if a worker's old model is remov
   await expect.poll(() => host.getSessionSnapshot(session.id).view.runs.length).toBe(3);
   await host.activeRuns.get(session.id)?.done;
   expect(notify).not.toHaveBeenCalled();
+});
+
+it("disabling the assistant blocks new work, skips missed fires and preserves the original conversation", async () => {
+  const f = await fixture();
+  const { host, settings, server } = f;
+  const { assistant } = host;
+  expect(assistant.snapshot()).toMatchObject({ enabled: false, selection: null, selectionValid: false });
+  expect(() => assistant.open()).toThrow("未开启");
+  const session = await enableAssistant(host);
+  await run({ ...f, session }, "保留这次对话");
+  const { id, automation } = await tools(host, session.id)("CronCreate", {
+    title: "提醒",
+    prompt: "检查",
+    delayMinutes: 2,
+  });
+  assistant.setEnabled(false);
+  expect(() => host.submitInput({ sessionId: session.id, text: "关闭后" })).toThrow("未开启");
+  expect(() => assistant.automations.request({ action: "run", id })).toThrow("未开启");
+  const time = vi.spyOn(Date, "now").mockReturnValue(automation.nextRunAt + 1000);
+  try {
+    const history = () => assistant.automations.request({ action: "list", history: id }).runs;
+    assistant.automations.tick();
+    expect(history()).toHaveLength(0);
+    assistant.setEnabled(true);
+    assistant.automations.tick();
+    expect(history()).toMatchObject([{ dispatchStatus: "skipped", error: "assistant_disabled" }]);
+    expect(assistant.open().id).toBe(session.id);
+    expect(host.getSessionSnapshot(session.id).view.runs[0].userMessage).toBe("保留这次对话");
+    expect(server.requests).toHaveLength(1);
+  } finally {
+    time.mockRestore();
+  }
+  settings.saveProvider({
+    id: "p",
+    name: "Provider",
+    baseUrl: server.url,
+    apiKey: "",
+    models: [{ id: "plain", input: ["text"] }],
+  });
+  assistant.reconcileModel();
+  expect(assistant.snapshot()).toMatchObject({ enabled: false, selectionValid: false });
+  expect(() => assistant.setEnabled(true)).toThrow("可用");
+  await host.setSessionSelection(session.id, { provider: "p", modelId: "plain", reasoning: "none" });
+  expect(assistant.snapshot()).toMatchObject({ enabled: false, selectionValid: true });
 });

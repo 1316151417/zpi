@@ -22,3 +22,17 @@ export async function clipboardText(page: Page, cut = false) {
     return data.getData("text/plain");
   }, cut);
 }
+
+export async function enableTestAssistant(page: Page) {
+  await page.evaluate(async () => {
+    const settings = await window.zpi.getSettings();
+    if (!settings.ok || !settings.value.lastSelection) throw new Error("Missing test model");
+    const selected = await window.zpi.setAssistantModel(settings.value.lastSelection);
+    if (!selected.ok) throw new Error(selected.error.message);
+    const enabled = await window.zpi.setAssistantEnabled(true);
+    if (!enabled.ok) throw new Error(enabled.error.message);
+  });
+  await expect(
+    page.locator(".sidebar-global").getByRole("button", { name: "助理", exact: true }),
+  ).toBeVisible();
+}

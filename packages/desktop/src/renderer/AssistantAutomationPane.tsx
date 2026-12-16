@@ -114,7 +114,9 @@ export function AssistantAutomationPane({ id, visible }: { id: string; visible: 
             {run.error && (
               <div className="assistant-meta">
                 {run.dispatchStatus === "skipped"
-                  ? "电脑休眠或应用未运行，已错过执行时间。"
+                  ? run.error === "assistant_disabled"
+                    ? "助理已关闭，已跳过本次执行。"
+                    : "电脑休眠或应用未运行，已错过执行时间。"
                   : userErrorMessage(run.error)}
               </div>
             )}

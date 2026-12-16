@@ -533,6 +533,9 @@ export async function refresh(): Promise<void> {
   // A newer failure must not discard a usable snapshot, but a newer success supersedes it.
   if (request < appliedRefresh) return;
   appliedRefresh = request;
+  const current = useStore.getState();
+  const leaveAssistant =
+    !assistant?.enabled && current.selected && current.selected === current.assistant?.rootId;
   const records = recent.filter((record) => !deletedSessionIds.has(record.id));
   if (assistant?.root) records.push(assistant.root, ...assistant.tasks);
   const parentIds = new Set(records.map((record) => record.id));
@@ -555,6 +558,7 @@ export async function refresh(): Promise<void> {
   useStore.setState({
     projects,
     assistant: assistant && {
+      enabled: assistant.enabled,
       rootId: assistant.root?.id,
       automations: assistant.automations,
       selection: assistant.selection,
@@ -600,6 +604,11 @@ export async function refresh(): Promise<void> {
     ),
     ...(request > settingsUpdatedThrough ? { settings } : {}),
   });
+  if (leaveAssistant && current.selected === useStore.getState().selected) {
+    const next = recent.find((record) => !record.diagnostic && !deletedSessionIds.has(record.id));
+    if (next) await selectSession(next.id);
+    else await newSession(null);
+  }
 }
 export function accept(snapshot: SessionSnapshot): void {
   applySnapshot(snapshot, false);

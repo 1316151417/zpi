@@ -634,6 +634,8 @@ async function launch(): Promise<void> {
         readSkill: 1,
         setSkillEnabled: 2,
         automations: 1,
+        setAssistantEnabled: 1,
+        setAssistantModel: 1,
         openAssistant: 0,
         assistantSnapshot: 0,
         assistantAutomation: 1,
@@ -1140,13 +1142,30 @@ async function launch(): Promise<void> {
           break;
         }
 
+        case "setAssistantEnabled":
+          if (typeof args[0] !== "boolean") throw new Error("invalid_input: 助理开关无效");
+          host.assistant.setEnabled(args[0]);
+          break;
+        case "setAssistantModel": {
+          const model = object(0, [
+            "provider",
+            "modelId",
+            "reasoning",
+            "fastMode",
+          ]) as unknown as CombinedSelection;
+          if (!settings.isSelectionValid(model)) throw new Error("configuration: 请先选择可用的助理模型");
+          const root = await host.assistant.prepare();
+          value = await host.setSessionSelection(root.id, model);
+          break;
+        }
         case "openAssistant":
-          value = await host.assistant.open();
+          value = host.assistant.open();
           break;
         case "assistantSnapshot":
           value = host.assistant.snapshot();
           break;
         case "assistantAutomation": {
+          host.assistant.assertEnabled();
           const request = object(0, ["action", "id", "history", "page"]);
           if (
             typeof request.action !== "string" ||
@@ -1511,6 +1530,7 @@ async function launch(): Promise<void> {
           "importLocalPlugin",
         ].includes(method)
       ) {
+        host.assistant.reconcileModel();
         window.webContents.send("zpi:settings", settings.get());
       }
       return { ok: true, value };
