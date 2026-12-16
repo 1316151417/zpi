@@ -46,6 +46,7 @@ import { createDesktopWindow, hiddenTestMode, testMode } from "./automation.ts";
 import { browserUrl } from "./browser-url.ts";
 import { ChatGPTAuth } from "./chatgpt-auth.ts";
 import { defaultFileOpener } from "./default-file-open.ts";
+import { desktopProfile } from "./desktop-profile.ts";
 import { getInstalledEditors, openInEditor } from "./editors.ts";
 import { ErrorLog } from "./error-log.ts";
 import { EventBatcher } from "./event-batcher.ts";
@@ -108,15 +109,15 @@ const requestFetch: typeof fetch = (input, init) =>
 const responsesProxy = async (url: string) =>
   responsesProxyUrl(await session.defaultSession.resolveProxy(url));
 let ending = false;
-// Development shares Preview's data and Keychain identity; production remains separate.
-const dataName = app.isPackaged ? app.getName() : process.env.ZPI_NPM_LAUNCH === "1" ? "ZPI" : "ZPI Preview";
-app.setName(dataName);
-app.setPath("userData", join(app.getPath("appData"), dataName));
-const dataOverride = (testMode && process.env.ZPI_TEST_DATA_DIR) || process.env.ZPI_DATA_DIR;
-if (dataOverride) {
-  if (!isAbsolute(dataOverride)) throw new Error("storage: ZPI_DATA_DIR/ZPI_TEST_DATA_DIR must be absolute");
-  app.setPath("userData", dataOverride);
-}
+const profile = desktopProfile(
+  app.isPackaged ? app.getName() : undefined,
+  app.getPath("appData"),
+  homedir(),
+  process.env,
+);
+app.setName(profile.name);
+app.setPath("userData", profile.userData);
+if (profile.trial && !testMode) app.setPath("sessionData", profile.userData);
 const errors = new ErrorLog(app.getPath("userData"), {
   version: app.isPackaged ? app.getVersion() : version,
   electron: process.versions.electron,
@@ -180,7 +181,7 @@ async function launch(): Promise<void> {
   const encryption = testMode
     ? { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" }
     : safeStorage;
-  const productRoot = dataOverride || (testMode ? app.getPath("userData") : join(homedir(), ".zpi"));
+  const { productRoot } = profile;
   const storage = openStorageGeneration(app.getPath("userData"), (directory) => {
     const initial = new StateStore(join(directory, "state.sqlite"), taskIndexDatabasePath(productRoot));
     initial.close();
@@ -242,11 +243,11 @@ async function launch(): Promise<void> {
   const host = new SessionHost(
     storage.directory,
     settings,
-    testMode ? app.getPath("userData") : homedir(),
-    testMode ? join(app.getPath("userData"), "workspace") : join(homedir(), ".zpi", "workspace"),
+    profile.home,
+    profile.workspace,
     requestFetch,
     errors,
-    testMode ? join(app.getPath("userData"), "worktree") : undefined,
+    profile.worktree,
     undefined,
     responsesProxy,
     productRoot,
@@ -274,7 +275,7 @@ async function launch(): Promise<void> {
     height: Math.min(800, display.height),
     minWidth: 740,
     minHeight: 560,
-    title: dataName,
+    title: profile.name,
     backgroundColor: "#f8f8f8",
     icon,
     // 与 ZCode 的 macOS 顶栏一致：隐藏原生标题栏，让窗口控件与侧栏开关位于同一排。

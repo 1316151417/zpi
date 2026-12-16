@@ -17,10 +17,12 @@ await cleanDesktopBuild();
 await prepareTerminal();
 await buildAppIcon();
 await build({ ...visualizationBuild, watch: ["packages/desktop/src/visualization"] });
+const assistant = process.argv.includes("--assistant");
+const name = assistant ? "ZPI Assistant" : "ZPI Preview";
 let executable = electron;
 if (process.platform === "darwin") {
-  // Match Preview's identity without modifying the installed Electron bundle.
-  const bundle = resolve("node_modules/.cache/zpi-dev/ZPI Preview.app");
+  // Use a dedicated development identity without modifying the installed Electron bundle.
+  const bundle = resolve("node_modules/.cache/zpi-dev", `${name}.app`);
   await cp(resolve(dirname(electron), "../.."), bundle, {
     recursive: true,
     verbatimSymlinks: true,
@@ -28,8 +30,14 @@ if (process.platform === "darwin") {
   });
   const plist = join(bundle, "Contents/Info.plist");
   for (const key of ["CFBundleName", "CFBundleDisplayName"]) {
-    execFileSync("/usr/libexec/PlistBuddy", ["-c", `Set :${key} ZPI Preview`, plist]);
+    execFileSync("/usr/libexec/PlistBuddy", ["-c", `Set :${key} ${name}`, plist]);
   }
+  if (assistant)
+    execFileSync("/usr/libexec/PlistBuddy", [
+      "-c",
+      "Set :CFBundleIdentifier local.zpi.desktop.assistant",
+      plist,
+    ]);
   executable = join(bundle, "Contents/MacOS/Electron");
 }
 let child;
@@ -37,6 +45,14 @@ let shuttingDown = false;
 const server = await createServer({
   configFile: "packages/desktop/vite.config.ts",
   ...(process.env.ZPI_DEV_PORT ? { server: { port: Number(process.env.ZPI_DEV_PORT) } } : {}),
+  plugins: [
+    {
+      name: "zpi-development-window",
+      transformIndexHtml(html) {
+        return html.replace("<title>ZPI</title>", `<title>${name}</title>`);
+      },
+    },
+  ],
 });
 await server.listen();
 const devUrl = server.resolvedUrls?.local[0];
@@ -49,6 +65,7 @@ await build({
     "packages/desktop/src/preload",
     "packages/ai/src",
     "packages/agent/src",
+    "packages/assistant/src",
     "packages/coding-agent/src",
     "packages/builtin-plugins/src",
     "packages/builtin-plugins/assets",
@@ -58,8 +75,9 @@ await build({
     await build(preloadBuild);
     await stopDesktopProcess(child);
     if (shuttingDown) return;
-    const env = { ...process.env, ZPI_DEV_URL: devUrl };
+    const env = { ...process.env, ZPI_DEV_URL: devUrl, ZPI_DEV_ASSISTANT: assistant ? "1" : "0" };
     delete env.ELECTRON_RUN_AS_NODE;
+    delete env.ZPI_NPM_LAUNCH;
     child = spawn(
       executable,
       [
@@ -69,7 +87,7 @@ await build({
       ],
       { stdio: "inherit", env },
     );
-    console.log("ZPI Preview Desktop started. Ctrl+C stops the app and development server.");
+    console.log(`${name} Desktop started. Ctrl+C stops the app and development server.`);
   },
 });
 async function close() {

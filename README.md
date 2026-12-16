@@ -53,6 +53,8 @@ npm ci
 npm run dev
 ```
 
+本分支的 `npm run dev` 启动 **ZPI Assistant** 开发窗口，可与正式版同时运行。macOS 下的试用数据保存在 `~/Library/Application Support/ZPI Assistant/`，包括独立的设置、会话库、任务索引、定时任务、默认工作目录和工作树。重启开发服务会保留数据，试用窗口忽略外部的 `ZPI_DATA_DIR`。首次使用请在设置中确认模型。若两个版本打开同一项目，仍会读写同一份项目文件。
+
 | 命令 | 用途 |
 | --- | --- |
 | `npm run check` | 运行 TypeScript 和 Biome 检查 |

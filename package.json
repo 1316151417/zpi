@@ -15,7 +15,7 @@
     "format": "biome check --write .",
     "test:unit": "npm run test:safety && vitest run",
     "test:desktop": "npm run test:safety && npm run build && node scripts/test-desktop.ts",
-    "dev": "node scripts/dev.mjs",
+    "dev": "node scripts/dev.mjs --assistant",
     "build": "node scripts/build.mjs",
     "package:mac": "npm run build && electron-builder --mac dmg",
     "package:mac:preview": "npm run build && electron-builder --mac dmg -c.productName=\"ZPI Preview\" -c.appId=local.zpi.desktop.preview -c.extraMetadata.productName=\"ZPI Preview\"",

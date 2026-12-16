@@ -6,6 +6,9 @@ import { pdfAssetsPlugin } from "./pdf-assets-plugin.ts";
 export default defineConfig({
   root: "packages/desktop/src/renderer",
   base: "./",
+  resolve: {
+    alias: [{ find: /^@zpi-dev\/ai$/, replacement: resolve("packages/desktop/src/renderer/ai-browser.ts") }],
+  },
   plugins: [
     tailwindcss(),
     pdfAssetsPlugin(),
