@@ -363,8 +363,7 @@ small {
 .report-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 .notification-link {
   display: flex;
@@ -387,7 +386,6 @@ small {
   padding-bottom: 8px;
 }
 .report-heading .progress-heading {
-  flex-shrink: 0;
   padding: 0;
   border: none;
   display: flex;
@@ -418,6 +416,11 @@ small {
 .progress:active:not(:disabled),
 .block-toggle:active:not(:disabled) {
   transform: none;
+}
+.report-heading > .progress,
+.report-heading > .progress-heading {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .progress > svg {
   opacity: 0.7;

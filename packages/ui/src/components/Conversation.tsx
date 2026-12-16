@@ -2,6 +2,7 @@ import { buildMentionMarkdown, imageLimits, parseMentions } from "@zpi-dev/codin
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpRight,
   Bot,
   Brain,
   ChevronRight,
@@ -403,6 +404,12 @@ const WorkProgress = memo(function WorkProgress({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [run.runId, run.status]);
+  if (run.subagentNotification && defaultOpen)
+    return (
+      <span className="progress" data-testid="progress">
+        {progressSummary(run, now)}
+      </span>
+    );
   return (
     <div className="progress-heading">
       <button className="progress" aria-expanded={expanded} onClick={toggle} data-testid="progress">
@@ -703,11 +710,11 @@ export const RunGroup = memo(function RunGroup({
   // 普通后台通知直接展示过程，助理的任务汇报沿用对话的工时折叠。
   const inlineNotification = !!run.subagentNotification && !onOpenNotification;
   const open = inlineNotification || defaultOpen || expanded;
-  const progress = (items.length > 0 || (!run.subagentNotification && !placement)) && (
+  const progress = (run.subagentNotification || items.length > 0 || !placement) && (
     <WorkProgress
       run={run}
       expanded={open}
-      defaultOpen={defaultOpen}
+      defaultOpen={defaultOpen || (!!run.subagentNotification && !items.length)}
       toggle={() => {
         if (!defaultOpen) onToggle(run.runId, !expanded);
       }}
@@ -790,6 +797,8 @@ export const RunGroup = memo(function RunGroup({
           >
             {onOpenNotification ? (
               <>
+                {progress}
+                <span aria-hidden="true">·</span>
                 <button
                   className="notification-link"
                   title={run.subagentNotification.description}
@@ -798,9 +807,8 @@ export const RunGroup = memo(function RunGroup({
                   }
                 >
                   <span>{run.subagentNotification.description}</span>
-                  <ChevronRight size={14} aria-hidden="true" />
+                  <ArrowUpRight size={14} aria-hidden="true" />
                 </button>
-                {progress}
               </>
             ) : (
               run.subagentNotification.description

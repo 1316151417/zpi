@@ -13,6 +13,7 @@ test("local assistant uses the task composer, tracks private work and shows sche
   const project = join(dir, "ZCode");
   await mkdir(project);
   const worker = deferred();
+  let reports = 0;
   const server = await fakeServer(async (body, res) => {
     const messages = body.messages as { role: string; content: string }[];
     const last = messages.at(-1);
@@ -33,7 +34,7 @@ test("local assistant uses the task composer, tracks private work and shows sche
     }
     if (text === "整理本周改动") return reply("本周合并了 8 项改动。");
     if (text?.includes("task-notification")) {
-      send(res, chunk({ reasoning_content: "整理任务结果。" }));
+      if (++reports === 1) send(res, chunk({ reasoning_content: "整理任务结果。" }));
       return reply("任务已完成，结果保存在任务详情里。");
     }
     if (text === "帮我看看 ZPI 最近启动为什么慢了。" || text === "以后每周五下午五点整理本周的改动。") {
@@ -160,8 +161,15 @@ test("local assistant uses the task composer, tracks private work and shows sche
       return Math.abs(centers[0] - centers[1]);
     });
     expect(alignment).toBeLessThan(1);
+    const gap = await heading.evaluate((node) => {
+      const [duration, link] = node.querySelectorAll("button");
+      return link.getBoundingClientRect().left - duration.getBoundingClientRect().right;
+    });
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(40);
     await progress.click();
     await expect(report.getByTestId("thinking-block")).toBeVisible();
+    await capture("expanded");
     await progress.click();
     await expect(report.getByTestId("thinking-block")).toHaveCount(0);
     const chat = await page.locator("main .conversation").boundingBox();
@@ -181,6 +189,11 @@ test("local assistant uses the task composer, tracks private work and shows sche
     await capture("schedule");
     await job.getByRole("button", { name: /手动/ }).click();
     await expect(detail).toContainText("本周合并了 8 项改动。");
+    const direct = page.getByTestId("background-result-heading").filter({ hasText: "每周改动摘要" });
+    await expect(direct.getByTestId("progress")).toContainText("已工作");
+    await expect(direct.getByRole("button")).toHaveCount(1);
+    await expect(direct.getByRole("button")).toHaveText("每周改动摘要");
+    await capture("direct");
     await page.locator("main .notification-link").filter({ hasText: "分析启动耗时" }).click();
     await expect(detail).toContainText("索引检查");
     await page.locator("main .notification-link").filter({ hasText: "每周改动摘要" }).click();
