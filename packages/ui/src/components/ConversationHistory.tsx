@@ -24,7 +24,7 @@ function measuredHeight(node: HTMLElement, entries?: ResizeObserverEntry[]) {
   return entries?.[0]?.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height;
 }
 
-type JumpCheck = (viewport: DOMRect) => (() => void) | undefined;
+type JumpCheck = (viewport: Pick<DOMRect, "top" | "bottom">) => (() => void) | undefined;
 
 // 观察器在绘制后才通知。滚动越过缓冲区时，先检查哪些占位符进入视口，再统一补绘。
 function onScrollJump(scroll: HTMLElement, checks: Set<JumpCheck>) {
@@ -34,7 +34,12 @@ function onScrollJump(scroll: HTMLElement, checks: Set<JumpCheck>) {
     const distance = Math.abs(current - previous);
     previous = current;
     if (distance < historyBuffer / 2) return;
-    const viewport = scroll.getBoundingClientRect();
+    const bounds = scroll.getBoundingClientRect();
+    // 跨过整个缓冲区时同步补齐观察器即将挂载的邻行，避免下一帧上方占位符改变阅读位置。
+    const viewport =
+      distance >= historyBuffer
+        ? { top: bounds.top - historyBuffer, bottom: bounds.bottom + historyBuffer }
+        : bounds;
     const pending: (() => void)[] = [];
     for (const inspect of checks) {
       const mount = inspect(viewport);

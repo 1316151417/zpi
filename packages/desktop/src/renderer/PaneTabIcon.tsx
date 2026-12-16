@@ -2,6 +2,8 @@ import { FileIcon } from "@zpi-dev/ui";
 import {
   Activity,
   Bot,
+  BotMessageSquare,
+  CalendarClock,
   File,
   FileDiff,
   FolderOpen,
@@ -13,7 +15,8 @@ import type { PaneTabSummary } from "./pane-store.ts";
 export function PaneTabIcon({ tab }: { tab: PaneTabSummary }) {
   if (tab.type === "new-tab") return <File size={14} />;
   if (tab.type === "file-manager") return <FolderOpen size={14} />;
-  if (tab.type === "subagent") return <Bot size={14} />;
+  if (tab.type === "subagent") return tab.assistantTask ? <BotMessageSquare size={14} /> : <Bot size={14} />;
+  if (tab.type === "assistant-automation") return <CalendarClock size={14} />;
   if (tab.type === "task-directory") return <Activity size={14} />;
   if (tab.type === "side-chat" || tab.type === "side-chat-loading") return <MessageSquareText size={14} />;
   if (tab.type === "review") return <FileDiff size={14} />;

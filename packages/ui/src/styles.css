@@ -360,6 +360,15 @@ small {
   color: var(--color-text-subtle);
   font-size: var(--text-body);
 }
+.notification-link {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.notification-link svg {
+  display: inline;
+  vertical-align: middle;
+  margin-left: 5px;
+}
 /* Process layout follows ZCode ConversationTurnGroup and ToolSummaryRow. */
 .progress-heading {
   border-bottom: 1px solid color-mix(in oklab, var(--color-border) 50%, transparent);

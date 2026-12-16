@@ -59,8 +59,8 @@ export class TaskIndexStore {
       .run(workspace, workspace, id, workspace, projectId);
   }
   task(t: TaskState, deleted: boolean, previous?: TaskState) {
-    // ZCode excludes derived agent children from the host task index.
-    if (t.parentSessionId) return;
+    // The public task index excludes child sessions and the private assistant catalog.
+    if (t.parentSessionId || t.assistant) return;
     const reserved = this.db
       .prepare("SELECT workspace_key FROM task_index.tasks WHERE host_id='local' AND task_id=?")
       .get(t.id);
@@ -181,10 +181,10 @@ export class TaskIndexStore {
       .map((r) => ({ id: String(r.id), path: String(r.path ?? ""), missing: Boolean(r.stale) }));
   }
   indexTranscript(
-    task: Pick<TaskState, "id" | "parentSessionId">,
+    task: Pick<TaskState, "id" | "parentSessionId" | "assistant">,
     index: Pick<HistoryIndex, "searchIndexText" | "path">,
   ) {
-    if (task.parentSessionId) return;
+    if (task.parentSessionId || task.assistant) return;
     const version = this.historyCache
       ? this.db
           .prepare("SELECT generation||':'||seq AS version FROM history_cache.transcript_state WHERE path=?")

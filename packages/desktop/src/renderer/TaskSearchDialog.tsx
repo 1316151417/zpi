@@ -47,7 +47,7 @@ export function TaskSearchDialog({
   const taskSelected = useRef(false);
   const taskRevision = useStore((state) =>
     [...state.sessions.values()]
-      .filter((task) => !task.draft && !task.parentSessionId && task.archivedAt == null)
+      .filter((task) => !task.assistant && !task.draft && !task.parentSessionId && task.archivedAt == null)
       .map((task) => `${task.id}:${task.title}:${task.status}`)
       .join("\n"),
   );

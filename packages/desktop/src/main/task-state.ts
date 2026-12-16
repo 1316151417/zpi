@@ -79,6 +79,15 @@ export function validateTask(value: unknown, id: string): asserts value is TaskS
     if (!check(data[field])) fail(`${field} missing or invalid type`);
   if (data.id !== id) fail("id does not match SQL primary key");
   const optional: Record<string, (value: unknown) => boolean> = {
+    assistant: (v) =>
+      object(v) &&
+      !data.parentSessionId &&
+      ((v.kind === "root" && data.projectId === null) ||
+        (v.kind === "task" &&
+          nonempty(v.ownerId) &&
+          v.ownerId !== id &&
+          (v.closedAt === undefined || integer(v.closedAt)) &&
+          (v.automationId === undefined || nonempty(v.automationId)))),
     modelPerformanceTotals: validPerformanceTotals,
     sideChatInheritance: (v) =>
       object(v) &&

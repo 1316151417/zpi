@@ -113,6 +113,7 @@ test("skill settings, file changes and compaction use the live runtime", async (
       "命令",
       "钩子",
       "已归档任务",
+      "助理",
     ]);
     await expect(page.getByRole("button", { name: "常规", exact: true })).toHaveAttribute(
       "aria-pressed",

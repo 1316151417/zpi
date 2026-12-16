@@ -90,6 +90,7 @@ import type { HooksCatalog, HookTarget, SaveHookInput } from "../shared/hooks.ts
 import type { ReviewDiffData } from "../shared/review.ts";
 import { buildTaskSearchSnippets, taskSearchResultLimit } from "../shared/task-search.ts";
 import type { WorkspaceFileSearchInput } from "../shared/workspace-files.ts";
+import { type AssistantCreation, DesktopAssistant } from "./assistant.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { type AutomationResult, Automations } from "./automations/service.ts";
 import { automationPlugin, type ScheduledTurn, withScheduledTools } from "./automations/tools.ts";
@@ -157,6 +158,7 @@ interface SessionConfiguration extends PluginConfiguration {
   resources?: SessionResources;
 }
 interface ActiveRun extends PluginRun {
+  reporting?: RunInput["subagentNotification"];
   scheduled?: ScheduledTurn;
   finish: () => void;
   ordinal: number;
@@ -176,6 +178,7 @@ function validateRunInputText(input: RunInput): void {
 }
 
 export class SessionHost {
+  readonly assistant: DesktopAssistant;
   readonly automations: Automations;
   readonly plugins: BuiltinPluginRuntime;
   private readonly visualizations: VisualizationStore;
@@ -303,7 +306,7 @@ export class SessionHost {
         if (!(await stat(this.cwd(record))).isDirectory()) throw new Error("configuration: 工作目录不可用");
         return {
           steer:
-            run?.session && model && !input.subagentNotification && !loaded.metadata.length
+            run?.session && !run.reporting && model && !input.subagentNotification && !loaded.metadata.length
               ? await this.prepareUserGuide(input, inputReferences, run, run.session, selection, model)
               : undefined,
           text: input.text,
@@ -468,60 +471,130 @@ export class SessionHost {
           if (view) this.views.set(id, { ...view, title });
         }
       },
-      notify: (request) => this.notificationSink?.(request) ?? false,
+      notify: (request) => {
+        const binding = this.findRecord(request.sessionId)?.assistant;
+        if (binding?.kind === "task") return false;
+        return this.notificationSink?.(request) ?? false;
+      },
     });
     this.projects = settings.state.listProjects();
     // 每个独立的无项目定时任务复用自己的目录，每次派发仍创建新会话。
     const automationDirectory = (id: string) => join(this.defaultWorkspace, `automation-${id}`);
-    this.automations = new Automations(join(dir, "automations.sqlite"), {
-      report: (error) => this.errors.write("automations", error),
-      validSelection: (selection) => settings.isSelectionValid(selection),
-      workspace: (id, automationId) => {
-        if (id === null) return automationDirectory(automationId);
-        const project = this.projects.find((p) => p.id === id && !p.hidden);
-        if (!project) throw new Error("configuration: 请选择项目");
-        return project.path;
-      },
-      dispatch: async (task, runId) => {
-        if (!settings.isSelectionValid(task.modelSelection))
-          throw new Error("configuration: 模型不可用，请编辑定时任务并重新选择模型");
-        const target = task.targetTaskId;
-        if (!target) {
-          const expected =
-            task.projectId === null
-              ? automationDirectory(task.automationId)
-              : this.project(task.projectId).path;
-          if (expected !== task.workspacePath) throw new Error("configuration: 项目路径已变更");
-        }
-        const sessionId =
-          target ?? (await this.createSession(task.projectId, { cwd: task.workspacePath })).id;
-        if (target && this.cwd(this.record(target)) !== task.workspacePath)
-          throw new Error("configuration: 会话目录已变更");
-        const { promise: result, resolve: finish } = Promise.withResolvers<AutomationResult>();
-        try {
-          if (!target)
-            this.saveTask(sessionId, {
-              title: task.title,
-              titleState: "manual",
-              currentSelection: task.modelSelection,
-            });
-          await this.startRun({
-            sessionId,
-            text: task.prompt,
-            deliveryId: runId,
-            scheduled: { task, finish },
-          });
-          this.tasksChanged();
-          return { sessionId, result };
-        } catch (error) {
-          if (!target && !this.closing && this.findRecord(sessionId)?.draft)
-            await this.deleteSession(sessionId).catch((reason) =>
-              this.errors.write("automations.cleanup", reason),
+    const scheduler = (assistant: boolean) =>
+      new Automations(join(dir, assistant ? "assistant-automations.sqlite" : "automations.sqlite"), {
+        changed: assistant ? () => this.tasksChanged() : undefined,
+        report: (error) => this.errors.write("automations", error),
+        validSelection: (selection) => settings.isSelectionValid(selection),
+        workspace: (id, automationId) => {
+          if (id === null) return automationDirectory(automationId);
+          const project = this.projects.find((p) => p.id === id && !p.hidden);
+          if (!project) throw new Error("configuration: 请选择项目");
+          return project.path;
+        },
+        dispatch: async (task, runId) => {
+          if (assistant && task.projectId && this.project(task.projectId).hidden)
+            throw new Error("configuration: 任务所属项目已移除，请重新添加项目");
+          if (!settings.isSelectionValid(task.modelSelection))
+            throw new Error(
+              assistant
+                ? "configuration: 模型不可用，请在设置中选择可用的助理模型，再让助理更新此计划"
+                : "configuration: 模型不可用，请编辑定时任务并重新选择模型",
             );
-          throw error;
-        }
+          const target = task.targetTaskId;
+          if (target && (assistant || this.record(target).assistant))
+            throw new Error("configuration: 定时任务不能跨助理空间执行");
+          if (!target) {
+            const expected =
+              task.projectId === null
+                ? automationDirectory(task.automationId)
+                : this.project(task.projectId).path;
+            if (expected !== task.workspacePath) throw new Error("configuration: 项目路径已变更");
+          }
+          const sessionId =
+            target ??
+            (
+              await this.createSessionState(task.projectId, {
+                cwd: task.workspacePath,
+                assistant: assistant
+                  ? this.assistant.scheduled(task.automationId, task.title, task.modelSelection)
+                  : undefined,
+              })
+            ).id;
+          if (target && this.cwd(this.record(target)) !== task.workspacePath)
+            throw new Error("configuration: 会话目录已变更");
+          const { promise: result, resolve: finish } = Promise.withResolvers<AutomationResult>();
+          try {
+            if (!target && !assistant)
+              this.saveTask(sessionId, {
+                title: task.title,
+                titleState: "manual",
+                currentSelection: task.modelSelection,
+              });
+            await this.startRun({
+              sessionId,
+              text: task.prompt,
+              deliveryId: runId,
+              scheduled: { task, finish },
+            });
+            this.tasksChanged();
+            return { sessionId, result };
+          } catch (error) {
+            if (!target && !this.closing && this.findRecord(sessionId)?.draft)
+              await this.deleteSession(sessionId).catch((reason) =>
+                this.errors.write("automations.cleanup", reason),
+              );
+            throw error;
+          }
+        },
+      });
+    this.automations = scheduler(false);
+    this.assistant = new DesktopAssistant(
+      {
+        workspace: this.defaultWorkspace,
+        records: this.records,
+        projects: () => this.listProjects(),
+        selection: (id) =>
+          id ? (settings.state.getTask(id)?.currentSelection ?? null) : settings.get().lastSelection,
+        valid: (model) => settings.isSelectionValid(model),
+        reporting: (id) => !!this.activeRuns.get(id)?.reporting,
+        create: (projectId, options) => this.createSessionState(projectId, options),
+        run: async (id, text, fallback) => {
+          const record = this.record(id);
+          if (record.projectId && this.project(record.projectId).hidden)
+            throw new Error("configuration: 任务所属项目已移除，请重新添加项目");
+          if (fallback) await this.setSessionSelection(id, fallback);
+          const input = { sessionId: id, text };
+          const result = await this.inputQueue.submit(input);
+          if ("confirmationRequired" in result && result.confirmationRequired)
+            throw new Error("busy: 请先处理该任务的待发送消息");
+          return { queued: "queueItemId" in result };
+        },
+        discardDraft: async (id) => {
+          // Unknown acceptance must first be reconciled by the normal recovery path.
+          if (!this.blocked.has(id) && !this.closing) await this.deleteSession(id);
+        },
+        history: (id) => this.prepareHistory(id),
+        close: (id) =>
+          this.inputQueue.deliverAfterInput(id, async () => {
+            const { assistant } = this.record(id);
+            if (assistant?.kind !== "task" || assistant.closedAt !== undefined)
+              throw new Error("not_found: 任务不存在或已结束");
+            const activity = this.plugins.view(id);
+            if (
+              this.activeRuns.has(id) ||
+              this.inputQueue.get(id).items.length ||
+              activity.question ||
+              activity.backgroundTasks.some((task) => task.status === "running") ||
+              activity.subagents.some((task) => task.status === "running")
+            )
+              throw new Error("busy: 任务仍在执行或有待发送消息");
+            this.saveTask(id, { assistant: { ...assistant, closedAt: Date.now() } });
+            this.tasksChanged();
+          }),
+        changed: () => this.tasksChanged(),
       },
-    });
+      scheduler(true),
+    );
   }
   async init(): Promise<void> {
     await this.historyStorage.start();
@@ -588,6 +661,7 @@ export class SessionHost {
       // New events must follow the persisted activity watermark after restart.
       this.sequences.set(task.id, record.activitySeq ?? 0);
     }
+    this.assistant.restore();
     const imports = new Set([
       ...tasks.filter((task) => !task.sessionFile?.startsWith("sqlite:")).map((task) => task.id),
       ...pendingImports.keys(),
@@ -831,7 +905,10 @@ export class SessionHost {
     if (this.blocked.has(id)) throw new Error(this.blocked.get(id));
     const cached = this.configurations.get(id);
     if (cached) return cached;
-    if (this.record(id).draft) return this.defaultConfiguration(this.record(id).projectId);
+    const record = this.record(id);
+    if (record.assistant?.kind === "root")
+      return { template: this.settings.getTemplate(), pluginsVersion: 3, plugins: [] };
+    if (record.draft) return this.defaultConfiguration(record.projectId);
     const stored = this.settings.state.getTask(id)?.frozenConfiguration;
     if (!isJsonObject(stored)) throw new Error("Invalid session configuration");
     const config = structuredClone(stored) as unknown as SessionConfiguration & Record<string, unknown>;
@@ -1056,18 +1133,22 @@ export class SessionHost {
     this.project(projectId);
     return structuredClone(
       [...this.records.values()]
-        .filter((r) => r.projectId === projectId && r.archivedAt == null && !r.parentSessionId)
+        .filter(
+          (r) => !r.assistant && r.projectId === projectId && r.archivedAt == null && !r.parentSessionId,
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt),
     );
   }
   listSessionMentions(id: string): SessionMentionSuggestion[] {
     const current = this.record(id);
+    if (this.inAssistantSpace(current)) return [];
     const workspaceKey = (record: SessionRecord) => record.projectId ?? this.cwd(record);
     const currentKey = workspaceKey(current);
     return [...this.records.values()]
       .filter(
         (record) =>
           record.id !== id &&
+          !record.assistant &&
           !record.draft &&
           !record.parentSessionId &&
           record.archivedAt == null &&
@@ -1099,6 +1180,17 @@ export class SessionHost {
         };
       });
   }
+  private inAssistantSpace(record: SessionRecord): boolean {
+    const seen = new Set<string>();
+    let current: SessionRecord | undefined = record;
+    while (current) {
+      if (current.assistant || seen.has(current.id)) return true;
+      if (!current.parentSessionId) return false;
+      seen.add(current.id);
+      current = this.findRecord(current.parentSessionId);
+    }
+    return true;
+  }
   private cwd(record: SessionRecord): string {
     if (record.diagnostic) throw new Error(`storage: ${record.diagnostic}`);
     return (
@@ -1108,7 +1200,7 @@ export class SessionHost {
   listRecentSessions(): SessionRecord[] {
     return structuredClone(
       [...this.records.values()]
-        .filter((r) => r.archivedAt == null && !r.parentSessionId)
+        .filter((r) => !r.assistant && r.archivedAt == null && !r.parentSessionId)
         .sort((a, b) => {
           if (a.pinnedAt != null && b.pinnedAt != null) return a.pinnedAt - b.pinnedAt;
           if (a.pinnedAt != null) return -1;
@@ -1157,7 +1249,7 @@ export class SessionHost {
     for (const { id, full, title } of candidates) {
       if (stale()) return [];
       const record = this.findRecord(id);
-      if (!record || record.archivedAt != null) continue;
+      if (!record || record.assistant || record.archivedAt != null) continue;
       let snippets: TaskSearchResult["snippets"] = [];
       if (full) {
         snippets = await this.historyStorage.searchLongHistory(this.path(record), needle, stale);
@@ -1189,7 +1281,12 @@ export class SessionHost {
       this.settings.state
         .catalogIds(null)
         .map((id) => this.record(id))
-        .filter((r) => !r.parentSessionId && (r.archivedAt != null || r.diagnostic || this.blocked.has(r.id)))
+        .filter(
+          (r) =>
+            !r.assistant &&
+            !r.parentSessionId &&
+            (r.archivedAt != null || r.diagnostic || this.blocked.has(r.id)),
+        )
         .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
         .map((r) => ({
           ...r,
@@ -1217,6 +1314,7 @@ export class SessionHost {
   private async createSessionState(
     projectId: string | null,
     options: {
+      assistant?: AssistantCreation;
       cwd?: string;
       parentSessionId?: string;
       taskType?: string;
@@ -1244,7 +1342,8 @@ export class SessionHost {
     const record: SessionRecord = {
       id,
       projectId,
-      title: "新对话",
+      title: options.assistant ? this.name(options.assistant.title) : "新对话",
+      ...(options.assistant ? { assistant: options.assistant.binding } : {}),
       draft: true,
       createdAt,
       updatedAt: createdAt,
@@ -1256,8 +1355,8 @@ export class SessionHost {
     const task: TaskState = {
       ...record,
       sessionFile: file,
-      titleState: "new",
-      currentSelection: this.settings.get().lastSelection ?? undefined,
+      titleState: options.assistant ? "manual" : "new",
+      currentSelection: options.assistant?.selection ?? this.settings.get().lastSelection ?? undefined,
       ...fork?.task,
     };
     this.settings.state.putIntent({
@@ -1283,7 +1382,8 @@ export class SessionHost {
           ? `File attachments were copied for this fork. Use these current paths instead of the historical paths:\n${[...relocated].map(([from, to]) => `${JSON.stringify(from)} -> ${JSON.stringify(to)}`).join("\n")}`
           : undefined;
       }
-      if (!options.parentSessionId && !fork) this.settings.state.taskIndex.reserve(id, cwd, projectId);
+      if (!options.parentSessionId && !options.assistant && !fork)
+        this.settings.state.taskIndex.reserve(id, cwd, projectId);
       const index = await this.historyStorage.open(
         file,
         this.onHistoryReplaced,
@@ -1330,6 +1430,7 @@ export class SessionHost {
   }
   async setNewWorktree(id: string, enabled: boolean, baseRef?: string): Promise<SessionRecord> {
     const record = this.record(id);
+    if (record.assistant) throw new Error("invalid_input: 助理任务不支持切换工作树");
     if (typeof enabled !== "boolean") throw new Error("invalid_input: 无效工作树设置");
     if (baseRef !== undefined && typeof baseRef !== "string") throw new Error("invalid_input: 无效起始分支");
     if (!record.draft || record.worktree || record.parentSessionId || this.activeRuns.has(id))
@@ -1363,6 +1464,7 @@ export class SessionHost {
     config = this.configuration(id),
     firstInput = this.record(id).draft,
   ): Promise<void> {
+    if (this.record(id).assistant?.kind === "root") return;
     const pending = this.resourceFlights.get(id);
     if (pending) return pending;
     if (this.restoredResources.has(id)) return;
@@ -1398,6 +1500,7 @@ export class SessionHost {
     if (parent.newWorktree && !parent.worktree) throw new Error("busy: 工作树尚未创建，请稍后打开辅助对话");
     if (
       parent.draft ||
+      parent.assistant ||
       parent.parentSessionId ||
       this.settings.state.getTask(id)?.sideChatInheritance ||
       parent.archivedAt != null ||
@@ -1503,7 +1606,7 @@ export class SessionHost {
     }
   }
   activateSession(id: string): SessionRecord {
-    const record = this.record(id);
+    const record = this.interactiveSession(id);
     if (this.closing || this.deleting.has(id) || this.updating.has(id))
       throw new Error("busy: 任务正在关闭、删除或归档");
     if (record.archivedAt != null) throw new Error("busy: 任务已归档，请先恢复");
@@ -1562,7 +1665,8 @@ export class SessionHost {
     if (!this.unreadTaskCountSink) return;
     const unread = new Set<string>();
     for (const record of this.records.values()) {
-      if (record.unreadAt === undefined || record.archivedAt != null) continue;
+      if (record.unreadAt === undefined || record.archivedAt != null || record.assistant?.kind === "task")
+        continue;
       if (!record.parentSessionId) unread.add(record.id);
       else if (this.openSideChatIds.has(record.id)) {
         const parent = this.findRecord(record.parentSessionId);
@@ -1576,6 +1680,7 @@ export class SessionHost {
     }
   }
   setSessionPinned(id: string, pinned: boolean): SessionRecord {
+    if (this.record(id).assistant) throw new Error("invalid_input: 助理任务不支持置顶");
     if (typeof pinned !== "boolean") throw new Error("invalid_input: 无效置顶操作");
     if (this.closing || this.deleting.has(id) || this.blocked.has(id) || this.updating.has(id))
       throw new Error("busy: 会话不可修改");
@@ -1672,6 +1777,7 @@ export class SessionHost {
     const policy = this.settings.getAutoArchive();
     if (!manual && !policy.enabled) return "自动归档已关闭";
     if (
+      record.assistant ||
       record.parentSessionId ||
       record.archivedAt != null ||
       record.draft ||
@@ -1800,6 +1906,7 @@ export class SessionHost {
     mode?: "automatic" | "manual-scan" | { confirmation: string },
   ): Promise<void> {
     const record = this.record(id);
+    if (record.assistant) throw new Error("invalid_input: 助理任务不支持归档");
     if (record.archivedAt != null) return;
     if (this.activeRuns.has(id) || this.updating.has(id) || this.workspaceReaders.has(id))
       throw new Error("busy: 请先停止运行或等待工作目录操作完成");
@@ -2099,6 +2206,7 @@ export class SessionHost {
     return this.plugins.commandSubagents(id, () => this.localPlugins.agents(this.configuration(id).plugins));
   }
   private async promptCommand(id: string, text: string, userInput = true) {
+    if (this.record(id).assistant) userInput = false;
     const name = userInput ? /^\s*\/(\S+)/.exec(text)?.[1] : undefined;
     const pluginCommand =
       name !== undefined && this.listCommands(id).some((command) => command.name === name);
@@ -2142,6 +2250,8 @@ export class SessionHost {
     };
   }
   async listSessionCustomCommands(id: string) {
+    if (this.record(id).assistant?.kind === "root")
+      return { commands: [], subagents: [], diagnostics: [], directoryPath: this.workspaceInfo(id).cwd };
     const [catalog, subagents] = await Promise.all([
       this.currentCustomCommands(id),
       this.commandSubagents(id),
@@ -2168,6 +2278,7 @@ export class SessionHost {
     );
   }
   async listSessionSkills(id: string) {
+    if (this.record(id).assistant?.kind === "root") return { skills: [], diagnostics: [] };
     return (await this.currentSkillResources(id)).listSkills();
   }
   workspaceInfo(id: string | null) {
@@ -2236,6 +2347,21 @@ export class SessionHost {
       ? AbortSignal.any([signal, this.pluginLifetime.signal])
       : this.pluginLifetime.signal;
     try {
+      // The assistant has no user-configured hooks. Publish only the final report,
+      // routed to the assistant conversation and subject to the app's notification settings.
+      if (this.record(id).assistant?.kind === "root") {
+        if (
+          input.event === "Notification" &&
+          !this.closing &&
+          this.settings.get().interface.notificationEnabled
+        )
+          this.notificationSink?.({
+            sessionId: id,
+            title: input.notificationType === "task_failed" ? "助理汇报失败" : "助理",
+            body: input.message,
+          });
+        return;
+      }
       const configuration = this.configuration(id);
       let runner = this.hostHookRunners.get(configuration);
       if (!runner) {
@@ -2269,6 +2395,7 @@ export class SessionHost {
     else this.localPlugins.validate(snapshot);
   }
   private sessionContributions(id: string | null, config: SessionConfiguration): SessionContributions {
+    if (id && this.record(id).assistant?.kind === "root") return this.assistant.session();
     const contributions = this.plugins.contributions(
       config.plugins,
       {
@@ -2288,7 +2415,8 @@ export class SessionHost {
         agents: () => this.localPlugins.agents(config.plugins),
       },
     );
-    if (config.subagentProfile || (id && this.record(id).parentSessionId)) return contributions;
+    if (config.subagentProfile || (id && (this.record(id).parentSessionId || this.record(id).assistant)))
+      return contributions;
     const sessionId = id ?? "preview";
     const automation = automationPlugin(this.automations, {
       sessionId,
@@ -2491,13 +2619,14 @@ export class SessionHost {
       currentSelection: selection,
       ...(level !== "off" ? { lastThinkingLevel: level } : {}),
     });
-    this.settings.rememberSelection(selection);
+    if (!this.record(id).assistant) this.settings.rememberSelection(selection);
     this.getSessionSnapshot(id);
     this.emit(id, "controls", { type: "controls_changed", controls: this.getControls(id) });
     return this.getSessionSnapshot(id);
   }
 
   renameSession(id: string, name: string): SessionRecord {
+    if (this.record(id).assistant) throw new Error("invalid_input: 助理任务不支持改名");
     const record = this.record(id);
     if (this.closing || this.deleting.has(id)) throw new Error("busy: 任务正在关闭或删除");
     if (this.blocked.has(id)) throw new Error(`storage: ${this.blocked.get(id)}`);
@@ -2543,6 +2672,9 @@ export class SessionHost {
     });
   }
   async deleteSession(id: string): Promise<void> {
+    const record = this.record(id);
+    if (record.assistant && (record.assistant.kind === "root" || !record.draft))
+      throw new Error("invalid_input: 助理会话不支持删除");
     if (
       this.activeRuns.has(id) ||
       this.updating.has(id) ||
@@ -2550,7 +2682,6 @@ export class SessionHost {
       this.workspaceReaders.has(id)
     )
       throw new Error("busy: 请先停止运行");
-    const record = this.record(id);
     this.deleting.add(id);
     try {
       await this.plugins.beforeDelete(id);
@@ -2644,7 +2775,7 @@ export class SessionHost {
   }
   private async referencedSessionContext(id: string, text: string): Promise<string | null> {
     const references = extractSessionReferences(text);
-    if (!references.length) return null;
+    if (!references.length || this.inAssistantSpace(this.record(id))) return null;
     const lines = [
       "The user referenced prior ZPI session(s) in this prompt:",
       "References are not automatically expanded. If history is needed, use read on the exact snapshot path below, with offset/limit as needed.",
@@ -2655,6 +2786,7 @@ export class SessionHost {
       const record = this.findRecord(target);
       if (
         !record ||
+        this.inAssistantSpace(record) ||
         target === id ||
         record.draft ||
         this.deleting.has(target) ||
@@ -2792,13 +2924,18 @@ export class SessionHost {
         },
       });
   }
+  interactiveSession(id: string) {
+    const record = this.record(id);
+    if (record.assistant?.kind === "task") throw new Error("invalid_input: 请通过助理继续任务");
+    return record;
+  }
   submitInput(
     input: RunInput,
     disposition?: "keep" | "clear",
     immediate = false,
     delivery: InputDelivery = "queue",
   ) {
-    this.record(input.sessionId);
+    this.interactiveSession(input.sessionId);
     this.checkAncestors(input.sessionId);
     if (this.configuration(input.sessionId).subagentProfile)
       throw new Error("invalid_input: 子智能体会话只读");
@@ -2818,6 +2955,7 @@ export class SessionHost {
   }
   private async forkSessionState(id: string, runId: string): Promise<SessionRecord> {
     const parent = this.record(id);
+    if (parent.assistant) throw new Error("invalid_input: 助理任务不支持分叉");
     if (parent.parentSessionId || this.settings.state.getTask(id)?.sideChatInheritance)
       throw new Error("invalid_input: 辅助对话不支持分叉");
     if (this.closing || this.deleting.has(id) || this.updating.has(id)) throw new Error("busy: 任务正在更新");
@@ -2862,6 +3000,7 @@ export class SessionHost {
     );
   }
   async editUserMessage(id: string, runId: string, input: EditUserInput): Promise<EditUserResult> {
+    if (this.record(id).assistant) throw new Error("invalid_input: 助理任务不支持回退");
     const record = this.record(id);
     if (record.parentSessionId || this.settings.state.getTask(id)?.sideChatInheritance)
       throw new Error("invalid_input: 辅助对话不支持编辑历史");
@@ -3049,6 +3188,11 @@ export class SessionHost {
   ): Promise<{ runId: string }> {
     const { sessionId: id, text } = input;
     const record = this.record(id);
+    const root = record.assistant?.kind === "root";
+    if (record.assistant?.kind === "task" && record.assistant.closedAt !== undefined)
+      throw new Error("not_found: 任务已结束");
+    if (record.assistant?.kind === "task" && record.projectId && this.project(record.projectId).hidden)
+      throw new Error("configuration: 任务所属项目已移除，请重新添加项目");
     this.checkAncestors(id);
     const subagent = this.configuration(id).subagentProfile;
     if (subagent && !internalSubagent) throw new Error("invalid_input: 子智能体会话只读");
@@ -3077,6 +3221,7 @@ export class SessionHost {
       ordinal: 0,
       preparationAbort: new AbortController(),
       scheduled: input.scheduled,
+      reporting: root ? input.subagentNotification : undefined,
       sideChat: Boolean(task?.sideChatInheritance && !subagent),
       selection,
     };
@@ -3101,17 +3246,18 @@ export class SessionHost {
       const loadedInput = await this.loadInput(input);
       const { references, loaded, parsed } = loadedInput;
       const firstInput = record.draft;
-      if (firstInput) this.configurations.set(id, this.defaultConfiguration(record.projectId));
+      if (firstInput && !root) this.configurations.set(id, this.defaultConfiguration(record.projectId));
       const configuration = this.configuration(id);
       // 工作树必须先确定实际目录，再捕获会话上下文资源。
       if (!needsWorktree) await this.ensureSessionResources(id, configuration, firstInput);
       const explicitUserInput = !internalSubagent && !input.subagentNotification && !input.scheduled;
       const { customInvocation, initialCustom } = await this.promptCommand(id, text, explicitUserInput);
-      const agentRequest = explicitUserInput
-        ? await this.plugins.agentRequest(id, text, () =>
-            this.localPlugins.agents(this.configuration(id).plugins),
-          )
-        : undefined;
+      const agentRequest =
+        explicitUserInput && !record.assistant
+          ? await this.plugins.agentRequest(id, text, () =>
+              this.localPlugins.agents(this.configuration(id).plugins),
+            )
+          : undefined;
       const commandNeedsShell =
         initialCustom && customInvocation
           ? prepareCustomCommandPrompt(initialCustom, customInvocation.args).parts.some(
@@ -3154,7 +3300,7 @@ export class SessionHost {
           },
           run.preparationAbort.signal,
         );
-        if (!configuration.subagentProfile && !input.scheduled)
+        if (!record.assistant && !configuration.subagentProfile && !input.scheduled)
           this.settings.rememberSelection(this.settings.state.getTask(id)?.currentSelection ?? selection);
         const startedAt = Date.now();
         const modelLabel = `${config.name} / ${model.name}`;
@@ -3295,8 +3441,8 @@ export class SessionHost {
             await createAgentSession({
               cwd: this.cwd(record),
               agentDir: join(this.dir, "agent"),
-              resourceLoader: this.sessionResourceLoader(id, configuration),
-              preserveSystemContext,
+              resourceLoader: root ? sessionResourceLoader() : this.sessionResourceLoader(id, configuration),
+              preserveSystemContext: !root && preserveSystemContext,
               customInstructions: () => this.plugins.customInstructions(configuration),
               promptTemplate: () => configuration.template,
               projectName: () => this.workspaceInfo(id).projectName,
@@ -3393,7 +3539,10 @@ export class SessionHost {
           run.preparationAbort.signal,
         );
         const unsubscribe = session.subscribe((e) => {
-          this.plugins.observe(id, run, e);
+          // Keep reports in the durable inbox until settlement. Offering them at a tool
+          // boundary would mix worker output with a turn authorized to start new work.
+          if (!root || (e.type !== "tool_execution_start" && e.type !== "tool_execution_end"))
+            this.plugins.observe(id, run, e);
           if (e.type === "entry_appended" && e.entry.type === "message" && e.entry.message.role === "user") {
             if (e.entry.message.inputId && e.entry.message.userGuide) {
               this.inputQueue.acknowledgeGuide(id, e.entry.message.inputId);
@@ -3441,7 +3590,12 @@ export class SessionHost {
             signal: run.preparationAbort.signal,
           });
         const execution = input.scheduled
-          ? withScheduledTools(session, this.automations, input.scheduled.task, execute)
+          ? withScheduledTools(
+              session,
+              record.assistant ? this.assistant.automations : this.automations,
+              input.scheduled.task,
+              execute,
+            )
           : execute();
         void execution
           .then(
@@ -3520,7 +3674,13 @@ export class SessionHost {
         const mention = mentions.find((mention) => mention.path === path);
         if (mention?.kind === "session") {
           const target = this.record(path.slice(1));
-          if (target.draft || target.diagnostic || this.blocked.has(target.id))
+          if (
+            this.inAssistantSpace(target) ||
+            this.inAssistantSpace(this.record(id)) ||
+            target.draft ||
+            target.diagnostic ||
+            this.blocked.has(target.id)
+          )
             throw new Error("session unavailable");
         } else if (mention?.kind === "skill") {
           if (!(await stat(path)).isFile()) throw new Error("not a file");
@@ -3603,7 +3763,8 @@ export class SessionHost {
       // Mark completed or failed runs unread only when their session is not being viewed.
       const visible =
         this.windowFocused() && (run.sideChat ? this.visibleSideChatId === id : this.visibleSessionId === id);
-      if ((status === "completed" || status === "error") && !visible) this.saveUnread(id, endedAt);
+      if ((status === "completed" || status === "error") && !visible && record.assistant?.kind !== "task")
+        this.saveUnread(id, endedAt);
     } catch (e) {
       storageFailure(e, "agent.persist");
     }
@@ -3642,16 +3803,38 @@ export class SessionHost {
         error: message,
         unreadAt: record.unreadAt,
       });
-      if (!run.sideChat || status !== "aborted")
+      if (
+        record.assistant?.kind === "root"
+          ? run.reporting && status !== "aborted"
+          : !run.sideChat || status !== "aborted"
+      )
         await this.runPluginHook(id, {
           event: "Notification",
           runId: run.runId,
           notificationType: status === "error" ? "task_failed" : "task_completed",
-          message: record.title,
+          message: run.reporting?.description ?? record.title,
         });
       this.emit(id, run.runId, { type: "controls_changed", controls: this.getControls(id) });
       this.trimCaches(id);
       this.plugins.continueRun(id, continuation, this.blocked.get(id));
+      if (record.assistant?.kind === "task" && !this.closing && !continuation) {
+        const result = last && contentText(last.content);
+        await this.plugins.inbox
+          .deliver(
+            {
+              parentSessionId: record.assistant.ownerId,
+              agentId: id,
+              agentType: "助理任务",
+              description: record.title,
+              status,
+              result: status === "completed" ? result?.slice(0, 12000) : undefined,
+              error: message?.slice(0, 2000),
+            },
+            undefined,
+            true,
+          )
+          .catch((error) => this.errors.write("assistant.delivery", error, { sessionId: id }));
+      }
     } finally {
       run.scheduled?.finish({
         outcome: status === "completed" ? "succeeded" : status === "aborted" ? "stopped" : "failed",
@@ -3688,6 +3871,7 @@ export class SessionHost {
   private async closeResources(): Promise<void> {
     this.closing = true;
     this.automations.stop();
+    this.assistant.automations.stop();
     if (this.autoArchiveTimer) clearInterval(this.autoArchiveTimer);
     this.autoArchiveTimer = undefined;
     await this.autoArchiveScan?.catch(() => {});
@@ -3724,6 +3908,7 @@ export class SessionHost {
     for (const s of this.sessions.values()) await cleanup(() => s.dispose());
     await queueClose;
     await cleanup(() => this.automations.close());
+    await cleanup(() => this.assistant.automations.close());
     await cleanup(() => this.historyStorage.close());
     this.indexes.clear();
     if (errors.length === 1) throw errors[0];

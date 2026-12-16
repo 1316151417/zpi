@@ -48,7 +48,7 @@
 .show-automations .workspace-surface > :is(.main, .right-pane, .right-sidebar-toggle) {
   display: none;
 }
-.show-automations .sidebar-global button[aria-current] {
+.sidebar-global button[aria-current] {
   background: var(--color-active);
 }
 .automation-ui {

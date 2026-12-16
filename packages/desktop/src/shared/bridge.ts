@@ -57,6 +57,7 @@ export interface TaskSearchResult extends SessionRecord {
   snippets: import("./task-search.ts").TaskSearchSnippet[];
 }
 export interface SessionRecord {
+  assistant?: import("@zpi-dev/assistant/types").AssistantBinding;
   parentSessionId?: string;
   newWorktree?: boolean;
   worktreeBaseRef?: string;
@@ -80,6 +81,13 @@ export interface SessionRecord {
   activitySeq?: number;
   createdAt: number;
   updatedAt: number;
+}
+export interface AssistantSnapshot {
+  root?: SessionRecord;
+  tasks: SessionRecord[];
+  automations: import("./automations.ts").Automation[];
+  selection: CombinedSelection | null;
+  selectionValid: boolean;
 }
 export interface GitEnvironment {
   branch: string;
@@ -259,6 +267,11 @@ export type PaneEvent =
   | { type: "terminal"; id: string; data: string; exited?: boolean }
   | { type: "browser"; state: BrowserState };
 export interface DesktopBridge {
+  openAssistant(): Promise<Result<SessionRecord>>;
+  assistantSnapshot(): Promise<Result<AssistantSnapshot>>;
+  assistantAutomation(
+    request: import("./automations.ts").AssistantAutomationRequest,
+  ): Promise<Result<import("./automations.ts").AutomationSnapshot>>;
   setSessionUnread(id: string): Promise<Result<void>>;
   listSubagents(sessionId: string | null): Promise<Result<SubagentCatalog>>;
   saveSubagent(input: SaveSubagentInput): Promise<Result<SubagentCatalog>>;
@@ -579,6 +592,9 @@ export const methods = [
   "readSkill",
   "setSkillEnabled",
   "automations",
+  "openAssistant",
+  "assistantSnapshot",
+  "assistantAutomation",
   "listProjects",
   "addProject",
   "removeProject",

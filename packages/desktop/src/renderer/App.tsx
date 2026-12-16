@@ -14,6 +14,7 @@ import {
   type WebOpenOptions,
 } from "@zpi-dev/ui";
 import {
+  BotMessageSquare,
   CalendarClock,
   Ellipsis,
   Folder,
@@ -32,6 +33,7 @@ import { sidebarLimits, taskPinLimit } from "../shared/config.ts";
 import { defaultShortcuts, formatShortcut, type ShortcutCommand } from "../shared/shortcuts.ts";
 import type { TaskSearchSnippet } from "../shared/task-search.ts";
 import { ArchiveWorktreeDialog } from "./ArchiveWorktreeDialog.tsx";
+import { AssistantIndicator, AssistantMenu, assistantResult } from "./AssistantMenu.tsx";
 import {
   captureWorkspaceShortcut,
   pinnedTaskShortcut,
@@ -49,6 +51,7 @@ import { ModelPerformance } from "./ModelPerformance.tsx";
 import {
   canOpenSideChat,
   listenPanes,
+  openAssistantTask,
   openSideChat,
   openSubagent,
   openWebLink,
@@ -84,6 +87,7 @@ import {
   loadEarlier,
   markSessionRead,
   newSession,
+  openAssistant,
   openProjectFolder,
   queueActions,
   refresh,
@@ -206,6 +210,9 @@ function openLink(url: string, options?: WebOpenOptions): void {
 }
 function showSubagent(task: SubagentTask) {
   paneTask(openSubagent(task));
+}
+function showAssistantTask(id: string) {
+  paneTask(openAssistantTask(id));
 }
 function navigateOrigin(origin: NonNullable<SessionView["forkOrigin"]>) {
   void (async () => {
@@ -391,6 +398,7 @@ export function App() {
   }, [pendingSearch, selected, view, find.start]);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const record = state.activeRecord;
+  const assistant = record?.assistant?.kind === "root";
   useEffect(() => {
     if (window.zpi.platform !== "darwin" || !selected || settingsOpen || mainHidden) return;
     const acknowledge = () => {
@@ -514,7 +522,8 @@ export function App() {
       else if (command === "find") {
         if (find.open) find.close();
         else find.show();
-      } else if (command === "task-menu" && record && !usePane.getState().fullView) setTaskMenuOpen(true);
+      } else if (command === "task-menu" && record && !assistant && !usePane.getState().fullView)
+        setTaskMenuOpen(true);
       else if (command === "focus-composer" || command === "toggle-window") {
         const id = useStore.getState().selected;
         if (id) focusComposer(id, { onlyIfFocusLost: command === "toggle-window" });
@@ -549,6 +558,7 @@ export function App() {
     find.open,
     find.close,
     record?.id,
+    assistant,
   ]);
   const unpinned = records.filter((r) => r.pinnedAt == null && r.archivedAt == null).sort(compareTasks);
   const projectIds = new Set(state.projects.map((p) => p.id));
@@ -663,6 +673,16 @@ export function App() {
                   {shortcutModifierHeld && (
                     <span className="sidebar-action-shortcut">{shortcutHint("new-task")}</span>
                   )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="助理"
+                  aria-current={assistant && !automationsOpen ? "page" : undefined}
+                  onClick={() => leaveAutomations(() => task(openAssistant))}
+                >
+                  <BotMessageSquare size={16} aria-hidden="true" />
+                  <span className="sidebar-action-label">助理</span>
+                  <AssistantIndicator />
                 </button>
                 <button
                   type="button"
@@ -904,6 +924,7 @@ export function App() {
           [
             settingsOpen,
             automationsOpen,
+            assistant,
             leaveAutomations,
             shortcuts,
             shortcutModifierHeld,
@@ -989,11 +1010,15 @@ export function App() {
           onFocusCapture={() => selected && paneTask(markSessionRead(selected))}
         >
           <header className="topbar">
-            <div className="topbar-title" title={taskTitle}>
-              <Folder size={16} />
-              <span>{taskTitle}</span>
-            </div>
-            {record && (
+            {assistant ? (
+              <AssistantMenu />
+            ) : (
+              <div className="topbar-title" title={taskTitle}>
+                <Folder size={16} />
+                <span>{taskTitle}</span>
+              </div>
+            )}
+            {record && !assistant && (
               <TaskMenu
                 key={record.id}
                 record={record}
@@ -1013,7 +1038,7 @@ export function App() {
               scope="config"
               tone="warning"
               message="先在设置中添加提供商和模型。"
-              action={{ label: "去设置", onClick: () => setSettingsOpen(true) }}
+              action={{ label: "去设置", onClick: () => setSettingsOpen(assistant ? "models" : true) }}
             />
           )}
           {view ? (
@@ -1025,7 +1050,8 @@ export function App() {
                 commands={view.backgroundTasks}
               />
               <Conversation
-                renderToolResult={renderToolResult}
+                renderToolResult={assistant ? assistantResult : renderToolResult}
+                onOpenNotification={assistant ? showAssistantTask : undefined}
                 onRetryModel={retryModel}
                 suggestions={state.activeSuggestions}
                 onOpenSubagent={showSubagent}
@@ -1057,8 +1083,8 @@ export function App() {
                     : undefined
                 }
                 sideChatDisabled={sideChatBlocked}
-                onEdit={editMessage}
-                onFork={forkMessage}
+                onEdit={assistant ? undefined : editMessage}
+                onFork={assistant ? undefined : forkMessage}
                 historyRevision={historyRevision(view.sessionId)}
                 historyCursor={state.historyCursor}
                 hasEarlier={state.historyCursor != null}
@@ -1094,13 +1120,16 @@ export function App() {
                 {!view.question && (
                   <ChatComposer
                     sessionId={view.sessionId}
+                    placeholder={assistant ? (activeRun ? "继续输入以排队发送" : "给助理发消息…") : undefined}
                     draftStorage={drafts}
-                    historyScope={record?.projectId === null ? "_unassigned" : record?.cwd}
+                    historyScope={
+                      assistant ? "_assistant" : record?.projectId === null ? "_unassigned" : record?.cwd
+                    }
                     sentMessages={view.runs
                       .filter((run) => !run.subagentNotification)
                       .map((run) => run.userMessage)}
                     header={
-                      record?.draft ? (
+                      record?.draft && !assistant ? (
                         <div className="draft-composer-header">
                           <DraftProjectPicker projectId={record.projectId} />
                           <WorktreeSettings
@@ -1124,7 +1153,7 @@ export function App() {
                     }
                     onSelectModel={() => setModelOpen(true)}
                     onConfigureEnvironment={() => {
-                      if (record?.draft) setEnvironmentOpen(true);
+                      if (record?.draft && !assistant) setEnvironmentOpen(true);
                     }}
                     showSendButton={prefs?.showSendButton ?? false}
                     toolbar={
@@ -1132,7 +1161,7 @@ export function App() {
                         view={view}
                         open={modelOpen}
                         onOpenChange={setModelOpen}
-                        onSettings={() => setSettingsOpen(true)}
+                        onSettings={() => setSettingsOpen(assistant ? "models" : true)}
                       />
                     }
                     suggestions={state.activeSuggestions}

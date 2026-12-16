@@ -633,6 +633,9 @@ async function launch(): Promise<void> {
         readSkill: 1,
         setSkillEnabled: 2,
         automations: 1,
+        openAssistant: 0,
+        assistantSnapshot: 0,
+        assistantAutomation: 1,
         listProjects: 0,
         addProject: 1,
         removeProject: 1,
@@ -1136,6 +1139,24 @@ async function launch(): Promise<void> {
           break;
         }
 
+        case "openAssistant":
+          value = await host.assistant.open();
+          break;
+        case "assistantSnapshot":
+          value = host.assistant.snapshot();
+          break;
+        case "assistantAutomation": {
+          const request = object(0, ["action", "id", "history", "page"]);
+          if (
+            typeof request.action !== "string" ||
+            !["list", "run", "pause", "resume", "restart"].includes(request.action)
+          )
+            throw new Error("invalid_input: 不支持此助理定时操作");
+          value = host.assistant.automations.request(
+            request as unknown as import("../shared/automations.ts").AssistantAutomationRequest,
+          );
+          break;
+        }
         case "automations":
           value = host.automations.request(
             object(0, [
@@ -1310,6 +1331,7 @@ async function launch(): Promise<void> {
           const o = object(0, ["sessionId", "text", "fileReferences", "attachments"]);
           if (typeof o.sessionId !== "string" || typeof o.text !== "string")
             throw new Error("invalid_input: 消息参数无效");
+          host.interactiveSession(o.sessionId);
           value = await host.startRun(o as unknown as RunInput);
           break;
         }
@@ -1564,9 +1586,11 @@ async function launch(): Promise<void> {
   app.on("activate", showWindow);
   app.on("second-instance", showWindow);
   app.on("will-quit", () => shortcuts.dispose());
-  host.automations.start();
-  powerMonitor.on("resume", host.automations.tick);
-  app.once("will-quit", () => powerMonitor.removeListener("resume", host.automations.tick));
+  for (const scheduler of [host.automations, host.assistant.automations]) {
+    scheduler.start();
+    powerMonitor.on("resume", scheduler.tick);
+    app.once("will-quit", () => powerMonitor.removeListener("resume", scheduler.tick));
+  }
   await loadRenderer(window, rendererUrl);
   if (shortcutStartupError && !testMode && !ending)
     void dialog.showMessageBox(window, {

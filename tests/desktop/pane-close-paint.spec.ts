@@ -67,6 +67,18 @@ const panes = {
     content: ".file-manager .file-diff-pane",
   },
   "task-directory": { open: openTaskDirectory, content: ".task-directory" },
+  "assistant-automation": {
+    async open(page) {
+      await button(page, "助理").click();
+      await expect(page.locator(".assistant-trigger")).toBeVisible();
+      await editor(page).fill("Second paint check");
+      await editor(page).press("Enter");
+      await expect(page.locator("main .assistant-link")).toBeVisible();
+      await editor(page).fill("Keep this draft visible");
+      await page.locator("main .assistant-link").click();
+    },
+    content: ".assistant-schedule",
+  },
   "background-task": {
     async open(page) {
       await openTaskDirectory(page);
@@ -93,6 +105,10 @@ function modelFor(scenario: Scenario) {
     args: { command: "echo ready", description: "Paint job", run_in_background: true },
   };
   const calls: Partial<Record<Scenario, { name: string; args: object }>> = {
+    "assistant-automation": {
+      name: "CronCreate",
+      args: { title: "Paint schedule", prompt: "Review project", cron: "0 9 * * *" },
+    },
     "background-task": background,
     "task-directory": background,
     subagent: {
@@ -107,6 +123,7 @@ function modelFor(scenario: Scenario) {
     const call = calls[scenario];
     if (
       call &&
+      (scenario !== "assistant-automation" || tools?.some((t) => t.function.name === "TaskCreate")) &&
       messages.some((m) => m.role === "user" && m.content === "Second paint check") &&
       !messages.some((m) => m.role === "tool") &&
       tools?.some((t) => t.function.name === call.name)

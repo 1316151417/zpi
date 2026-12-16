@@ -71,3 +71,6 @@ export interface AutomationSnapshot {
   runs: AutomationRun[];
   pages: number;
 }
+export type AssistantAutomationRequest =
+  | { action: "list"; history: string; page?: number }
+  | { action: "pause" | "resume" | "restart" | "run"; id: string };

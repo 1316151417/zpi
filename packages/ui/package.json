@@ -46,6 +46,7 @@
     "unified": "11.0.5",
     "@zpi-dev/agent": "0.4.62",
     "@zpi-dev/ai": "0.4.62",
+    "@zpi-dev/assistant": "0.4.62",
     "@zpi-dev/coding-agent": "0.4.62",
     "@zpi-dev/builtin-plugins": "0.4.62"
   }

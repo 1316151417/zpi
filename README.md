@@ -18,6 +18,14 @@ npx @zpi-dev/desktop
 
 桌面工具以当前系统用户的权限运行，项目目录不是安全沙箱。初次尝试编辑或执行命令时，建议使用不含密钥的练习项目。
 
+### 助理
+
+从侧栏打开 **助理**。首次打开时，助理默认沿用最近使用的模型。可在 **设置 → 助理** 或助理输入框里切换默认模型。两处选择同步，适用于助理对话、新任务以及之后创建或更新的定时任务，不影响普通任务的模型。任务在本机执行和保存，模型请求会发送给所选提供商。
+
+可以直接提问，也可以让助理在指定项目或独立目录里执行任务。例如「在 ZPI 项目中检查今天的改动」或「每周五下午五点汇总本周改动」。助理会在对话里汇报结果。点击汇报标题可查看对应会话，点击对话顶部的 **助理** 可查看任务和定时任务、回答任务提问或暂停计划。
+
+助理只能查看和管理自己创建的任务和定时任务，它们在助理中单独展示。对 **已完成** 的任务可以继续追问。让助理结束任务后，你仍可在 **已结束的任务** 里查看历史，助理无法再读取或继续它。定时任务每次触发都会新建会话，遵循下方的本地调度规则。
+
 ### 定时任务
 
 在侧栏的 **自动化** 中点击 **创建定时任务**，选择项目、执行时间和模型，填写任务指令。每次触发都会在指定项目里新建会话。也可以从创建按钮右侧的菜单选择 **去会话中创建**，用自然语言描述计划，后续执行会沿用该会话。打开任务的 **历史** 页签可以查看结果并跳转到对应会话。
@@ -53,4 +61,4 @@ npm run dev
 | `npm run build:sdk` | 构建 Agent SDK |
 | `npm run migrate:sessions` | 批量迁移旧版 JSONL 会话，参见[迁移说明](docs/migrate-sessions.md) |
 
-桌面应用源码在 [packages/desktop](packages/desktop/)，SDK 源码在 [packages/agent-sdk](packages/agent-sdk/)。官网上的 **ZPI Quick Chat** 是用 `Option + Space` 唤起的 macOS 浮窗，在[独立仓库](https://github.com/1316151417/zpi-quick-chat)维护，不随本仓库的桌面应用启动。
+桌面应用源码在 [packages/desktop](packages/desktop/)，助理工具和提示词在 [packages/assistant](packages/assistant/)，SDK 源码在 [packages/agent-sdk](packages/agent-sdk/)。官网上的 **ZPI Quick Chat** 是用 `Option + Space` 唤起的 macOS 浮窗，在[独立仓库](https://github.com/1316151417/zpi-quick-chat)维护，不随本仓库的桌面应用启动。

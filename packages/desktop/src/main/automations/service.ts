@@ -25,6 +25,7 @@ export interface AutomationResult {
   error?: string;
 }
 interface Runtime {
+  changed?(): void;
   workspace(projectId: string | null, automationId: string): string;
   validSelection(model: AutomationInput["modelSelection"]): boolean;
   dispatch(
@@ -35,7 +36,7 @@ interface Runtime {
 }
 const pageSize = 8;
 const inFlight = "(data->>'dispatchStatus'='claimed' OR data->>'outcome'='running')";
-type Binding = Pick<Automation, "targetTaskId" | "workspacePath" | "recurring" | "maxRuns">;
+type Binding = Pick<Automation, "targetTaskId" | "recurring" | "maxRuns"> & { workspacePath?: string };
 const resetDispatch = {
   dispatchStatus: "idle" as const,
   dispatchAttempts: 0,
@@ -79,6 +80,15 @@ export class Automations {
   private timer?: NodeJS.Timeout;
   private pending = new Set<Promise<void>>();
   private stopping = false;
+  private changePending = false;
+  private changed() {
+    if (!this.runtime.changed || this.changePending) return;
+    this.changePending = true;
+    queueMicrotask(() => {
+      this.changePending = false;
+      if (!this.stopping) this.runtime.changed?.();
+    });
+  }
   constructor(path: string, runtime: Runtime) {
     this.runtime = runtime;
     this.db = new DatabaseSync(path);
@@ -147,6 +157,7 @@ export class Automations {
     this.db
       .prepare("INSERT INTO automations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
       .run(task.automationId, JSON.stringify(task));
+    this.changed();
     return task;
   }
   private log(run: AutomationRun) {
@@ -154,6 +165,7 @@ export class Automations {
     this.db
       .prepare("INSERT INTO automation_runs VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
       .run(run.runId, run.automationId, run.createdAt, JSON.stringify(run));
+    this.changed();
   }
   private busy(id: string) {
     return !!this.db.prepare(`SELECT 1 FROM automation_runs WHERE task=? AND ${inFlight} LIMIT 1`).get(id);
@@ -250,6 +262,7 @@ export class Automations {
   delete(id: string, workspace?: string) {
     if (!this.get(id, workspace)) throw new Error("not_found: 未找到该定时任务，可能已被删除");
     this.db.prepare("DELETE FROM automations WHERE id=?").run(id);
+    this.changed();
   }
   private toggle(task: Automation, enabled: boolean) {
     if (!["active", "paused"].includes(task.lifecycleStatus)) throw new Error("invalid_input: 任务已结束");

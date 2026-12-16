@@ -1,5 +1,6 @@
 // Adapted from ZCode exploreToolCall.ts, conversationAssistantWorkItems.ts and
 // ToolCallBlocks/renderers (872ad96, Apache-2.0); see licenses/third-party-notices.txt.
+import { assistantToolLabels } from "@zpi-dev/assistant/types";
 import type { ViewBlock } from "../types.ts";
 import { completeToolInput, toolInputPreview } from "./tool-input-preview.ts";
 
@@ -186,21 +187,23 @@ export function toolFile(block: ToolView, cwd?: string) {
   return { path, name, directory };
 }
 
+const labels: Record<string, [string, string]> = {
+  ...assistantToolLabels,
+  CronCreate: ["正在创建定时任务", "已创建定时任务"],
+  CronUpdate: ["正在更新定时任务", "已更新定时任务"],
+  CronList: ["正在查询定时任务", "已查询定时任务"],
+  CronDelete: ["正在删除定时任务", "已删除定时任务"],
+  CronPauseSelf: ["正在暂停定时任务", "已暂停定时任务"],
+  AskUserQuestion: ["正在询问", "已询问"],
+  read: ["正在读取", "读取"],
+  bash: ["正在执行", "终端"],
+  write: ["正在写入", "写入"],
+  edit: ["正在编辑", "编辑"],
+  web_search: ["正在搜索", "联网搜索"],
+  web_fetch: ["正在读取", "读取网页"],
+};
+
 export function toolLabel(block: Pick<ToolView, "name" | "status">): string {
   const running = block.status === "preparing" || block.status === "running";
-  const labels: Record<string, [string, string]> = {
-    CronCreate: ["正在创建定时任务", "已创建定时任务"],
-    CronUpdate: ["正在更新定时任务", "已更新定时任务"],
-    CronList: ["正在查询定时任务", "已查询定时任务"],
-    CronDelete: ["正在删除定时任务", "已删除定时任务"],
-    CronPauseSelf: ["正在暂停定时任务", "已暂停定时任务"],
-    AskUserQuestion: ["正在询问", "已询问"],
-    read: ["正在读取", "读取"],
-    bash: ["正在执行", "终端"],
-    write: ["正在写入", "写入"],
-    edit: ["正在编辑", "编辑"],
-    web_search: ["正在搜索", "联网搜索"],
-    web_fetch: ["正在读取", "读取网页"],
-  };
   return labels[block.name]?.[running ? 0 : 1] ?? block.name;
 }

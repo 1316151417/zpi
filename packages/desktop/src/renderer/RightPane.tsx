@@ -2,6 +2,7 @@ import { ActionHint, type FindRequest, type FindState } from "@zpi-dev/ui";
 import { Maximize2, MessageCircle, Minimize2, Plus } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { formatShortcut } from "../shared/shortcuts.ts";
+import { AssistantAutomationPane } from "./AssistantAutomationPane.tsx";
 import { BackgroundTaskPane } from "./BackgroundTaskPane.tsx";
 import { BrowserPane } from "./BrowserPane.tsx";
 import { FileManagerPane } from "./FileManagerPane.tsx";
@@ -213,6 +214,8 @@ export function RightPane({
                 />
               ) : tab.type === "task-directory" ? (
                 <TaskDirectory sessionId={tab.sessionId} visible={tab.id === visibleTabId} />
+              ) : tab.type === "assistant-automation" ? (
+                <AssistantAutomationPane id={tab.automationId} visible={tab.id === visibleTabId} />
               ) : tab.type === "subagent" ? (
                 <SubagentPane tab={tab} visible={tab.id === visibleTabId} />
               ) : tab.type === "side-chat-loading" ? (

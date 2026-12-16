@@ -20,6 +20,7 @@ export const mainBuild = {
   noExternal: [
     "@zpi-dev/ai",
     "@zpi-dev/agent",
+    "@zpi-dev/assistant",
     "@zpi-dev/coding-agent",
     "@zpi-dev/builtin-plugins",
     "@zpi-dev/plugin-compat",

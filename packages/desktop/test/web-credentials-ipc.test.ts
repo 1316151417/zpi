@@ -91,6 +91,7 @@ vi.mock("../src/main/error-log.ts", () => ({
 vi.mock("../src/main/session-host.ts", () => ({
   SessionHost: class {
     automations = { start: vi.fn(), tick: vi.fn() };
+    assistant = { automations: { start: vi.fn(), tick: vi.fn() } };
     async init() {}
     onTasksChanged() {}
     setWorkspaceInUse() {}

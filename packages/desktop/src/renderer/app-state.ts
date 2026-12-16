@@ -24,5 +24,7 @@ export function selectAppState(state: Store) {
 }
 
 export function selectTaskRecords(state: Store) {
-  return [...state.sessions.values()].filter((record) => !record.draft && !record.parentSessionId);
+  return [...state.sessions.values()].filter(
+    (record) => !record.assistant && !record.draft && !record.parentSessionId,
+  );
 }

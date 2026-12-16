@@ -1,0 +1,161 @@
+.topbar .assistant-trigger,
+.assistant-trigger small,
+.assistant-tabs,
+.assistant-row,
+.assistant-more,
+.assistant-link,
+.assistant-actions,
+.assistant-actions button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.topbar .assistant-trigger {
+  min-width: 0;
+  margin-left: -8px;
+  padding: 0 8px;
+  height: 30px;
+  font-size: var(--text-body);
+  font-weight: 500;
+  white-space: nowrap;
+  border-radius: 8px;
+}
+.assistant-trigger small,
+.assistant-row small,
+.assistant-meta,
+.assistant-list p,
+.assistant-more,
+.assistant-link,
+.assistant-actions {
+  color: var(--color-text-subtle);
+  font-size: var(--text-caption);
+  font-weight: normal;
+}
+.assistant-trigger small {
+  margin-left: 6px;
+  font-size: var(--text-small);
+}
+.assistant-trigger[data-state="open"],
+.assistant-tabs button[aria-pressed="true"] {
+  background: var(--color-active);
+}
+.assistant-menu {
+  display: flex;
+  flex-direction: column;
+  width: min(336px, var(--radix-popover-content-available-width));
+  max-height: min(512px, 70dvh, var(--radix-popover-content-available-height));
+  background: var(--color-popover);
+  color: var(--color-text);
+  padding: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-menu);
+  z-index: var(--layer-popover);
+  -webkit-app-region: no-drag;
+}
+.assistant-tabs {
+  padding: 3px 4px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--color-border);
+}
+.assistant-tabs button,
+.assistant-actions button {
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: var(--text-caption);
+}
+.assistant-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.assistant-list p {
+  margin: 0;
+  text-align: center;
+  padding: 22px;
+}
+.assistant-row,
+.assistant-more {
+  width: 100%;
+  gap: 10px;
+  border-radius: 9px;
+  padding: 9px 10px;
+  text-align: left;
+  justify-content: space-between;
+  line-height: 1.5;
+}
+.assistant-row > span {
+  min-width: 0;
+  flex: 1;
+}
+.assistant-row > span > *,
+.assistant-link > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.assistant-row svg {
+  color: var(--color-text-muted);
+}
+.assistant-row small {
+  font-size: var(--text-small);
+}
+.assistant-more {
+  margin-top: 4px;
+}
+.assistant-link {
+  max-width: 100%;
+  padding: 4px 0;
+  white-space: nowrap;
+}
+button.assistant-link:hover:not(:disabled) {
+  background: transparent;
+  color: var(--color-text);
+}
+.assistant-link svg {
+  flex-shrink: 0;
+}
+.assistant-schedule {
+  height: 100%;
+  padding: 20px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.assistant-schedule h2 {
+  font-weight: 550;
+  font-size: var(--text-heading);
+  margin-bottom: 6px;
+}
+.assistant-schedule h3 {
+  border-top: 1px solid var(--color-border);
+  margin: 18px 0 8px;
+  padding-top: 14px;
+  font-weight: 500;
+  font-size: var(--text-body);
+}
+.assistant-schedule p {
+  margin: 16px 0;
+  white-space: pre-wrap;
+}
+.assistant-actions {
+  padding-block: 6px;
+  flex-wrap: wrap;
+}
+.assistant-actions button {
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+}
+.assistant-queue {
+  max-height: 25%;
+  overflow: auto;
+  padding: 0 16px;
+}
+.assistant-queue .assistant-actions > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 1;
+}

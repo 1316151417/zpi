@@ -117,6 +117,7 @@ test("delayed file checks stay with their task, stable projections share checks 
     await expect(page.locator(".assistant-preview-card")).toHaveCount(0);
     await page.locator(".project-title").hover();
     await page.getByLabel("新建任务 project", { exact: true }).click();
+    await expect(page.getByRole("button", { name: "选择项目", exact: true })).toHaveText("project");
     await editor.fill("B");
     await editor.press("Enter");
     await expect(page.locator(".assistant-preview-title")).toHaveText("b.pdf");

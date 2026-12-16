@@ -15,6 +15,7 @@ import { readReadingBookmark } from "@zpi-dev/ui/reading-position";
 import { create } from "zustand";
 import type {
   ArchiveWorktreeChanges,
+  AssistantSnapshot,
   DesktopBridge,
   ProjectRecord,
   PublicSettings,
@@ -44,6 +45,7 @@ declare global {
   }
 }
 interface Store {
+  assistant?: Omit<AssistantSnapshot, "root" | "tasks"> & { rootId?: string };
   projects: ProjectRecord[];
   sessions: Map<string, SessionRecord>;
   views: Map<string, SessionView>;
@@ -522,16 +524,29 @@ let settingsUpdatedThrough = 0;
 export async function refresh(): Promise<void> {
   const request = ++requestedRefresh;
   const before = useStore.getState().sessions;
-  const [projects, recent, settings] = await Promise.all([
+  const [projects, recent, settings, assistant] = await Promise.all([
     window.zpi.listProjects().then(unwrap),
     window.zpi.listRecentSessions().then(unwrap),
     window.zpi.getSettings().then(unwrap),
+    window.zpi.assistantSnapshot?.().then(unwrap),
   ]);
   // A newer failure must not discard a usable snapshot, but a newer success supersedes it.
   if (request < appliedRefresh) return;
   appliedRefresh = request;
   const records = recent.filter((record) => !deletedSessionIds.has(record.id));
+  if (assistant?.root) records.push(assistant.root, ...assistant.tasks);
   const parentIds = new Set(records.map((record) => record.id));
+  for (const record of useStore.getState().sessions.values()) {
+    if (
+      record.assistant?.kind === "task" &&
+      record.assistant.ownerId === assistant?.root?.id &&
+      retainedSessionViews.has(record.id) &&
+      !parentIds.has(record.id)
+    ) {
+      records.push(record);
+      parentIds.add(record.id);
+    }
+  }
   records.push(
     ...[...useStore.getState().sessions.values()].filter(
       (record) => record.parentSessionId && parentIds.has(record.parentSessionId),
@@ -539,6 +554,12 @@ export async function refresh(): Promise<void> {
   );
   useStore.setState({
     projects,
+    assistant: assistant && {
+      rootId: assistant.root?.id,
+      automations: assistant.automations,
+      selection: assistant.selection,
+      selectionValid: assistant.selectionValid,
+    },
     sessions: new Map(
       records.map((record) => {
         const current = useStore.getState().sessions.get(record.id);
@@ -604,7 +625,12 @@ function applySnapshot(snapshot: SessionSnapshot, editReply: boolean): void {
   views.set(id, current && !reset ? mergeHistory(current, snapshot.view) : snapshot.view);
   // Model and edit replies carry history, but only the task list can pin or restore a main task.
   const listed = sessions.get(id);
-  if (snapshot.session.parentSessionId) sessions.set(id, snapshot.session);
+  if (
+    snapshot.session.parentSessionId ||
+    (snapshot.session.assistant?.kind === "task" &&
+      snapshot.session.assistant.ownerId === state.assistant?.rootId)
+  )
+    sessions.set(id, snapshot.session);
   else if (listed && !snapshot.session.draft)
     sessions.set(id, { ...snapshot.session, pinnedAt: listed.pinnedAt });
   if (reset || !cursors.has(id)) cursors.set(id, snapshot.historyCursor ?? null);
@@ -637,6 +663,8 @@ export function beginNavigation() {
 }
 export async function selectSession(id: string, navigation = beginNavigation()): Promise<void> {
   if (!navigation.current() || deletedSessionIds.has(id)) return;
+  if (useStore.getState().sessions.get(id)?.assistant?.kind === "task")
+    throw new Error("请在助理中查看任务详情");
   const previous = useStore.getState().selected;
   if (previous && previous !== id) await saveDraft(previous);
   // 保存草稿期间用户可能已重新选择任务，迟到的导航不能覆盖最新意图。
@@ -872,10 +900,17 @@ export async function openProjectFolder(source: "draft" | "sidebar"): Promise<vo
   await refresh();
   if (
     source === "sidebar" &&
-    [...useStore.getState().sessions.values()].some((r) => r.projectId === project.id)
+    [...useStore.getState().sessions.values()].some((r) => !r.assistant && r.projectId === project.id)
   )
     return;
   await newSession(project.id, navigation);
+}
+export async function openAssistant() {
+  const navigation = beginNavigation();
+  const { id } = unwrap(await window.zpi.openAssistant());
+  if (!useStore.getState().sessions.has(id)) await refresh();
+  await selectSession(id, navigation);
+  if (navigation.current()) focusComposer(id, { onlyIfFocusLost: true, trigger: navigation.trigger });
 }
 export async function newSession(
   projectId: string | null = useStore.getState().sessions.get(useStore.getState().selected ?? "")
@@ -891,6 +926,7 @@ export async function newSession(
         .filter(
           (record) =>
             record.draft &&
+            !record.assistant &&
             !record.parentSessionId &&
             record.projectId === projectId &&
             record.archivedAt == null,
@@ -925,7 +961,7 @@ export async function archiveSession(id: string, confirmation?: string): Promise
   if (useStore.getState().selected === id) {
     localStorage.removeItem("zpi.selectedSession");
     useStore.setState({ selected: undefined });
-    const next = [...useStore.getState().sessions.values()].find((r) => !r.diagnostic);
+    const next = [...useStore.getState().sessions.values()].find((r) => !r.assistant && !r.diagnostic);
     if (next) await selectSession(next.id);
   }
 }
@@ -938,9 +974,11 @@ export async function initialize(): Promise<void> {
   }
   try {
     await refresh();
-    const records = [...useStore.getState().sessions.values()].filter((r) => !r.diagnostic);
+    const records = [...useStore.getState().sessions.values()].filter(
+      (r) => !r.diagnostic && r.assistant?.kind !== "task",
+    );
     const saved = localStorage.getItem("zpi.selectedSession");
-    const first = records.find((r) => r.id === saved) ?? records[0];
+    const first = records.find((r) => r.id === saved) ?? records.find((r) => !r.assistant);
     if (first) await selectSession(first.id);
     else await newSession();
     // 恢复上次打开的任务后才启动后台归档，避免冷启时先归档、后选中同一旧任务。

@@ -17,6 +17,7 @@ import {
   Archive,
   ArrowLeft,
   Bot,
+  BotMessageSquare,
   Braces,
   Brain,
   ChevronRight,
@@ -48,6 +49,7 @@ import { ProviderApiFormatSelect } from "./ProviderApiFormatSelect.tsx";
 import { ProviderCredentialInput } from "./ProviderCredentialInput.tsx";
 import { ProviderHeadingActions } from "./ProviderHeadingActions.tsx";
 import { ProviderLogo } from "./ProviderLogo.tsx";
+import { ModelToolbar } from "./SessionToolbar.tsx";
 import { SettingsBreadcrumbProvider } from "./SettingsBreadcrumb.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
@@ -73,9 +75,11 @@ const sections = [
   ["commands", "命令", Terminal],
   ["hooks", "钩子", Anchor],
   ["archived", "已归档任务", Archive],
+  ["assistant", "助理", BotMessageSquare],
 ] as const;
 type SettingsTab = (typeof sections)[number][0];
 const pageHelp: Partial<Record<SettingsTab, string>> = {
+  assistant: "助理在本机执行任务。点击助理对话顶部的标题，可以查看它创建的任务和定时任务。",
   subagents: "管理子智能体的提示词、工具、模型与作用域。保存后返回列表。",
   interface: "主题和界面字号影响本机显示，代码预览可单独配置。",
   models: "配置提供商和模型后，可在聊天中选择使用。模型和提供商可分别启停。",
@@ -151,6 +155,37 @@ function FontSizeInput({
         }}
       />
       <span aria-hidden="true">px</span>
+    </div>
+  );
+}
+function AssistantSettings({ onSettings }: { onSettings(): void }) {
+  const assistant = useStore((s) => s.assistant);
+  const [open, setOpen] = useState(false);
+  const group = useRef<HTMLDivElement>(null);
+  return (
+    <div className="settings-group" ref={group}>
+      <div className="settings-row">
+        <span className="settings-label">
+          <strong>默认模型</strong>
+          <SettingsHelp
+            label="默认模型"
+            text="用于助理及其新建的任务和定时任务。与助理输入框中的模型选择同步，普通任务的模型保持不变。"
+          />
+        </span>
+        <ModelToolbar
+          selection={assistant?.selection}
+          selectionValid={!!assistant?.selectionValid}
+          open={open}
+          onOpenChange={setOpen}
+          onSettings={onSettings}
+          restoreFocus={() => group.current?.querySelector<HTMLButtonElement>(".model-trigger")?.focus()}
+          onSelection={async (selection) => {
+            const root = unwrap(await window.zpi.openAssistant());
+            unwrap(await window.zpi.setSessionSelection(root.id, selection));
+            await refresh();
+          }}
+        />
+      </div>
     </div>
   );
 }
@@ -466,6 +501,8 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                   <HooksSettings onOpenPlugins={() => setTab("plugins")} />
                 ) : tab === "archived" ? (
                   <ArchivedTasks />
+                ) : tab === "assistant" ? (
+                  <AssistantSettings onSettings={() => setTab("models")} />
                 ) : tab === "shortcuts" ? (
                   <ShortcutSettings />
                 ) : tab === "general" ? (

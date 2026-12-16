@@ -565,6 +565,7 @@ export const RunGroup = memo(function RunGroup({
   onChanges,
   onLoadToolPatch,
   renderToolResult,
+  onOpenNotification,
   onFileAction,
   onCopy,
   onFile,
@@ -589,6 +590,7 @@ export const RunGroup = memo(function RunGroup({
   readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
   onChanges?: (runId: string, path: string, toolCallId?: string) => void;
   renderToolResult?: (name: string, output: string) => ReactNode;
+  onOpenNotification?: (id: string) => void;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
   onCopy?: (text: string) => Promise<void>;
@@ -773,7 +775,19 @@ export const RunGroup = memo(function RunGroup({
             data-testid="background-result-heading"
             data-find-key={`${run.runId}:user`}
           >
-            {run.subagentNotification.description}
+            {onOpenNotification ? (
+              <button
+                className="notification-link"
+                onClick={() =>
+                  run.subagentNotification && onOpenNotification(run.subagentNotification.agentId)
+                }
+              >
+                {run.subagentNotification.description}
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            ) : (
+              run.subagentNotification.description
+            )}
           </div>
         ) : (
           <div className="user-message-row">
@@ -1007,6 +1021,7 @@ export const RunGroup = memo(function RunGroup({
 export function Conversation({
   view,
   onOpenSubagent,
+  onOpenNotification,
   previewServices,
   visualizationServices,
   onLink,
@@ -1042,6 +1057,7 @@ export function Conversation({
   persistReading?: boolean;
   suggestions?: InputSuggestion[];
   onOpenSubagent?: (task: SubagentTask) => void;
+  onOpenNotification?: (id: string) => void;
   findRequest?: FindRequest;
   onFindStateChange?: (state: FindState) => void;
   findBar?: ReactNode;
@@ -1711,6 +1727,7 @@ export function Conversation({
           onChanges={onChanges}
           onLoadToolPatch={onLoadToolPatch}
           renderToolResult={renderToolResult}
+          onOpenNotification={onOpenNotification}
           onFileAction={onFileAction}
           onCopy={onCopy}
           onFile={onFile}
@@ -1755,6 +1772,7 @@ export function Conversation({
       onChanges,
       onLoadToolPatch,
       renderToolResult,
+      onOpenNotification,
       onFileAction,
       onCopy,
       onFile,
@@ -1895,6 +1913,7 @@ function hasDraftContent(value: ComposerDraft) {
 
 export function ChatComposer({
   busy,
+  placeholder,
   onSubmit,
   onStop,
   sessionId,
@@ -1930,6 +1949,7 @@ export function ChatComposer({
   onConfigureEnvironment?: () => void;
   onCancel?: () => void;
   resetFiles?: { disabled: boolean; description: string };
+  placeholder?: string;
   onFile?: FileOpenHandler;
   busy: boolean;
   onSubmit: (
@@ -2814,7 +2834,10 @@ export function ChatComposer({
             dismissedInput.current = undefined;
           }}
           disabled={editing}
-          placeholder={busy ? "继续输入以排队后续修改" : sentMessages.length ? "提出后续修改要求" : undefined}
+          placeholder={
+            placeholder ??
+            (busy ? "继续输入以排队后续修改" : sentMessages.length ? "提出后续修改要求" : undefined)
+          }
           onPaste={(e) => {
             if (!context) return;
             const images = filesFromItems(e.clipboardData.items);

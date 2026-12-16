@@ -78,6 +78,7 @@ function auditLabel(value: string): string {
 }
 // Fixed vocabulary only: arbitrary object keys can themselves contain private content.
 const taskAuditFields = [
+  "assistant",
   "projectId",
   "parentSessionId",
   "newWorktree",

@@ -31,18 +31,17 @@ const scheduling = {
     }),
   ),
 };
-const create = Type.Object(
-  {
-    ...scheduling,
-    prompt: Type.String({
-      minLength: 1,
-      description:
-        "Instructions for each run. Describe the work itself, do not ask it to create or schedule another automation.",
-    }),
-    delayMinutes: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 525600 }), Type.Null()])),
-  },
-  strict,
-);
+const createFields = {
+  ...scheduling,
+  prompt: Type.String({
+    minLength: 1,
+    description:
+      "Instructions for each run. Describe the work itself, do not ask it to create or schedule another automation.",
+  }),
+  delayMinutes: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 525600 }), Type.Null()])),
+};
+const create = Type.Object(createFields, strict);
+const assistantCreate = Type.Object({ ...createFields, projectId: Type.Optional(text) }, strict);
 const update = Type.Object({ ...scheduling, id: text, prompt: Type.Optional(text) }, strict);
 const empty = Type.Object({}, strict);
 function tool<S extends TSchema>(
@@ -67,20 +66,24 @@ export interface ScheduledTurn {
   task: Automation;
   finish(result: import("./service.ts").AutomationResult): void;
 }
-interface Context {
-  sessionId: string;
-  projectId: string | null;
-  workspacePath: string;
-  selection(): CombinedSelection;
-}
+type Context = { selection(): CombinedSelection } & (
+  | {
+      assistant?: false;
+      sessionId: string;
+      projectId: string | null;
+      workspacePath: string;
+    }
+  | { assistant: true }
+);
 export function automationPlugin(service: Automations, context: Context): SessionPlugin {
-  const list = () => service.list(context.workspacePath);
+  const workspacePath = context.assistant ? undefined : context.workspacePath;
+  const list = () => service.list(workspacePath);
   const find = (id: string) => {
-    const task = service.get(id, context.workspacePath);
-    if (!task) throw new Error("未找到该项目的定时任务");
+    const task = service.get(id, workspacePath);
+    if (!task) throw new Error(context.assistant ? "未找到该助理的定时任务" : "未找到该项目的定时任务");
     return task;
   };
-  const save = (args: Static<typeof create> | Static<typeof update>, existing?: Automation) => {
+  const save = (args: Static<typeof assistantCreate> | Static<typeof update>, existing?: Automation) => {
     const delay = "delayMinutes" in args ? args.delayMinutes : undefined;
     if (delay && (args.cron !== undefined || args.maxRuns || args.recurring || args.interval))
       throw new Error("delayMinutes is only valid for a one-time task without cron.");
@@ -105,20 +108,27 @@ export function automationPlugin(service: Automations, context: Context): Sessio
         : args.cron === undefined
           ? existing?.scheduleRule
           : undefined;
+    const projectId = context.assistant
+      ? "projectId" in args
+        ? (args.projectId ?? null)
+        : null
+      : context.projectId;
     const task = service.save(
       {
         title: args.title,
         prompt: args.prompt ?? existing?.prompt ?? "",
-        projectId: existing ? existing.projectId : context.projectId,
-        modelSelection: existing?.modelSelection ?? context.selection(),
+        projectId: existing ? existing.projectId : projectId,
+        modelSelection: context.assistant
+          ? context.selection()
+          : (existing?.modelSelection ?? context.selection()),
         endAt: existing?.endAt,
         ...(delay ? buildRelativeDelaySchedule(delay) : { cronExpr, scheduleRule }),
       },
       existing?.automationId,
       false,
       {
-        workspacePath: context.workspacePath,
-        targetTaskId: existing ? existing.targetTaskId : context.sessionId,
+        workspacePath,
+        targetTaskId: existing ? existing.targetTaskId : context.assistant ? undefined : context.sessionId,
         recurring,
         maxRuns: args.maxRuns ?? existing?.maxRuns,
       },
@@ -132,17 +142,28 @@ export function automationPlugin(service: Automations, context: Context): Sessio
       tool(
         "CronCreate",
         "创建定时任务",
-        "Schedule future work only when requested. Fires in this conversation. For relative delays use delayMinutes, never calculate a clock time. The prompt must describe the actual work and must never ask the run to create another schedule.",
-        create,
+        `Schedule future work only when requested. ${context.assistant ? "Each run starts a fresh task in projectId or an independent workspace if omitted." : "Fires in this conversation."} For relative delays use delayMinutes, never calculate a clock time. The prompt must describe the actual work and must never ask the run to create another schedule.`,
+        context.assistant ? assistantCreate : create,
         (args) => save(args),
       ),
-      tool("CronList", "列出定时任务", "List scheduled tasks in this workspace.", empty, () => ({
-        automations: list(),
-      })),
+      tool(
+        "CronList",
+        "列出定时任务",
+        context.assistant
+          ? "Get the current local date and time and list your schedules across projects."
+          : "List scheduled tasks in this workspace.",
+        empty,
+        () => ({
+          ...(context.assistant ? { localTime: new Date().toString() } : {}),
+          automations: list(),
+        }),
+      ),
       tool(
         "CronUpdate",
         "更新定时任务",
-        "Update an existing schedule by id. Include the final title.",
+        context.assistant
+          ? "Update your schedule by id using the current assistant model. Include the final title."
+          : "Update an existing schedule by id. Include the final title.",
         update,
         (args) => save(args, find(args.id)),
       ),
@@ -152,10 +173,28 @@ export function automationPlugin(service: Automations, context: Context): Sessio
         "Delete a scheduled task by id only on explicit user request.",
         Type.Object({ id: text }, strict),
         ({ id }) => {
-          service.delete(id, context.workspacePath);
+          service.delete(id, workspacePath);
           return { id, deleted: true };
         },
       ),
+      ...(context.assistant
+        ? (["pause", "resume"] as const).map((action) =>
+            tool(
+              action === "pause" ? "CronPause" : "CronResume",
+              action === "pause" ? "暂停定时任务" : "恢复定时任务",
+              action === "pause" ? "Pause a schedule." : "Resume a paused schedule or restart a failed one.",
+              Type.Object({ id: text }, strict),
+              ({ id }) => {
+                const task = find(id);
+                service.request({
+                  action: action === "resume" && task.lifecycleStatus === "failed" ? "restart" : action,
+                  id,
+                });
+                return { id, automation: find(id) };
+              },
+            ),
+          )
+        : []),
     ],
   };
 }

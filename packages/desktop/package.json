@@ -67,6 +67,7 @@
     "yaml": "2.9.1",
     "@zpi-dev/agent": "0.4.62",
     "@zpi-dev/ai": "0.4.62",
+    "@zpi-dev/assistant": "0.4.62",
     "@zpi-dev/coding-agent": "0.4.62",
     "@zpi-dev/ui": "0.4.62",
     "zustand": "5.0.15"

@@ -47,9 +47,11 @@ type PaneTabData<Preview> = (
     }
   | { id: string; type: "side-chat-loading"; title: string; sessionId: string; ordinal: number }
   | { id: string; type: "task-directory"; title: string; sessionId: string }
+  | { id: string; type: "assistant-automation"; title: string; sessionId: string; automationId: string }
   | {
       id: string;
       type: "subagent";
+      assistantTask?: boolean;
       title: string;
       sessionId: string;
       childSessionId: string;
@@ -154,7 +156,11 @@ export function useUnreadSideChatParents() {
 }
 export function canOpenSideChat(record: SessionRecord | undefined) {
   return Boolean(
-    record && !record.draft && !record.parentSessionId && !(record.newWorktree && !record.worktree),
+    record &&
+      !record.assistant &&
+      !record.draft &&
+      !record.parentSessionId &&
+      !(record.newWorktree && !record.worktree),
   );
 }
 export function visiblePaneTabs(sessionId: string | undefined, tabs?: PaneTab[]): PaneTab[];
@@ -168,6 +174,7 @@ export function visiblePaneTabs(
 function paneOwner(id: string | undefined) {
   if (id === undefined) return;
   const record = useStore.getState().sessions.get(id);
+  if (record?.assistant?.kind === "task") return record.assistant.ownerId;
   if (record) return record.parentSessionId ?? id;
   // Archived child records leave the recent list, but their retained panes can still navigate.
   return (
@@ -497,8 +504,12 @@ async function showSubagent(tab: Extract<PaneTab, { type: "subagent" }>) {
     const result = await window.zpi.getSessionSnapshot(child);
     // Check before accept: it also inserts the child into the session and history caches.
     if (subagentRequests.get(child) !== request) return false;
-    accept(unwrap(result));
-    showTab({ ...tab, ownerSessionId: owner });
+    const snapshot = unwrap(result);
+    const binding = snapshot.session.assistant;
+    if (tab.assistantTask && (binding?.kind !== "task" || binding.ownerId !== owner))
+      throw new Error("助理任务不存在");
+    accept(snapshot);
+    showTab({ ...tab, title: tab.assistantTask ? snapshot.session.title : tab.title, ownerSessionId: owner });
     retainedSessionViews.add(child);
     return true;
   } catch (error) {
@@ -507,6 +518,30 @@ async function showSubagent(tab: Extract<PaneTab, { type: "subagent" }>) {
   } finally {
     if (subagentRequests.get(child) === request) subagentRequests.delete(child);
   }
+}
+export async function openAssistantTask(taskId: string) {
+  const owner = useStore.getState().assistant?.rootId;
+  if (!owner) throw new Error("助理会话不存在");
+  await showSubagent({
+    id: `assistant-task:${taskId}`,
+    type: "subagent",
+    assistantTask: true,
+    title: "助理任务",
+    sessionId: owner,
+    childSessionId: taskId,
+  });
+}
+export function openAssistantAutomation(automationId: string) {
+  const assistant = useStore.getState().assistant;
+  const job = assistant?.automations.find((task) => task.automationId === automationId);
+  if (!assistant?.rootId || !job) throw new Error("助理定时任务已删除");
+  showTab({
+    id: `assistant-automation:${automationId}`,
+    type: "assistant-automation",
+    title: job.title,
+    sessionId: assistant.rootId,
+    automationId,
+  });
 }
 export async function openSubagent(task: SubagentTask) {
   await showSubagent({
