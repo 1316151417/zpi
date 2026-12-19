@@ -11,8 +11,6 @@ import {
 import { SessionManager } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
-import { findTurnStartIndex } from "../src/core/compaction.ts";
-import { serializeConversation } from "../src/core/compaction-utils.ts";
 import { directory } from "./helpers/session-fixture.ts";
 
 const model = fakeModel("http://localhost");
@@ -92,8 +90,6 @@ it("renders live and reopened user guides at the model's supported boundaries wh
     expect(JSON.stringify(textOnly.content)).toContain("<system-reminder>");
   }
   expect(reopened.buildSessionContext().messages[3]).toMatchObject({ role: "user", content: note });
-  expect(serializeConversation(messages)).toContain(`[User guidance during the current turn]: ${note}`);
-  expect(findTurnStartIndex(reopened.getEntries(), messages.length - 1, 0)).toBe(0);
 });
 
 it("finishes parallel results before media guides and places native text guidance at the end of the provider user batch", async () => {

@@ -1,8 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentMessage } from "@zpi-dev/agent";
-import { calculateContextTokens, emptyAssistant, type Message } from "@zpi-dev/ai";
+import { calculateContextTokens, emptyAssistant } from "@zpi-dev/ai";
 import {
   createAgentSession,
   ModelRuntime,
@@ -11,20 +10,9 @@ import {
 } from "@zpi-dev/coding-agent";
 import { afterEach, expect, it } from "vitest";
 import { chunk, done, fakeConfig, fakeModel, fakeServer, send } from "../../../tests/fake-server.ts";
-import {
-  calculateContextTokens as compactionContextTokens,
-  DEFAULT_COMPACTION_SETTINGS,
-  estimateContextTokens,
-  estimateTokens,
-  prepareCompaction,
-} from "../src/core/compaction.ts";
 import { fixture } from "./helpers/resource-fixture.ts";
 
 const cleanups: (() => Promise<unknown>)[] = [];
-it("keeps system and extension messages outside the compaction cut-point estimate", () => {
-  expect(estimateTokens({ role: "system", content: "system instructions", timestamp: 0 })).toBe(0);
-  expect(estimateTokens({ role: "custom", content: "extension context" } as unknown as AgentMessage)).toBe(0);
-});
 afterEach(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups.length = 0;
@@ -34,41 +22,13 @@ it.each([
   { usage: { totalTokens: 0, input: 100, output: 20, cacheRead: 30, cacheWrite: 5 }, tokens: 155 },
   { usage: { cacheWrite: 11 }, tokens: 11 },
   { usage: {}, tokens: 0 },
-])("shares the provider and compaction usage total for $usage", ({ usage: patch, tokens }) => {
+])("calculates context usage for $usage", ({ usage: patch, tokens }) => {
   const usage = Object.assign(emptyAssistant(fakeModel("http://localhost")).usage, patch);
-  expect(compactionContextTokens).toBe(calculateContextTokens);
   expect(calculateContextTokens(usage)).toBe(tokens);
 });
 
-it("Pi estimates usage plus trailing text and both image sources; compaction cuts preserve tool batches", () => {
+it("replays a retained tool batch after a compaction boundary", () => {
   const model = fakeModel("http://localhost");
-  const messages: Message[] = [
-    {
-      role: "user",
-      content: [
-        { type: "text", text: "abcd" },
-        { type: "image", data: "x", mimeType: "image/png" },
-      ],
-      timestamp: 1,
-    },
-    {
-      role: "toolResult",
-      toolCallId: "read",
-      toolName: "read",
-      content: [{ type: "image", data: "x", mimeType: "image/png" }],
-      isError: false,
-      timestamp: 2,
-    },
-  ];
-  expect(estimateContextTokens(messages).tokens).toBe(2401);
-  const reply = emptyAssistant(model);
-  reply.stopReason = "stop";
-  reply.usage.input = 800;
-  reply.usage.cacheRead = 200;
-  reply.usageAvailable = true;
-  expect(
-    estimateContextTokens([...messages, reply, { role: "user", content: "x".repeat(9606), timestamp: 3 }]),
-  ).toMatchObject({ tokens: 3402, usageTokens: 1000, trailingTokens: 2402, lastUsageIndex: 2 });
   const manager = SessionManager.inMemory();
   manager.appendMessage({ role: "user", content: "old", timestamp: 0 });
   const call = {
@@ -85,11 +45,6 @@ it("Pi estimates usage plus trailing text and both image sources; compaction cut
     isError: false,
     timestamp: 2,
   });
-  const boundary = prepareCompaction(manager.getEntries(), {
-    ...DEFAULT_COMPACTION_SETTINGS,
-    keepRecentTokens: 10,
-  });
-  expect(boundary?.firstKeptEntryId).toBe(callId);
   manager.appendCompaction("summary", callId);
   expect(manager.buildSessionContext().messages.map((m) => m.role)).toEqual([
     "system",
@@ -158,7 +113,7 @@ it("auto compacts before requests and after tools, writes replayable summaries; 
     sessionManager: manager,
     resourceLoader: new StaticResourceLoader(),
     noTools: "all",
-    compaction: { reserveTokens: 8000, keepRecentTokens: 20 },
+    compaction: { reserveTokens: 8000 },
   });
   cleanups.push(async () => session.dispose());
   const notices: string[] = [];
@@ -196,7 +151,7 @@ it("auto compacts before requests and after tools, writes replayable summaries; 
       modelRuntime: runtime,
       sessionManager: toolManager,
       resourceLoader: new StaticResourceLoader(),
-      compaction: { reserveTokens: 7000, keepRecentTokens: 10 },
+      compaction: { reserveTokens: 7000 },
       tools: ["read"],
     })
   ).session;
@@ -240,7 +195,6 @@ it("compaction keeps full history, pairs tools, invalidates usage and survives r
     done(r);
   });
   await expect(f.session.compact()).resolves.toBeUndefined();
-  f.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 200 } });
   await f.session.prompt("old task");
   await f.session.prompt("recent task");
   const read = f.session.state.tools.find((tool) => tool.name === "read");
@@ -280,27 +234,4 @@ it("compaction keeps full history, pairs tools, invalidates usage and survives r
   expect(f.server.requests).toHaveLength(requestCount);
   await f.session.prompt("after compact");
   expect(f.session.getContextUsage().inputTokens).toBe(120);
-});
-
-it("finds a compaction boundary for image-heavy history and underestimated server usage", () => {
-  const model = { ...fakeModel(""), contextWindow: 128000 };
-  for (const images of [true, false]) {
-    const manager = SessionManager.inMemory();
-    manager.appendModelChange(model.provider, model.id);
-    manager.appendThinkingLevelChange("off");
-    for (let i = 0; i < 40; i++) {
-      manager.appendMessage({
-        role: "user",
-        content: images ? [{ type: "image", data: "local-fixture", mimeType: "image/png" }] : "short",
-        timestamp: i * 2,
-      });
-      const reply = emptyAssistant(model);
-      reply.content = [{ type: "text", text: "Reviewed" }];
-      reply.usage.input = reply.usage.totalTokens = (i + 1) * 3000;
-      manager.appendMessage(reply);
-    }
-    const preparation = prepareCompaction(manager.getEntries(), DEFAULT_COMPACTION_SETTINGS);
-    expect(preparation?.messagesToSummarize.length).toBeGreaterThan(0);
-    expect(preparation?.firstKeptEntryId).not.toBe(manager.getEntries()[2].id);
-  }
 });

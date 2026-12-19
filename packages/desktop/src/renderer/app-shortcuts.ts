@@ -2,7 +2,7 @@ import type { SessionRecord } from "../shared/bridge.ts";
 import { formatShortcut, type ShortcutCommand, type ShortcutSettings } from "../shared/shortcuts.ts";
 import { workspaceShortcutForEvent } from "../shared/workspace-shortcuts.ts";
 
-export { isWorkspaceShortcut, workspaceShortcutForEvent } from "../shared/workspace-shortcuts.ts";
+export { workspaceShortcutForEvent };
 
 import { hasVisibleShortcutBlocker } from "./shortcut-context.ts";
 

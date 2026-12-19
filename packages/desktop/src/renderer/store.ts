@@ -79,7 +79,7 @@ const draftSaving = new Set<string>();
 const draftSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const draftSaveRequests = new Map<string, Promise<void>>();
 const closingSideChats = new Map<string, Promise<void>>();
-export async function withdrawQueuedInput(id: string, itemId: string) {
+async function withdrawQueuedInput(id: string, itemId: string) {
   const owner = drafts.pendingAction(id);
   await saveDraft(id);
   if (drafts.pendingAction(id) !== owner) throw new Error("会话已关闭");

@@ -1,18 +1,14 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
 import { chunk, deferred, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
-import { testStorageDirectory } from "../helpers/storage.ts";
 import { expect, test } from "../helpers/test.ts";
 
 test("automatic overflow compaction uses the same divider and stays visible after the work is collapsed", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-auto-compaction-divider-"));
-  const agentDir = join(testStorageDirectory(dir), "agent");
-  await mkdir(agentDir, { recursive: true });
-  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 0 } }));
   const release = deferred();
   let recovered = false;
   const server = await fakeServer(async (body, response) => {
@@ -69,9 +65,6 @@ test("automatic overflow compaction uses the same divider and stays visible afte
 for (const outcome of ["completed", "error", "aborted"] as const) {
   test(`manual compaction is a timeline divider, persists ${outcome} and preserves chat history`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "zpi-compaction-divider-"));
-    const agentDir = join(testStorageDirectory(dir), "agent");
-    await mkdir(agentDir, { recursive: true });
-    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 0 } }));
     const release = deferred();
     const server = await fakeServer(async (body, response) => {
       const compacting = JSON.stringify(body.messages).includes("CRITICAL: Respond with TEXT ONLY");

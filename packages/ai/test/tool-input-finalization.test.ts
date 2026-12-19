@@ -1,4 +1,4 @@
-import { isRecoverableLength, normalizeContext, streamSimple } from "@zpi-dev/ai";
+import { normalizeContext, streamSimple } from "@zpi-dev/ai";
 import { expect, it } from "vitest";
 import { chunk, fakeModel } from "../../../tests/fake-server.ts";
 import type { Api } from "../src/types.ts";
@@ -102,7 +102,6 @@ it.each(apis)("preserves %s length and usage when the final tool JSON is cut off
   expect(result.usageAvailable).toBe(true);
   expect(result.usage).toMatchObject({ input: 10, output: 128, totalTokens: 138 });
   expect(result.usage.cost.total).toBeGreaterThan(0);
-  expect(isRecoverableLength(result, 4096)).toBe(true);
   expect(result.errorMessage).toBeUndefined();
   expect(result.content.some((block) => block.type === "toolCall")).toBe(false);
   expect(closed).toEqual([]);

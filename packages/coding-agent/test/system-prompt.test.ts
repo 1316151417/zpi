@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import {
-  buildSystemPrompt,
+  buildSystemContext,
   createCodingTools,
   FileResourceLoader,
   piTemplate,
@@ -11,6 +11,11 @@ import {
   validateTemplate,
 } from "../src/index.ts";
 import { temp } from "./helpers/workspace-fixture.ts";
+
+function buildSystemPrompt(options: Parameters<typeof buildSystemContext>[0]): string {
+  const { base, sections } = buildSystemContext(options);
+  return [base, ...Object.values(sections)].filter(Boolean).join("\n\n");
+}
 
 test("immutable resource formatting is reused while base, custom instructions and environment remain dynamic", () => {
   const loader = {

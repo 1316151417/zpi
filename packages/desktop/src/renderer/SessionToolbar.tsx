@@ -35,7 +35,7 @@ export function SessionToolbar({ view, ...props }: ToolbarProps & { view: Sessio
   );
 }
 
-export function ModelToolbar({
+function ModelToolbar({
   selection: chosen,
   selectionValid,
   usage,

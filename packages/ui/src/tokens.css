@@ -24,7 +24,6 @@
   --color-text-subtlest: color-mix(in oklab, var(--color-foreground) 40%, transparent);
   --color-process-subtle: var(--color-text-subtle);
   --color-process-subtlest: var(--color-text-subtlest);
-  --brand-blue: #4f9fc3;
   --brand-coral: #ef857a;
   --brand-amber: #f2be4d;
   --color-primary: #000000;
@@ -65,7 +64,6 @@
   --ui-font-size: 14px;
   --text-xs: calc(var(--ui-font-size) - 4px);
   --text-small: calc(var(--ui-font-size) - 2px);
-  --text-caption: calc(var(--ui-font-size) - 1px);
   --text-body: var(--ui-font-size);
   --text-heading: calc(var(--ui-font-size) + 2px);
   --text-title: calc(var(--ui-font-size) + 4px);
@@ -75,8 +73,6 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-6: 24px;
-  --space-8: 32px;
-  --radius-small: 4px;
   --radius-control: 6px;
   --radius-nested: 8px;
   --radius-panel: 12px;

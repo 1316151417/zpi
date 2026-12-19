@@ -5,10 +5,6 @@ export const READ_IMAGE_TARGET_BYTES = Math.floor((READ_IMAGE_MAX_BASE64_BYTES *
 export const READ_IMAGE_MAX_DIMENSION = 2000;
 export const READ_IMAGE_MAX_INPUT_BYTES = 20 * 1024 * 1024;
 export const READ_IMAGE_TOKEN_TO_BASE64_CHAR_RATIO = 0.125;
-// Invert tokens = base64 characters × ratio. Do not substitute model.maxTokens here.
-export const READ_IMAGE_EFFECTIVE_BASE64_BYTES = Math.floor(
-  READ_MAX_OUTPUT_TOKENS / READ_IMAGE_TOKEN_TO_BASE64_CHAR_RATIO,
-);
 
 export const imageLimits = {
   /** Imported and cached attachment originals. */

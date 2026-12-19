@@ -7,7 +7,7 @@ import bmp from "bmp-js";
 import sharp, { type JpegOptions } from "sharp";
 import { expect, it, vi } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
-import { READ_IMAGE_EFFECTIVE_BASE64_BYTES, READ_IMAGE_MAX_INPUT_BYTES } from "../src/core/image-limits.ts";
+import { READ_IMAGE_MAX_INPUT_BYTES } from "../src/core/image-limits.ts";
 import { prepareInlineImage } from "../src/core/images.ts";
 import { createReadToolDefinition } from "../src/core/tools/pi/read.ts";
 import {
@@ -30,7 +30,6 @@ async function png(width: number, height: number, noise = false) {
 }
 it("enforces three independent budgets at the exact 150,000 / 200,000 boundary", () => {
   const budget = imageBudget(readOptions);
-  expect(READ_IMAGE_EFFECTIVE_BASE64_BYTES).toBe(200_000);
   expect(fitsImageBudget(Buffer.alloc(150_000), budget)).toBe(true);
   expect(fitsImageBudget(Buffer.alloc(150_001), budget)).toBe(false);
   expect(Math.ceil(150_001 / 3) * 4).toBe(200_004);

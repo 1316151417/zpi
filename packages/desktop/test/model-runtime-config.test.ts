@@ -166,78 +166,72 @@ test("forwards resolved model headers and pricing alongside every optional runti
   );
 });
 
-test.each(["task"] as const)(
-  "%s host registers the accepted snapshot after initialization and preserves request configuration",
-  async () => {
-    const dir = await mkdtemp(join(tmpdir(), "zpi-runtime-config-"));
-    cleanup.push(() => rm(dir, { recursive: true, force: true }));
-    const settings = new storage.SettingsStore(join(dir, "settings"), {
-      isEncryptionAvailable: () => true,
-      encryptString: (value) => Buffer.from(value),
-      decryptString: (value) => value.toString(),
+test("task host registers the accepted snapshot after initialization and preserves request configuration", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-runtime-config-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const settings = new storage.SettingsStore(join(dir, "settings"), {
+    isEncryptionAvailable: () => true,
+    encryptString: (value) => Buffer.from(value),
+    decryptString: (value) => value.toString(),
+  });
+  cleanup.push(() => settings.close());
+  const config = snapshot();
+  // Real Completions requests reject Anthropic-only compatibility keys.
+  delete config.models[0].compat?.supportsEagerToolInputStreaming;
+  delete config.models[0].compat?.sendSessionAffinityHeaders;
+  delete config.models[0].compat?.supportsLongCacheRetention;
+  settings.saveProvider(config);
+  settings.rememberSelection({ provider: "custom", modelId: "advanced", reasoning: "high" });
+  const registrations = vi.spyOn(ModelRuntime.prototype, "registerProvider");
+  const clears = vi.spyOn(ModelRuntime.prototype, "clearProviders");
+  const requests: { url: string; authorization: string | null; body: JsonObject }[] = [];
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    requests.push({
+      url: request.url,
+      authorization: request.headers.get("authorization"),
+      body: (await request.json()) as JsonObject,
     });
-    cleanup.push(() => settings.close());
-    const config = snapshot();
-    // Real Completions requests reject Anthropic-only compatibility keys.
-    delete config.models[0].compat?.supportsEagerToolInputStreaming;
-    delete config.models[0].compat?.sendSessionAffinityHeaders;
-    delete config.models[0].compat?.supportsLongCacheRetention;
-    settings.saveProvider(config);
-    settings.rememberSelection({ provider: "custom", modelId: "advanced", reasoning: "high" });
-    const registrations = vi.spyOn(ModelRuntime.prototype, "registerProvider");
-    const clears = vi.spyOn(ModelRuntime.prototype, "clearProviders");
-    const requests: { url: string; authorization: string | null; body: JsonObject }[] = [];
-    const transport: typeof fetch = async (input, init) => {
-      const request = new Request(input, init);
-      requests.push({
-        url: request.url,
-        authorization: request.headers.get("authorization"),
-        body: (await request.json()) as JsonObject,
-      });
-      return new Response(
-        `data: ${JSON.stringify(chunk({ content: "answer" }))}\n\ndata: ${JSON.stringify(chunk({}, "stop"))}\n\ndata: [DONE]\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
-      );
-    };
-    let idle: Promise<unknown>;
-    {
-      const host = new SessionHost(dir, settings, join(dir, "home"), dir, transport);
-      cleanup.push(() => host.close());
-      await host.init();
-      const task = await host.createSession(null, { cwd: dir });
-      // Naming is a separate runtime; this test isolates the ordinary task request.
-      const record = settings.state.getTask(task.id);
-      if (!record) throw new Error("Missing task");
-      settings.state.upsertTask({ ...record, titleState: "generated" });
-      idle = host
-        .startRun({ sessionId: task.id, text: "hello" })
-        .then(() => host.activeRuns.get(task.id)?.done);
-    }
-    settings.saveProvider({ ...config, baseUrl: "https://changed.example/v1", apiKey: "new-key" });
-    await idle;
-    const expected: ProviderConfigInput = {
-      baseUrl: "https://models.example/v1",
-      apiKey: "synthetic-key",
-      models: expectedModels().map((model, index) =>
-        index === 0 ? { ...model, compat: config.models[0].compat } : model,
-      ),
-    };
-    expect(registrations).toHaveBeenCalledExactlyOnceWith("custom", expected);
-    expect(clears).toHaveBeenCalledTimes(1);
-    expect(clears.mock.invocationCallOrder[0]).toBeLessThan(registrations.mock.invocationCallOrder[0]);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({
-      url: "https://models.example/v1/chat/completions",
-      authorization: "Bearer synthetic-key",
-      body: {
-        model: "advanced",
-        max_completion_tokens: 8192,
-        reasoning_effort: "high",
-        thinking_budget: 2048,
-        stream_options: { include_usage: false },
-        temperature: 0.4,
-        top_p: 0.8,
-      },
-    });
-  },
-);
+    return new Response(
+      `data: ${JSON.stringify(chunk({ content: "answer" }))}\n\ndata: ${JSON.stringify(chunk({}, "stop"))}\n\ndata: [DONE]\n\n`,
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  };
+  const host = new SessionHost(dir, settings, join(dir, "home"), dir, transport);
+  cleanup.push(() => host.close());
+  await host.init();
+  const task = await host.createSession(null, { cwd: dir });
+  // Naming is a separate runtime; this test isolates the ordinary task request.
+  const record = settings.state.getTask(task.id);
+  if (!record) throw new Error("Missing task");
+  settings.state.upsertTask({ ...record, titleState: "generated" });
+  const idle = host
+    .startRun({ sessionId: task.id, text: "hello" })
+    .then(() => host.activeRuns.get(task.id)?.done);
+  settings.saveProvider({ ...config, baseUrl: "https://changed.example/v1", apiKey: "new-key" });
+  await idle;
+  const expected: ProviderConfigInput = {
+    baseUrl: "https://models.example/v1",
+    apiKey: "synthetic-key",
+    models: expectedModels().map((model, index) =>
+      index === 0 ? { ...model, compat: config.models[0].compat } : model,
+    ),
+  };
+  expect(registrations).toHaveBeenCalledExactlyOnceWith("custom", expected);
+  expect(clears).toHaveBeenCalledTimes(1);
+  expect(clears.mock.invocationCallOrder[0]).toBeLessThan(registrations.mock.invocationCallOrder[0]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({
+    url: "https://models.example/v1/chat/completions",
+    authorization: "Bearer synthetic-key",
+    body: {
+      model: "advanced",
+      max_completion_tokens: 8192,
+      reasoning_effort: "high",
+      thinking_budget: 2048,
+      stream_options: { include_usage: false },
+      temperature: 0.4,
+      top_p: 0.8,
+    },
+  });
+});

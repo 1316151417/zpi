@@ -138,7 +138,7 @@ export function SidebarTaskRow({
   );
 }
 
-export function QuestionBadge({ record }: { record: SessionRecord }) {
+function QuestionBadge({ record }: { record: SessionRecord }) {
   const question = record.pendingQuestion;
   if (!question)
     return record.sideChatActivity === "waiting" ? (

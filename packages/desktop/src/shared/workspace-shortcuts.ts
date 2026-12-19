@@ -5,7 +5,7 @@ import {
   shortcutForEvent,
 } from "./shortcuts.ts";
 
-export function isWorkspaceShortcut(command: ShortcutCommand): boolean {
+function isWorkspaceShortcut(command: ShortcutCommand): boolean {
   return (
     [
       "toggle-sidebar",

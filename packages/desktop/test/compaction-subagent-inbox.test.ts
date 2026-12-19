@@ -21,7 +21,6 @@ it("retains startup notifications during manual compaction until the next user i
   const pending = () =>
     f.settings.state.getRuntime<RunInput[]>(f.session.id, "subagent_inbox")[0]?.data ?? [];
   if (!session) throw new Error("missing SDK session");
-  session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 20 } });
   const markers = ["STARTUP_RESULT_ONE", "STARTUP_RESULT_TWO"];
   const deliveries: Promise<void>[] = [];
   const off = f.host.subscribe(({ event }) => {

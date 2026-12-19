@@ -23,11 +23,7 @@ export type {
   AssistantFileReference,
   AssistantPreviewFileKind,
 } from "./assistant-file-references.ts";
-export {
-  extractAssistantFileReferences,
-  hasAssistantPreviewFileChangeCandidates,
-  isAssistantPreviewHtmlPath,
-} from "./assistant-file-references.ts";
+export { extractAssistantFileReferences, isAssistantPreviewHtmlPath } from "./assistant-file-references.ts";
 
 export const ASSISTANT_PREVIEW_CARD_CANDIDATE_LIMIT = CONVERSATION_PREVIEW_CARD_CANDIDATE_LIMIT;
 export const ASSISTANT_PREVIEW_CARD_VISIBLE_LIMIT = CONVERSATION_PREVIEW_CARD_VISIBLE_LIMIT;

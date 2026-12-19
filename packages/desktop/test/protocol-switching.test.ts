@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -7,8 +7,6 @@ import { SettingsStore } from "../src/main/storage.ts";
 
 it("continues one persisted task across all three protocols with all four tools, title generation and compaction", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-protocol-switch-"));
-  await mkdir(join(dir, "agent"));
-  await writeFile(join(dir, "agent/settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 10 } }));
   const codec = {
     isEncryptionAvailable: () => true,
     encryptString: (value: string) => Buffer.from(value),

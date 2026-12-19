@@ -1,5 +1,5 @@
 import type { JsonObject } from "@zpi-dev/ai";
-import type { HookEvent, PluginSnapshot, SessionPlugin } from "@zpi-dev/coding-agent";
+import type { PluginSnapshot, SessionPlugin } from "@zpi-dev/coding-agent";
 
 const communicationStyleRules = [
   "Before the first tool call, briefly state your next action; during work, report meaningful findings or changes in direction.",
@@ -114,26 +114,6 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
   },
 ];
 export const builtinPluginCatalog: readonly PluginSnapshot[] = [...builtinPlugins, ...desktopPluginManifests];
-export interface BuiltinHookDeclaration {
-  key: string;
-  event: HookEvent;
-  description: string;
-  matcher?: string;
-  onError?: "block";
-}
-export function builtinPluginHooks(plugin: PluginSnapshot): BuiltinHookDeclaration[] {
-  switch (plugin.id) {
-    case desktopPluginIds.title:
-      return [
-        { key: "fallback", event: "InputAccepted", description: "设置任务的临时标题" },
-        { key: "start", event: "RunStart", description: "生成会话标题" },
-      ];
-    case desktopPluginIds.notifications:
-      return [{ key: "send", event: "Notification", description: "按通知偏好发送任务提醒" }];
-    default:
-      return [];
-  }
-}
 export const defaultPluginSettings = {
   version: 2 as const,
   enabled: {

@@ -1,12 +1,10 @@
 import {
-  builtinPluginHooks,
   desktopPluginIds,
   desktopPluginManifests,
   validateBuiltinPluginOptions,
 } from "@zpi-dev/builtin-plugins";
 import type {
   HookInput,
-  HookRegistration,
   PluginSnapshot,
   SessionContributions,
   SessionPlugin,
@@ -71,16 +69,6 @@ export function validateBuiltinPluginSnapshots(
   }
 }
 
-function bindBuiltinHooks(
-  snapshot: PluginSnapshot,
-  handlers: Record<string, HookRegistration["handler"]>,
-): HookRegistration[] {
-  return builtinPluginHooks(snapshot).map(({ key, event, matcher, onError }) => {
-    if (!handlers[key]) throw new Error(`Missing builtin hook handler: ${snapshot.id}:${key}`);
-    return { event, matcher, onError, handler: handlers[key] };
-  });
-}
-
 /** Bind frozen plugin declarations to their runtime services. */
 export function resolveBuiltinPlugins(
   snapshots: readonly PluginSnapshot[],
@@ -122,24 +110,33 @@ export function resolveBuiltinPlugins(
     "desktop.session-title": (snapshot) => ({
       plugin: {
         ...snapshot,
-        hooks: bindBuiltinHooks(snapshot, {
-          fallback: (input) => {
-            if (input.event === "InputAccepted") ports.titles.fallback(context.sessionId, input.prompt);
+        hooks: [
+          {
+            event: "InputAccepted",
+            handler(input) {
+              if (input.event === "InputAccepted") ports.titles.fallback(context.sessionId, input.prompt);
+            },
           },
-          start: (input) => {
-            if (input.event === "RunStart" && input.userInitiated) ports.titles.start(context.sessionId);
+          {
+            event: "RunStart",
+            handler(input) {
+              if (input.event === "RunStart" && input.userInitiated) ports.titles.start(context.sessionId);
+            },
           },
-        }),
+        ],
       },
     }),
     "desktop.notifications": (snapshot) => ({
       plugin: {
         ...snapshot,
-        hooks: bindBuiltinHooks(snapshot, {
-          send: (input) => {
-            if (input.event === "Notification") ports.notifications.send(context.sessionId, input);
+        hooks: [
+          {
+            event: "Notification",
+            handler(input) {
+              if (input.event === "Notification") ports.notifications.send(context.sessionId, input);
+            },
           },
-        }),
+        ],
       },
     }),
   };

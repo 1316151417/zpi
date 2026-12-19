@@ -5,7 +5,6 @@ import type { ElectronApplication, Page } from "@playwright/test";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
-import { testStorageDirectory } from "../helpers/storage.ts";
 import { expect, test } from "../helpers/test.ts";
 
 async function configureModels(page: Page) {
@@ -30,9 +29,6 @@ test("skill settings, file changes and compaction use the live runtime", async (
   const dir = await mkdtemp(join(tmpdir(), "zpi-resource-settings-")),
     project = join(dir, "project");
   await mkdir(project);
-  const agentDir = join(testStorageDirectory(dir), "agent");
-  await mkdir(agentDir, { recursive: true });
-  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 0 } }));
   await mkdir(join(dir, ".agents", "skills", "review"), { recursive: true });
   await writeFile(
     join(dir, ".agents", "skills", "review", "SKILL.md"),

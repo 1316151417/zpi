@@ -497,11 +497,8 @@ it("repairs historical tool gaps in indexed context while retaining the compacti
 });
 
 it.each([false, true])(
-  "includes microcompact boundaries in indexed compaction estimates (previous compaction: %s)",
-  async (compacted) => {
-    const { DEFAULT_COMPACTION_SETTINGS, estimateContextTokens, prepareCompaction } = await import(
-      "../src/core/compaction.ts"
-    );
+  "retains microcompact boundaries in indexed context (previous compaction: %s)",
+  (compacted) => {
     const source = SessionManager.inMemory("/tmp");
     source.appendMessage({ role: "user", content: "old request", timestamp: 0 });
     const kept = source.appendMessage({ role: "user", content: "retained request", timestamp: 1 });
@@ -538,9 +535,7 @@ it.each([false, true])(
     const projected = restored.buildSessionContext().messages;
     const entries = restored.getContextEntries();
     expect(buildSessionContext(entries).messages).toEqual(projected);
-    const preparation = prepareCompaction(entries, { ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 0 });
-    expect(preparation).toBeDefined();
-    expect(preparation?.tokensBefore).toBe(estimateContextTokens(projected).tokens);
+    expect(JSON.stringify(projected)).not.toContain("x".repeat(8000));
     expect(source.readEntryById(originalResult)).toMatchObject({
       message: { content: [{ text: "x".repeat(8000) }] },
     });

@@ -36,7 +36,6 @@ export {
   isModelContextExceededMessage,
   isModelMediaTooLargeError,
   isModelMediaTooLargeMessage,
-  isRecoverableLength,
 } from "./utils/overflow.ts";
 export {
   canControlThinking,

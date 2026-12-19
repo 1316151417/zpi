@@ -125,9 +125,3 @@ export function buildSystemContext(options: {
   };
   return { base, sections };
 }
-
-/** Human-readable preview; model requests use the independently managed blocks. */
-export function buildSystemPrompt(options: Parameters<typeof buildSystemContext>[0]): string {
-  const { base, sections } = buildSystemContext(options);
-  return [base, ...Object.values(sections)].filter(Boolean).join("\n\n");
-}

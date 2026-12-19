@@ -1,4 +1,4 @@
-import { builtinPluginHooks, desktopPluginIds, desktopPluginManifests } from "@zpi-dev/builtin-plugins";
+import { desktopPluginIds, desktopPluginManifests } from "@zpi-dev/builtin-plugins";
 import {
   type BuiltinPluginBindings,
   pluginsForSubagent,
@@ -49,19 +49,12 @@ function resolve(ids: string[], port = ports()) {
   );
 }
 
-test("builtin hook settings are projected from the same declarations used by runtime binding", () => {
-  const snapshots = desktopPluginManifests;
-  const plugins =
-    resolveBuiltinPlugins(snapshots, { sessionId: "owner", cwd: "/tmp" }, ports()).plugins ?? [];
-  for (const snapshot of snapshots) {
-    expect(
-      plugins
-        .find((plugin) => plugin.id === snapshot.id)
-        ?.hooks?.map(({ event, matcher, onError }) => ({ event, matcher, onError })) ?? [],
-    ).toEqual(
-      builtinPluginHooks(snapshot).map(({ event, matcher, onError }) => ({ event, matcher, onError })),
-    );
-  }
+test("title and notification hooks bind to their session events", () => {
+  const { plugins } = resolve([desktopPluginIds.title, desktopPluginIds.notifications]);
+  expect(plugins?.map((plugin) => plugin.hooks?.map((hook) => hook.event))).toEqual([
+    ["InputAccepted", "RunStart"],
+    ["Notification"],
+  ]);
 });
 
 test.each([
@@ -96,7 +89,6 @@ test.each([true, false])(
       preview ? "preview agents" : "live agents",
     );
     expect(contributions.plugins?.[0].hooks ?? []).toEqual([]);
-    expect(builtinPluginHooks(snapshots[0])).toEqual([]);
     expect(port.questionTool).not.toHaveBeenCalled();
   },
 );

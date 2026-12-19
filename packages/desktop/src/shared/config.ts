@@ -38,8 +38,8 @@ export function mergeDiscoveredModels<T extends ModelSettings>(
   }
   return merged;
 }
-export const reasoningPresets = ["none", "low", "medium", "high", "xhigh", "max"] as const;
-export const reasoningLabels: Record<string, string> = {
+const reasoningPresets = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+const reasoningLabels: Record<string, string> = {
   none: "关闭",
   off: "关闭",
   disabled: "关闭",

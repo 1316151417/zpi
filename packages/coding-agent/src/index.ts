@@ -43,7 +43,6 @@ export {
   isSessionEntry,
   isSessionHeader,
   maxSessionEntryBytes,
-  parseSessionTranscript,
 } from "./core/record-validation.ts";
 export type { DiscoveredSkill, LoadedSkill, SkillList, SkillMetadata } from "./core/resources.ts";
 export { discoverInstructions, FileResourceLoader, loadSkillFile, SkillCatalog } from "./core/resources.ts";

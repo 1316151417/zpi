@@ -8,7 +8,6 @@ import { ModelRuntime } from "@zpi-dev/coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import { fakeConfig, fakeModel } from "../../../tests/fake-server.ts";
 import * as mediaPolicy from "../../ai/src/utils/media-policy.ts";
-import { completeSummarization } from "../src/core/compaction.ts";
 
 const oversized = "a".repeat(40 * 1024 * 1024);
 function context(): TranscriptContext {
@@ -79,7 +78,7 @@ it("does not notify below budget and accepts an omitted diagnostics hook", async
   }
   expect(onMediaProjection).not.toHaveBeenCalled();
 });
-it("reports a compact projection once despite a defensive injected-stream boundary, using the parent session ID", async () => {
+it("reports media omissions to the parent session rather than the summary route", async () => {
   const onMediaProjection = vi.fn();
   const runtime = new ModelRuntime(undefined, { onMediaProjection });
   runtime.registerProvider("fake", {
@@ -91,15 +90,12 @@ it("reports a compact projection once despite a defensive injected-stream bounda
     },
   });
   const model = { ...fakeModel(""), input: ["text", "image"] as ("text" | "image")[] };
-  const result = await completeSummarization(
-    model,
-    context(),
-    {
+  const result = await runtime
+    .streamSimple(model, context(), {
       sessionId: "summary-route",
       onMediaProjection: runtime.mediaProjectionObserver(model, "parent-session"),
-    },
-    (m, transcript, options) => runtime.streamSimple(m, transcript, options),
-  );
+    })
+    .result();
   expect(result.stopReason).toBe("stop");
   expect(onMediaProjection).toHaveBeenCalledOnce();
   expect(onMediaProjection.mock.calls[0][1].sessionId).toBe("parent-session");

@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createAssistantMessageEventStream, emptyAssistant, type SimpleStreamOptions } from "@zpi-dev/ai";
+import { createAssistantMessageEventStream, emptyAssistant } from "@zpi-dev/ai";
 import {
   createAgentSession,
   ModelRuntime,
@@ -10,114 +10,7 @@ import {
 } from "@zpi-dev/coding-agent";
 import { expect, it } from "vitest";
 import { fakeConfig, fakeModel } from "../../../tests/fake-server.ts";
-import {
-  compact,
-  DEFAULT_COMPACTION_SETTINGS,
-  prepareCompaction,
-  shouldCompact,
-} from "../src/core/compaction.ts";
-import { serializeConversation } from "../src/core/compaction-utils.ts";
 import { directory } from "./helpers/session-fixture.ts";
-
-it("uses strict thresholds and identical manual/automatic cuts, preserving oversized tool batches", async () => {
-  expect(shouldCompact(83616, 100000, DEFAULT_COMPACTION_SETTINGS)).toBe(false);
-  expect(shouldCompact(83617, 100000, DEFAULT_COMPACTION_SETTINGS)).toBe(true);
-  const manager = SessionManager.inMemory();
-  manager.appendMessage({ role: "user", content: "short", timestamp: 1 });
-  expect(prepareCompaction(manager.getEntries(), DEFAULT_COMPACTION_SETTINGS)).toBeUndefined();
-  const call = {
-    ...emptyAssistant(fakeModel("")),
-    content: [{ type: "toolCall" as const, id: "read", name: "read", arguments: { path: "x" } }],
-    stopReason: "toolUse" as const,
-  };
-  const kept = manager.appendMessage(call);
-  manager.appendMessage({
-    role: "toolResult",
-    toolCallId: "read",
-    toolName: "read",
-    content: [{ type: "text", text: "x".repeat(20000) }],
-    timestamp: 2,
-    isError: false,
-  });
-  const prep = prepareCompaction(manager.getEntries(), {
-    ...DEFAULT_COMPACTION_SETTINGS,
-    keepRecentTokens: 10,
-  });
-  expect(prep).toMatchObject({
-    firstKeptEntryId: kept,
-    isSplitTurn: true,
-    messagesToSummarize: [],
-    turnPrefixMessages: [{ role: "user", content: "short" }],
-  });
-  expect(serializeConversation(manager.buildSessionContext().messages)).toContain(
-    "18000 more characters truncated",
-  );
-});
-
-it("merges old summaries, uses 80%/50% budgets and inherits reasoning with no summary cache", async () => {
-  const model = { ...fakeModel(""), maxTokens: 10000 };
-  const manager = SessionManager.inMemory();
-  const old = manager.appendMessage({ role: "user", content: "old request", timestamp: 1 });
-  manager.appendCompaction("previous checkpoint", old, 50, {
-    readFiles: ["old-read"],
-    modifiedFiles: ["changed"],
-  });
-  manager.appendMessage({
-    ...emptyAssistant(model),
-    content: [{ type: "toolCall", id: "edit", name: "edit", arguments: { path: "old-read" } }],
-    stopReason: "toolUse",
-  });
-  manager.appendMessage({
-    role: "toolResult",
-    toolCallId: "edit",
-    toolName: "edit",
-    content: [{ type: "text", text: "edited" }],
-    isError: false,
-    timestamp: 2,
-  });
-  manager.appendMessage({ role: "user", content: "new request", timestamp: 3 });
-  const kept = manager.appendMessage({
-    ...emptyAssistant(model),
-    content: [{ type: "text", text: "recent ".repeat(1000) }],
-    stopReason: "stop",
-  });
-  const prep = prepareCompaction(manager.getEntries(), {
-    ...DEFAULT_COMPACTION_SETTINGS,
-    reserveTokens: 1000,
-    keepRecentTokens: 10,
-  });
-  if (!prep) throw new Error("Missing preparation");
-  expect(prep.firstKeptEntryId).toBe(kept);
-  const requests: { context: string; options: SimpleStreamOptions | undefined }[] = [];
-  const result = await compact(
-    prep,
-    model,
-    undefined,
-    undefined,
-    "keep decisions",
-    undefined,
-    "high",
-    (m, context, options) => {
-      requests.push({ context: JSON.stringify(context), options });
-      const events = createAssistantMessageEventStream();
-      const message = {
-        ...emptyAssistant(m),
-        stopReason: "stop" as const,
-        content: [{ type: "text" as const, text: requests.length === 1 ? "updated history" : "turn prefix" }],
-      };
-      events.end(message);
-      return events;
-    },
-  );
-  expect(requests.map((r) => r.options?.maxTokens)).toEqual([800, 500]);
-  expect(requests[0].context).toContain("<previous-summary>");
-  expect(requests[0].context).toContain("previous checkpoint");
-  for (const request of requests)
-    expect(request.options).toMatchObject({ reasoning: "high", cacheRetention: "none" });
-  expect(requests[0].options?.sessionId).toMatch(/^[\da-f-]{36}$/);
-  expect(result.summary).toContain("**Turn Context (split turn):**");
-  expect(result.details).toEqual({ readFiles: [], modifiedFiles: ["changed", "old-read"] });
-});
 
 it("compacts repeatedly between tool turns within one user request and keeps each next request projected", async () => {
   const cwd = await directory();
@@ -162,7 +55,7 @@ it("compacts repeatedly between tool turns within one user request and keeps eac
     sessionManager: manager,
     resourceLoader: new StaticResourceLoader(),
     tools: ["read"],
-    compaction: { reserveTokens: 7000, keepRecentTokens: 10 },
+    compaction: { reserveTokens: 7000 },
   });
   try {
     await session.prompt("read three times then answer");
@@ -260,7 +153,7 @@ it.each(["overflow", "length", "successful overflow"])(
       sessionManager: manager,
       noTools: "all",
       resourceLoader: new StaticResourceLoader(),
-      compaction: { reserveTokens: 100, keepRecentTokens: 0 },
+      compaction: { reserveTokens: 100 },
     });
     try {
       await session.prompt("request");

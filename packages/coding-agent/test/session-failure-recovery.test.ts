@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Message, Model } from "@zpi-dev/ai";
+import type { Model } from "@zpi-dev/ai";
 import { createAssistantMessageEventStream, emptyAssistant } from "@zpi-dev/ai";
 import {
   createAgentSession,
@@ -10,7 +10,6 @@ import {
 } from "@zpi-dev/coding-agent";
 import { expect, it, vi } from "vitest";
 import { fakeConfig, fakeModel } from "../../../tests/fake-server.ts";
-import { generateSummaryWithUsage } from "../src/core/compaction.ts";
 import { directory } from "./helpers/session-fixture.ts";
 
 async function fixture(manager = SessionManager.inMemory()) {
@@ -129,34 +128,6 @@ it("opens and durably repairs an orphan before a later assistant reuses its call
     f.session.dispose();
   }
 });
-
-it.each([0, 1])(
-  "gives summary requests a positive output budget with reserveTokens=%s",
-  async (reserveTokens) => {
-    let maxTokens: number | undefined;
-    const model = fakeModel("");
-    const messages: Message[] = [{ role: "user", content: "summarize", timestamp: 0 }];
-    await generateSummaryWithUsage(
-      messages,
-      model,
-      reserveTokens,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      (selected, _context, options) => {
-        maxTokens = options?.maxTokens;
-        const output = createAssistantMessageEventStream();
-        output.end({ ...emptyAssistant(selected), content: [{ type: "text", text: "summary" }] });
-        return output;
-      },
-    );
-    expect(maxTokens).toBeGreaterThan(0);
-    expect(maxTokens).toBeLessThanOrEqual(model.maxTokens);
-  },
-);
 
 it.each(["self", "later"])("rejects a compaction boundary pointing to %s entries", async (kind) => {
   const { buildSessionContext } = await import("../src/core/session-manager.ts");

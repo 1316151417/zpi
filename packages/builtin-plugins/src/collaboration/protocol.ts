@@ -221,17 +221,6 @@ export function formatDecimalBytes(bytes: number): string {
   if (bytes < 1_000_000_000) return `${Math.round(bytes / 1_000_000)} MB`;
   return `${Math.round(bytes / 1_000_000_000)} GB`;
 }
-export function formatCompactFileSize(size: number): string {
-  const kilobytes = size / 1024;
-  if (kilobytes < 1) return `${size} bytes`;
-  if (kilobytes < 1024) return `${trimSingleDecimal(kilobytes)}KB`;
-  const megabytes = kilobytes / 1024;
-  if (megabytes < 1024) return `${trimSingleDecimal(megabytes)}MB`;
-  return `${trimSingleDecimal(megabytes / 1024)}GB`;
-}
-export function trimSingleDecimal(value: number): string {
-  return value.toFixed(1).replace(/\.0$/, "");
-}
 export function formatSubagentMessage(input: {
   agentId: string;
   agentType: string;

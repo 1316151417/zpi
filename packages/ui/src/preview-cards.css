@@ -186,12 +186,6 @@
   line-height: 1.5;
   padding: 6px 32px 6px 8px;
 }
-.parity-menu-label {
-  line-height: 1.5;
-  padding: 6px 8px;
-  font-weight: 500;
-  color: var(--color-text-subtlest);
-}
 .parity-menu-indicator {
   color: var(--color-text-subtle);
   position: absolute;
