@@ -350,7 +350,7 @@ test("settings categories keep shared page titles and their own list and control
           await expect(button).toHaveCSS("font-size", control.size);
           await expect(button).toHaveCSS("border-radius", control.radius);
         }
-        if (["常规", "界面设置", "记忆", "已归档任务", "快捷键"].includes(category)) {
+        if (["常规", "界面设置", "已归档任务", "快捷键"].includes(category)) {
           expect(await metrics(".settings-group"), category).toMatchObject({
             left: panel.left,
             width: panel.width,
@@ -359,7 +359,7 @@ test("settings categories keep shared page titles and their own list and control
             fill: panel.fill,
           });
         }
-        if (["常规", "界面设置", "已归档任务", "记忆"].includes(category)) {
+        if (["常规", "界面设置", "已归档任务"].includes(category)) {
           for (const item of await content.locator(".settings-row").all()) {
             await expect(item).toHaveCSS("height", `${row.height}px`);
           }

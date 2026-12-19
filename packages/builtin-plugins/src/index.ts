@@ -88,10 +88,8 @@ export const desktopPluginIds = {
   collaboration: "zpi.collaboration",
   background: "zpi.background-tasks",
   coordinator: "zpi.coordinator",
-  memory: "zpi.memory",
   title: "zpi.session-title",
   notifications: "zpi.notifications",
-  visualization: "zpi.visualize",
 } as const;
 export const desktopPluginManifests: readonly PluginSnapshot[] = [
   {
@@ -123,13 +121,6 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
     description: "运行持久后台命令，查询输出并停止任务。",
   },
   {
-    id: desktopPluginIds.memory,
-    runtime: "desktop.memory",
-    version: "2",
-    name: "短记忆",
-    description: "在新对话中加载用户和项目的 MEMORY.md。",
-  },
-  {
     id: desktopPluginIds.title,
     runtime: "desktop.session-title",
     version: "1",
@@ -142,13 +133,6 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
     version: "1",
     name: "任务通知",
     description: "任务结束时按本机通知偏好发送提醒。",
-  },
-  {
-    id: desktopPluginIds.visualization,
-    // A desktop without the viewer can still resume sessions containing this declaration.
-    version: "1",
-    name: "交互式可视化",
-    description: "在回复正文中嵌入可交互的图表和演示。",
   },
 ];
 export const builtinPluginCatalog: readonly PluginSnapshot[] = [...builtinPlugins, ...desktopPluginManifests];

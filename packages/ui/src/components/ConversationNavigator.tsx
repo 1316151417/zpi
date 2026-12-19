@@ -1,6 +1,5 @@
 // Query rail adapted from ZCode's ConversationTurnNavigator (Apache-2.0).
 import * as HoverCard from "@radix-ui/react-hover-card";
-import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import { memo, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ConversationQuery } from "../conversation-run-partition.ts";
 import { parseSelectionPrompt } from "../conversation-selections.ts";
@@ -215,16 +214,11 @@ const NavigatorItem = memo(function NavigatorItem({
   const { run } = item;
   const { user, assistant } = useMemo(() => {
     // 运行中只预览首段正文，后续进度不替换它；终态再切到消息区的最终答复。
-    const { reply, placement } = replyPresentation(run, true);
     const answer =
       run.status === "running"
         ? run.orderedBlocks.find((block) => block.type === "text" && block.text.trim())
-        : reply;
-    const source =
-      placement?.text ||
-      (answer && answer.type === "text"
-        ? (visualizationReply(answer.text, answer.streaming)?.text ?? answer.text)
-        : "");
+        : replyPresentation(run);
+    const source = answer?.type === "text" ? answer.text : "";
     return {
       user: parseSelectionPrompt(item.text).text.trim() || "用户输入",
       assistant: previewText(source) || (run.status === "running" ? "助手仍在工作" : "暂无助手正文"),

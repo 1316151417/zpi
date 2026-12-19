@@ -2,10 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { assertSupportedOptions, contentText, isJsonObject, type Model } from "@zpi-dev/ai";
-import { desktopPluginIds } from "@zpi-dev/builtin-plugins";
 import {
   BuiltinPluginRuntime,
   InputPreemption,
@@ -14,7 +13,6 @@ import {
 } from "@zpi-dev/builtin-plugins/runtime";
 import { sessionReferenceTranscriptReverse } from "@zpi-dev/builtin-plugins/transcripts";
 import type { PluginNotification } from "@zpi-dev/builtin-plugins/types";
-import { visualizationReply } from "@zpi-dev/builtin-plugins/visualization-references";
 import { publicWebUrl } from "@zpi-dev/builtin-plugins/web/client";
 import {
   type AgentSession,
@@ -60,12 +58,7 @@ import type {
 } from "@zpi-dev/ui";
 import { draftReferenceWarningPrefix } from "@zpi-dev/ui/errors";
 import { splitFileLocation } from "@zpi-dev/ui/links";
-import {
-  normalizeWebToolDetails,
-  reduceSession,
-  replyPresentation,
-  sessionViewBytes,
-} from "@zpi-dev/ui/projection";
+import { normalizeWebToolDetails, reduceSession, sessionViewBytes } from "@zpi-dev/ui/projection";
 import { parseSelectionPrompt, validSelections } from "@zpi-dev/ui/selections";
 import { readResourceText } from "../../../coding-agent/src/core/resources.ts";
 import type { AutoArchiveResult } from "../shared/auto-archive.ts";
@@ -91,8 +84,6 @@ import type { ReviewDiffData } from "../shared/review.ts";
 import { buildTaskSearchSnippets, taskSearchResultLimit } from "../shared/task-search.ts";
 import type { WorkspaceFileSearchInput } from "../shared/workspace-files.ts";
 import { AttachmentStore } from "./attachments.ts";
-import { type AutomationResult, Automations } from "./automations/service.ts";
-import { automationPlugin, type ScheduledTurn, withScheduledTools } from "./automations/tools.ts";
 import { CommandImportService } from "./command-import.ts";
 import { compactTaskReminders } from "./compact-task-reminders.ts";
 import {
@@ -110,7 +101,6 @@ import {
   readFileSnapshot,
   relocateSnapshotPaths,
 } from "./file-changes.ts";
-import { readFilePreview } from "./file-preview.ts";
 import { applyFileRewind, planFileRewind } from "./file-rewind.ts";
 import type { OnHistoryReplaced } from "./history-index.ts";
 import { historyPerformance, sideChatGuard } from "./history-performance.ts";
@@ -134,7 +124,6 @@ import type { StorageIntent, TaskState } from "./state-store.ts";
 import type { SettingsStore } from "./storage.ts";
 import { retryStorageCleanup } from "./storage-cleanup.ts";
 import { loadTaskHistories } from "./task-state.ts";
-import { VisualizationStore, visualizationSkill } from "./visualization-store.ts";
 import { WorkspaceFileSearches } from "./workspace-file-searches.ts";
 import { searchFiles, validatedReference } from "./workspace-files.ts";
 import {
@@ -157,7 +146,6 @@ interface SessionConfiguration extends PluginConfiguration {
   resources?: SessionResources;
 }
 interface ActiveRun extends PluginRun {
-  scheduled?: ScheduledTurn;
   finish: () => void;
   ordinal: number;
   preparationAbort: AbortController;
@@ -176,9 +164,7 @@ function validateRunInputText(input: RunInput): void {
 }
 
 export class SessionHost {
-  readonly automations: Automations;
   readonly plugins: BuiltinPluginRuntime;
-  private readonly visualizations: VisualizationStore;
   readonly localPlugins: LocalPlugins;
   readonly configuredHooks: ConfiguredHooks;
   private pluginLifetime = new AbortController();
@@ -275,7 +261,6 @@ export class SessionHost {
       join(productRoot, "cli", "db", "db.sqlite"),
     );
     this.errors = errors;
-    this.visualizations = new VisualizationStore(join(productRoot, "visualizations"));
     this.drafts = new DraftStore(settings.state);
     this.requestFetch = requestFetch;
     this.attachments = new AttachmentStore(join(dir, "agent", "attachments"));
@@ -369,13 +354,7 @@ export class SessionHost {
     this.settings = settings;
     this.plugins = new BuiltinPluginRuntime({
       directory: dir,
-      homeDirectory: homeDir,
-      visualization: {
-        skill: visualizationSkill(),
-        directory: (id) => this.visualizationDirectory(id),
-      },
       storage: settings.state,
-      files: { preview: (id, path) => readFilePreview(this.workspaceInfo(id).cwd, path) },
       fetch: requestFetch,
       credentials: () => settings.getWebSearchApiKey(),
       closing: () => this.closing,
@@ -471,57 +450,6 @@ export class SessionHost {
       notify: (request) => this.notificationSink?.(request) ?? false,
     });
     this.projects = settings.state.listProjects();
-    // 每个独立的无项目定时任务复用自己的目录，每次派发仍创建新会话。
-    const automationDirectory = (id: string) => join(this.defaultWorkspace, `automation-${id}`);
-    this.automations = new Automations(join(dir, "automations.sqlite"), {
-      report: (error) => this.errors.write("automations", error),
-      validSelection: (selection) => settings.isSelectionValid(selection),
-      workspace: (id, automationId) => {
-        if (id === null) return automationDirectory(automationId);
-        const project = this.projects.find((p) => p.id === id && !p.hidden);
-        if (!project) throw new Error("configuration: 请选择项目");
-        return project.path;
-      },
-      dispatch: async (task, runId) => {
-        if (!settings.isSelectionValid(task.modelSelection))
-          throw new Error("configuration: 模型不可用，请编辑定时任务并重新选择模型");
-        const target = task.targetTaskId;
-        if (!target) {
-          const expected =
-            task.projectId === null
-              ? automationDirectory(task.automationId)
-              : this.project(task.projectId).path;
-          if (expected !== task.workspacePath) throw new Error("configuration: 项目路径已变更");
-        }
-        const sessionId =
-          target ?? (await this.createSession(task.projectId, { cwd: task.workspacePath })).id;
-        if (target && this.cwd(this.record(target)) !== task.workspacePath)
-          throw new Error("configuration: 会话目录已变更");
-        const { promise: result, resolve: finish } = Promise.withResolvers<AutomationResult>();
-        try {
-          if (!target)
-            this.saveTask(sessionId, {
-              title: task.title,
-              titleState: "manual",
-              currentSelection: task.modelSelection,
-            });
-          await this.startRun({
-            sessionId,
-            text: task.prompt,
-            deliveryId: runId,
-            scheduled: { task, finish },
-          });
-          this.tasksChanged();
-          return { sessionId, result };
-        } catch (error) {
-          if (!target && !this.closing && this.findRecord(sessionId)?.draft)
-            await this.deleteSession(sessionId).catch((reason) =>
-              this.errors.write("automations.cleanup", reason),
-            );
-          throw error;
-        }
-      },
-    });
   }
   async init(): Promise<void> {
     await this.historyStorage.start();
@@ -543,9 +471,6 @@ export class SessionHost {
       if (!committed && (task.sideChatInheritance || task.fork) && /^[a-zA-Z0-9_-]+$/.test(task.id)) {
         if (task.fork) {
           await this.attachments.deleteSession(task.id);
-          await this.visualizations.remove(
-            this.visualizations.directory(task.projectId ?? task.cwd ?? this.defaultWorkspace, task.id),
-          );
         }
         await rm(this.toolOutputDirectory(task.id), { recursive: true, force: true });
       }
@@ -804,9 +729,6 @@ export class SessionHost {
           await rm(this.toolOutputDirectory(owner), { recursive: true, force: true });
           await rm(join(this.dir, "agent", "session-context", owner), { recursive: true, force: true });
         }
-        await this.visualizations.remove(
-          this.visualizations.directory(task.projectId ?? task.cwd ?? this.defaultWorkspace, taskId),
-        );
         // 删除提交后再释放恢复引用；Git 故障由同一持久清理队列在下次启动重试。
         if (task.worktree && task.archivedWorktreeHead)
           await releaseArchivedWorktree(task.worktree, this.worktreeRoot, task.archivedWorktreeHead);
@@ -844,10 +766,8 @@ export class SessionHost {
         "resources",
         "subagentProfile",
         "subagentInstructions",
-        "memoryInstructions",
         // Obsolete fields remain accepted so older session snapshots can still be opened.
         "disabledSkillPaths",
-        "memoryShortInstructions",
       ],
       "session configuration",
     );
@@ -863,8 +783,7 @@ export class SessionHost {
         !Array.isArray(config.resources.skills) ||
         !Array.isArray(config.resources.diagnostics) ||
         !isJsonObject(config.resources.builtin) ||
-        !Array.isArray(config.resources.builtin.agents) ||
-        !isJsonObject(config.resources.builtin.memory))
+        !Array.isArray(config.resources.builtin.agents))
     )
       throw new Error("Invalid session resources");
     this.configurations.set(id, config);
@@ -1820,7 +1739,7 @@ export class SessionHost {
         const confirmation = typeof mode === "object" ? mode.confirmation : undefined;
         // 在关闭子会话或停止后台活动前取得确认，实际移除前再复核工作树。
         if (record.worktree && !record.parentSessionId)
-          await checkWorktreeArchive(record.worktree, this.worktreeRoot, confirmation);
+          await checkWorktreeArchive(record.worktree, this.worktreeRoot, confirmation, true);
         await this.plugins.archive(id);
         for (const child of this.catalogRecords(id)) await this.closeChildSession(child.id);
         if (record.worktree && !record.parentSessionId) {
@@ -1837,6 +1756,7 @@ export class SessionHost {
                 });
               },
               confirmation,
+              true,
             );
           } catch (error) {
             // Git 拒绝清理时，原目录仍完整存在，不应把下一次正常 checkout 误判成恢复冲突。
@@ -1855,7 +1775,6 @@ export class SessionHost {
         const archivedAt = Date.now();
         this.saveTask(id, { archivedAt, pinnedAt: null });
         Object.assign(record, { archivedAt, pinnedAt: null });
-        this.automations.pauseBound(id);
         if (record.unreadAt !== undefined) this.syncUnreadTaskCount();
         if (this.visibleSessionId === id) this.visibleSessionId = undefined;
         this.tasksChanged();
@@ -2164,7 +2083,7 @@ export class SessionHost {
     const { plugins } = this.configuration(id);
     return withPluginResources(
       catalog,
-      this.plugins.pluginSkills(catalog, plugins).map(({ skill }) => skill),
+      this.plugins.pluginSkills(plugins).map(({ skill }) => skill),
     );
   }
   async listSessionSkills(id: string) {
@@ -2269,7 +2188,7 @@ export class SessionHost {
     else this.localPlugins.validate(snapshot);
   }
   private sessionContributions(id: string | null, config: SessionConfiguration): SessionContributions {
-    const contributions = this.plugins.contributions(
+    return this.plugins.contributions(
       config.plugins,
       {
         sessionId: id ?? "preview",
@@ -2288,19 +2207,6 @@ export class SessionHost {
         agents: () => this.localPlugins.agents(config.plugins),
       },
     );
-    if (config.subagentProfile || (id && this.record(id).parentSessionId)) return contributions;
-    const sessionId = id ?? "preview";
-    const automation = automationPlugin(this.automations, {
-      sessionId,
-      projectId: id ? this.record(id).projectId : null,
-      workspacePath: this.workspaceInfo(id).cwd,
-      selection: () => {
-        const selection = this.activeRuns.get(sessionId)?.selection;
-        if (!selection) throw new Error("未选择模型");
-        return selection;
-      },
-    });
-    return { ...contributions, plugins: [...(contributions.plugins ?? []), automation] };
   }
   listCommands(id?: string) {
     return listCommands(
@@ -2316,7 +2222,7 @@ export class SessionHost {
     const skills = loader.listDiscoveredSkills();
     const paths = new Set(skills.map((skill) => skill.path));
     const pluginSkills = this.plugins
-      .pluginSkills(loader, this.enabledPlugins())
+      .pluginSkills(this.enabledPlugins())
       .filter(({ skill }) => !paths.has(skill.path));
     return { skills, pluginSkills, diagnostics: loader.getDiagnostics() };
   }
@@ -2379,15 +2285,11 @@ export class SessionHost {
   private toolOutputDirectory(id: string) {
     return join(this.dir, "agent", "tool-output", id);
   }
-  private recordedChanges(id: string, runId: string, path?: string): FileChange[] {
+  private workspaceChanges(id: string, runId: string, path?: string): FileChange[] {
     this.record(id);
     const index = this.requiredIndex(id);
     const boundary = index.findRun(runId);
     return boundary ? Array.from(index.fileChanges(boundary, path)) : [];
-  }
-  // Internal HTML writes remain inspectable as tool operations but are not workspace edits.
-  private workspaceChanges(id: string, runId: string, path?: string) {
-    return this.recordedChanges(id, runId, path).filter((change) => !this.visualizations.isFile(change.path));
   }
   private async turnChanges(
     id: string,
@@ -2458,7 +2360,9 @@ export class SessionHost {
   async readPatch(id: string, runId: string, key: string): Promise<string> {
     if (key.startsWith("operation:")) {
       // 工具卡片要看本次操作的快照，不能误用同文件整轮累计 diff。
-      const change = this.recordedChanges(id, runId).find((entry) => `operation:${entry.toolCallId}` === key);
+      const change = this.workspaceChanges(id, runId).find(
+        (entry) => `operation:${entry.toolCallId}` === key,
+      );
       if (!change) throw new Error("not_found: 修改记录不存在");
       if (change.patch) return change.patch;
       if (change.patchFile)
@@ -2509,39 +2413,6 @@ export class SessionHost {
     this.emit(id, "title", { type: "session_changed", title });
     return structuredClone(record);
   }
-  private visualizationDirectory(id: string) {
-    const record = this.record(id);
-    return this.visualizations.directory(record.projectId ?? this.cwd(record), id);
-  }
-  async readVisualization(id: string, runId: string, path: string) {
-    return this.readWorkspace(id, async () => {
-      await this.prepareHistory(id);
-      const { index, run, start, end } = this.runBoundary(id, runId);
-      const task = this.settings.state.getTask(id);
-      if (start <= (this.sideChatInheritance(id, task)?.hiddenEndSeq ?? 0))
-        throw new Error("not_found: 可视化不属于此会话");
-      let placement: ReturnType<typeof visualizationReply>;
-      if (end === undefined) {
-        const live = this.views.get(id)?.runs.at(-1);
-        if (live?.runId === runId && live.status === "running")
-          placement = replyPresentation(live, true).placement;
-      } else {
-        const reply = index.finalReply(runId, start, end);
-        if (reply?.status === "completed") placement = visualizationReply(reply.text);
-      }
-      if (!placement?.parts.some((part) => part.kind === "card" && part.path === path))
-        throw new Error("not_found: 此回复未引用该可视化");
-      const directory = this.visualizationDirectory(id);
-      let file: string | undefined;
-      if (end !== undefined && task?.fork && dirname(path) !== directory)
-        for (const change of index.fileChanges(run, path)) file = change.afterFile;
-      return this.visualizations.read(
-        directory,
-        path,
-        file ? { file, root: this.toolOutputDirectory(id) } : undefined,
-      );
-    });
-  }
   async deleteSession(id: string): Promise<void> {
     if (
       this.activeRuns.has(id) ||
@@ -2585,7 +2456,6 @@ export class SessionHost {
       }
       // SQLite 删除提交后立即移除内存所有者，避免文件清理失败后 rename/upsert 复活墓碑。
       this.records.delete(id);
-      this.automations.pauseBound(id);
       this.openSideChatIds.delete(id);
       if (record.unreadAt !== undefined) this.syncUnreadTaskCount();
       this.sessions.get(id)?.dispose();
@@ -3043,7 +2913,7 @@ export class SessionHost {
     }
   }
   async startRun(
-    input: RunInput & { deliveryId?: string; scheduled?: ScheduledTurn },
+    input: RunInput & { deliveryId?: string },
     queueItemId?: string,
     internalSubagent = false,
   ): Promise<{ runId: string }> {
@@ -3059,7 +2929,7 @@ export class SessionHost {
     if (this.blocked.has(id)) throw new Error(`storage: ${this.blocked.get(id)}`);
     validateRunInputText(input);
     const task = this.settings.state.getTask(id);
-    const selection = input.scheduled?.task.modelSelection ?? task?.currentSelection;
+    const selection = task?.currentSelection;
     if (!selection || !this.settings.isSelectionValid(selection))
       throw new Error("configuration: 模型已删除、关闭或思考程度不可用，请重新选择");
     const selected = { provider: selection.provider, modelId: selection.modelId };
@@ -3076,7 +2946,6 @@ export class SessionHost {
       finish: () => finish(),
       ordinal: 0,
       preparationAbort: new AbortController(),
-      scheduled: input.scheduled,
       sideChat: Boolean(task?.sideChatInheritance && !subagent),
       selection,
     };
@@ -3105,7 +2974,7 @@ export class SessionHost {
       const configuration = this.configuration(id);
       // 工作树必须先确定实际目录，再捕获会话上下文资源。
       if (!needsWorktree) await this.ensureSessionResources(id, configuration, firstInput);
-      const explicitUserInput = !internalSubagent && !input.subagentNotification && !input.scheduled;
+      const explicitUserInput = !internalSubagent && !input.subagentNotification;
       const { customInvocation, initialCustom } = await this.promptCommand(id, text, explicitUserInput);
       const agentRequest = explicitUserInput
         ? await this.plugins.agentRequest(id, text, () =>
@@ -3154,7 +3023,7 @@ export class SessionHost {
           },
           run.preparationAbort.signal,
         );
-        if (!configuration.subagentProfile && !input.scheduled)
+        if (!configuration.subagentProfile)
           this.settings.rememberSelection(this.settings.state.getTask(id)?.currentSelection ?? selection);
         const startedAt = Date.now();
         const modelLabel = `${config.name} / ${model.name}`;
@@ -3275,22 +3144,6 @@ export class SessionHost {
         if (!session) {
           const preserveSystemContext =
             !configuration.resources && messages().some((message) => message.role === "system");
-          // Pre-resource snapshots replay historical context verbatim. Withdraw the retired block alone.
-          if (
-            preserveSystemContext &&
-            !configuration.plugins.some((plugin) => plugin.id === desktopPluginIds.memory)
-          ) {
-            const key = JSON.stringify(["plugin", desktopPluginIds.memory, "memory"]);
-            const previous = messages().findLast(
-              (message) => message.role === "system" && Object.hasOwn(message.sections ?? {}, key),
-            );
-            if (previous?.role === "system" && previous.sections?.[key]) {
-              await manager.appendEntryAsync({
-                type: "message",
-                message: { role: "system", content: "", sections: { [key]: null }, timestamp: Date.now() },
-              });
-            }
-          }
           session = (
             await createAgentSession({
               cwd: this.cwd(record),
@@ -3433,16 +3286,12 @@ export class SessionHost {
           const projected = projectEvent(e, `${run.runId}:${run.ordinal}`);
           if (projected) this.emit(id, run.runId, projected);
         });
-        const execute = () =>
-          runSessionInput({
-            session,
-            sessionManager: manager,
-            input: { parsed: prepared, context: inputContext },
-            signal: run.preparationAbort.signal,
-          });
-        const execution = input.scheduled
-          ? withScheduledTools(session, this.automations, input.scheduled.task, execute)
-          : execute();
+        const execution = runSessionInput({
+          session,
+          sessionManager: manager,
+          input: { parsed: prepared, context: inputContext },
+          signal: run.preparationAbort.signal,
+        });
         void execution
           .then(
             () => this.settle(id, run),
@@ -3653,10 +3502,6 @@ export class SessionHost {
       this.trimCaches(id);
       this.plugins.continueRun(id, continuation, this.blocked.get(id));
     } finally {
-      run.scheduled?.finish({
-        outcome: status === "completed" ? "succeeded" : status === "aborted" ? "stopped" : "failed",
-        error: message,
-      });
       run.finish();
       this.inputQueue.settled(id, status);
     }
@@ -3687,7 +3532,6 @@ export class SessionHost {
   }
   private async closeResources(): Promise<void> {
     this.closing = true;
-    this.automations.stop();
     if (this.autoArchiveTimer) clearInterval(this.autoArchiveTimer);
     this.autoArchiveTimer = undefined;
     await this.autoArchiveScan?.catch(() => {});
@@ -3723,7 +3567,6 @@ export class SessionHost {
     );
     for (const s of this.sessions.values()) await cleanup(() => s.dispose());
     await queueClose;
-    await cleanup(() => this.automations.close());
     await cleanup(() => this.historyStorage.close());
     this.indexes.clear();
     if (errors.length === 1) throw errors[0];

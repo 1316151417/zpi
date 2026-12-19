@@ -28,9 +28,6 @@ function backend(kind: string): TaskBackend {
 }
 function ports(): BuiltinPluginBindings {
   return {
-    memory: {
-      instructions: () => [],
-    },
     titles: { fallback: () => {}, start: () => {} },
     notifications: { send: () => {} },
     questionTool: vi.fn(() => tool("AskUserQuestion")),
@@ -105,13 +102,6 @@ test.each([true, false])(
     expect(port.questionTool).not.toHaveBeenCalled();
   },
 );
-
-test("short memory has no per-input or run-end preparation hooks", () => {
-  const snapshot = desktopPluginManifests.find((plugin) => plugin.id === desktopPluginIds.memory);
-  if (!snapshot) throw new Error("Missing memory plugin");
-  const contributions = resolveBuiltinPlugins([snapshot], { sessionId: "owner", cwd: "/tmp" }, ports());
-  expect(contributions.plugins?.[0].hooks ?? []).toEqual([]);
-});
 
 test("child plugins keep the coordinator channel and apply profile permissions without recursive agents", () => {
   const profile: SubagentProfile = {

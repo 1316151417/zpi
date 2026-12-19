@@ -135,7 +135,7 @@ test("skills preserve names beside long descriptions and match ZCode icons, sear
     expect(server.requests).toHaveLength(1);
     await editor.fill("$");
     let panel = page.getByRole("listbox", { name: "技能", exact: true });
-    const expectedSkills = [...names, "visualize"].sort();
+    const expectedSkills = [...names].sort();
     await expect(panel.getByRole("option")).toHaveCount(expectedSkills.length);
     expect((await panel.locator("strong").allTextContents()).sort()).toEqual(expectedSkills);
     await expect(page.locator(".command-hint")).toHaveText("输入内容以搜索技能");
@@ -182,7 +182,6 @@ test("skills preserve names beside long descriptions and match ZCode icons, sear
     expect(await page.locator(".composer").boundingBox()).toEqual(dock);
     await editor.press("ArrowDown");
     await expect(panel.getByRole("option").first()).toBeInViewport();
-    // Include the hyphen so the bundled visualize description cannot also match the subsequence.
     await editor.fill("$gr-wdoc");
     await expect(panel.locator("strong")).toHaveText("grill-with-docs");
     await editor.fill("$只读查库");

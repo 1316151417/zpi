@@ -22,7 +22,6 @@ import {
   net,
   powerMonitor,
   powerSaveBlocker,
-  protocol,
   safeStorage,
   screen,
   session,
@@ -41,7 +40,6 @@ import type {
 import { methods } from "../shared/bridge.ts";
 import { type ReviewSource, reviewSources } from "../shared/review.ts";
 import type { ShortcutSettings } from "../shared/shortcuts.ts";
-import { widgetScheme, widgetUrl } from "../shared/visualization.ts";
 import { createDesktopWindow, hiddenTestMode, testMode } from "./automation.ts";
 import { browserUrl } from "./browser-url.ts";
 import { ChatGPTAuth } from "./chatgpt-auth.ts";
@@ -75,7 +73,6 @@ import { SettingsStore } from "./storage.ts";
 import { openStorageGeneration } from "./storage-generation.ts";
 import { taskIndexDatabasePath } from "./task-index-store.ts";
 import { TaskNotifications } from "./task-notifications.ts";
-import { installVisualizationProtocol } from "./visualization-protocol.ts";
 import { WebSourceIcons } from "./web-source-icons.ts";
 import {
   ignoredWorkspacePaths,
@@ -85,9 +82,6 @@ import {
 } from "./workspace-directory.ts";
 import { WorktreeChangesError } from "./worktrees.ts";
 
-protocol.registerSchemesAsPrivileged([
-  { scheme: widgetScheme, privileges: { standard: true, secure: true } },
-]);
 const webSourceIcons = new WebSourceIcons();
 const dir = fileURLToPath(new URL(".", import.meta.url));
 const openFile = defaultFileOpener(
@@ -169,7 +163,6 @@ else
   });
 async function launch(): Promise<void> {
   await app.whenReady();
-  installVisualizationProtocol(protocol, join(dir, "../visualization"));
   if (!testMode) Object.assign(process.env, await shellEnvironment());
   const icon = app.isPackaged
     ? join(process.resourcesPath, "icon.png")
@@ -252,7 +245,6 @@ async function launch(): Promise<void> {
     productRoot,
   );
   await host.init();
-  // ZCode holds this desktop-wide, including the idle interval between scheduled runs.
   let blocker: number | undefined;
   function keepAwake(enabled: boolean) {
     if (enabled && blocker === undefined) blocker = powerSaveBlocker.start("prevent-app-suspension");
@@ -305,7 +297,7 @@ async function launch(): Promise<void> {
     if (details.level === "error")
       errors.write("renderer.console", details.message, { file: details.sourceId, line: details.lineNumber });
   });
-  const showWidgetImageMenu = installImageContextMenu(window);
+  installImageContextMenu(window);
   ipcMain.on("zpi:error", (event, error: unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;
     if (!error || typeof error !== "object") return;
@@ -465,7 +457,7 @@ async function launch(): Promise<void> {
     event.preventDefault();
   });
   window.webContents.on("will-frame-navigate", (e) => {
-    if (!e.isMainFrame && e.url !== widgetUrl) e.preventDefault();
+    if (!e.isMainFrame) e.preventDefault();
   });
   window.webContents.on("will-redirect", (e) => e.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_, __, cb) => cb(false));
@@ -600,8 +592,6 @@ async function launch(): Promise<void> {
         openInEditor: 3,
         searchFiles: 2,
         getWorkspaceInfo: 1,
-        showWidgetImageMenu: 1,
-        readVisualization: 3,
         readFilePreview: 3,
         readWorkspaceDirectory: 3,
         workspaceGitStatus: 2,
@@ -632,7 +622,6 @@ async function launch(): Promise<void> {
         getSkillSettings: 0,
         readSkill: 1,
         setSkillEnabled: 2,
-        automations: 1,
         listProjects: 0,
         addProject: 1,
         removeProject: 1,
@@ -665,8 +654,6 @@ async function launch(): Promise<void> {
         abortRun: 1,
         retryModelRequest: 1,
         getSettings: 0,
-        getMemoryStatus: 1,
-        openMemoryFile: 3,
         updateShortcuts: 1,
         setShortcutCapture: 1,
         beginChatGPTLogin: 1,
@@ -971,12 +958,6 @@ async function launch(): Promise<void> {
         case "unwatchWorkspaceDirectory":
           directoryWatchers.unwatch(string(0));
           break;
-        case "showWidgetImageMenu":
-          showWidgetImageMenu(args[0]);
-          break;
-        case "readVisualization":
-          value = await host.readVisualization(string(0), string(1), string(2));
-          break;
         case "readFilePreview":
           value = await readFilePreview(host.workspaceInfo(string(0)).cwd, string(1), args[2]);
           break;
@@ -1136,20 +1117,6 @@ async function launch(): Promise<void> {
           break;
         }
 
-        case "automations":
-          value = host.automations.request(
-            object(0, [
-              "action",
-              "history",
-              "page",
-              "id",
-              "input",
-              "runId",
-              "replaceSchedule",
-              "run",
-            ]) as unknown as import("../shared/automations.ts").AutomationRequest,
-          );
-          break;
         case "listProjects":
           value = host.listProjects();
           break;
@@ -1382,15 +1349,6 @@ async function launch(): Promise<void> {
         case "getSettings":
           value = settings.get();
           break;
-        case "getMemoryStatus":
-          value = await host.plugins.getMemoryStatus(sessionContext());
-          break;
-        case "openMemoryFile": {
-          const result = await host.plugins.openMemoryFile(sessionContext(), string(1), string(2));
-          if (result.exists && args[2] === "edit") await openFile(result.path);
-          value = result;
-          break;
-        }
         case "beginChatGPTLogin": {
           const login = await chatgptAuth.begin(args[0] === null ? null : string(0));
           try {
@@ -1564,9 +1522,6 @@ async function launch(): Promise<void> {
   app.on("activate", showWindow);
   app.on("second-instance", showWindow);
   app.on("will-quit", () => shortcuts.dispose());
-  host.automations.start();
-  powerMonitor.on("resume", host.automations.tick);
-  app.once("will-quit", () => powerMonitor.removeListener("resume", host.automations.tick));
   await loadRenderer(window, rendererUrl);
   if (shortcutStartupError && !testMode && !ending)
     void dialog.showMessageBox(window, {

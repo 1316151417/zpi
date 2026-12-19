@@ -723,7 +723,6 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       "/中文读杠",
       "/tmp/missing",
       "$100",
-      // "missing" matches the bundled visualize description via fuzzy subsequence search.
       "$zzznomatchqvxyz",
       "$中文",
       "@zzznomatchqvxyz",
@@ -778,7 +777,7 @@ test("empty prefix suggestions allow Enter to send while matching suggestions st
       });
     // The built-in skill description contains "previews". An exact name must win.
     const skills = page.getByRole("listbox", { name: "技能", exact: true });
-    await expect(skills.getByRole("option").locator("strong")).toHaveText(["review", "visualize"]);
+    await expect(skills.getByRole("option").locator("strong")).toHaveText(["review"]);
     await expect(skills.getByRole("option", { name: /^review 用户/ })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -1235,7 +1234,6 @@ test("sidebar expansion, distinct composer entries and equal-width pane tabs", a
     ]);
     await expect(slash.locator('[role="option"] > strong').filter({ hasText: /^\$/ })).toHaveText([
       "$review",
-      "$visualize",
     ]);
     await expect(slash.getByRole("option", { name: /^Explore/ })).toBeVisible();
     await expect(slash.getByRole("option", { name: /^general-purpose/ })).toBeVisible();

@@ -12,7 +12,6 @@ export const mainBuild = {
     "packages/desktop/src/main/history-worker.ts",
   ],
   outDir: "packages/desktop/dist/main",
-  publicDir: "packages/builtin-plugins/assets",
   format: ["esm"],
   bundle: true,
   splitting: false,
@@ -31,7 +30,6 @@ export const mainBuild = {
     "yaml",
     "diff",
     "ignore",
-    "croner",
     "bmp-js",
   ],
   external: ["electron", "node-pty", "sharp"],
@@ -55,14 +53,4 @@ export const preloadBuild = {
   outExtension: () => ({ js: ".cjs" }),
   target: "node24",
   removeNodeProtocol: false,
-};
-
-export const visualizationBuild = {
-  entry: ["packages/desktop/src/visualization/runtime.ts"],
-  outDir: "packages/desktop/dist/visualization",
-  publicDir: "packages/desktop/src/visualization/assets",
-  format: ["iife"],
-  platform: "browser",
-  bundle: true,
-  target: "chrome120",
 };

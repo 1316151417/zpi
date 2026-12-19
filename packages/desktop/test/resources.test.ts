@@ -65,10 +65,7 @@ test("session resources remain bound to the project root after bash changes dire
     expect(prompt).not.toContain("NESTED POLICY");
     expect(prompt).not.toContain("<name>nested-only</name>");
   }
-  expect((await f.host.listSessionSkills(f.session.id)).skills.map((s) => s.name)).toEqual([
-    "root-only",
-    "visualize",
-  ]);
+  expect((await f.host.listSessionSkills(f.session.id)).skills.map((s) => s.name)).toEqual(["root-only"]);
   expect(f.host.workspaceInfo(f.session.id).cwd).toBe(project.path);
 });
 
@@ -95,8 +92,6 @@ test("desktop link instructions reach new runs and restored custom sessions", as
   ]) {
     const f = await fixture(undefined, template);
     f.settings.setPluginEnabled("zpi.collaboration", false);
-    f.settings.setPluginEnabled("zpi.memory", false);
-    f.settings.setPluginEnabled("zpi.visualize", false);
     const assertLinks = (prompt: string) => {
       expect(prompt).toContain("Return web URLs as Markdown links");
       expect(prompt).toContain("return local file references as Markdown links");
@@ -171,9 +166,7 @@ test("prompt snapshots survive live skill settings and restart", async () => {
   expect(JSON.stringify(f.server.requests[0])).toContain("PROJECT POLICY");
   const path = (await f.host.getSkillSettings()).skills[0].path;
   await f.host.setSkillEnabled(path, false);
-  expect((await f.host.listSessionSkills(configured.id)).skills.map((skill) => skill.name)).toEqual([
-    "visualize",
-  ]);
+  expect((await f.host.listSessionSkills(configured.id)).skills).toEqual([]);
   await run(f, "$review task");
   expect(JSON.stringify(f.server.requests[1])).toContain("MY RULE");
   expect(JSON.stringify(f.server.requests[1])).not.toContain("BODY");
@@ -181,9 +174,7 @@ test("prompt snapshots survive live skill settings and restart", async () => {
     expect.objectContaining({ role: "user", content: "$review task" }),
   );
   f.session = await f.host.createSession(null, { cwd: f.workspace });
-  expect((await f.host.listSessionSkills(f.session.id)).skills.map((skill) => skill.name)).toEqual([
-    "visualize",
-  ]);
+  expect((await f.host.listSessionSkills(f.session.id)).skills).toEqual([]);
   const linked = `${buildMentionMarkdown("$review", path)} task`;
   await run(f, linked);
   expect(f.host.getSessionSnapshot(f.session.id).session.draft).toBe(false);
@@ -191,7 +182,6 @@ test("prompt snapshots survive live skill settings and restart", async () => {
     expect.objectContaining({ role: "user", content: linked }),
   );
   expect(JSON.stringify(f.server.requests[2])).toContain("MY RULE");
-  expect(JSON.stringify(f.server.requests[2])).toContain("<name>visualize</name>");
   expect(JSON.stringify(f.server.requests[2])).not.toContain("<name>review</name>");
   expect(JSON.stringify(f.server.requests[2])).not.toContain("BODY");
   f.session = original;
@@ -215,18 +205,5 @@ test("prompt snapshots survive live skill settings and restart", async () => {
   );
   expect(
     (f.server.requests[0].tools as { function: { name: string } }[]).map((t) => t.function.name),
-  ).toEqual([
-    "read",
-    "bash",
-    "edit",
-    "write",
-    "AskUserQuestion",
-    "Agent",
-    "SendMessage",
-    "TaskStop",
-    "CronCreate",
-    "CronList",
-    "CronUpdate",
-    "CronDelete",
-  ]);
+  ).toEqual(["read", "bash", "edit", "write", "AskUserQuestion", "Agent", "SendMessage", "TaskStop"]);
 });

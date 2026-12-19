@@ -23,7 +23,6 @@ export { ToolFilePreview } from "./components/ToolBlock.tsx";
 export { toolFile } from "./components/tool-presentation.ts";
 export { useSelectionStableValue } from "./components/use-selection-stable-value.ts";
 export { useTextFind } from "./components/use-text-find.ts";
-export type { VisualizationAction, VisualizationServices } from "./components/VisualizationCards.tsx";
 export { isNavigableRun } from "./conversation-run-partition.ts";
 export type { ConversationSelection } from "./conversation-selections.ts";
 export {

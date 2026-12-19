@@ -57,8 +57,6 @@ ipcRenderer.on("zpi:prepare-quit", async (_event, request: number) => {
   }
 });
 const bridge: DesktopBridge = {
-  getMemoryStatus: (id) => call("getMemoryStatus", id),
-  openMemoryFile: (id, scope, action) => call("openMemoryFile", id, scope, action),
   setSessionUnread: (id) => call("setSessionUnread", id),
   listSubagents: (id) => call("listSubagents", id),
   saveSubagent: (input) => call("saveSubagent", input),
@@ -146,8 +144,6 @@ const bridge: DesktopBridge = {
   checkPreviewFiles: (id, paths) => call("checkPreviewFiles", id, paths),
   readPreviewRange: (id, path, offset, length, version) =>
     call("readPreviewRange", id, path, offset, length, version),
-  showWidgetImageMenu: (png) => call("showWidgetImageMenu", png),
-  readVisualization: (id, runId, path) => call("readVisualization", id, runId, path),
   readFilePreview: (id, path, location) => call("readFilePreview", id, path, location),
   readWorkspaceDirectory: (id, path, root) => call("readWorkspaceDirectory", id, path, root),
   workspaceGitStatus: (id, root) => call("workspaceGitStatus", id, root),
@@ -195,7 +191,6 @@ const bridge: DesktopBridge = {
   getSkillSettings: () => call("getSkillSettings"),
   readSkill: (path) => call("readSkill", path),
   setSkillEnabled: (path, enabled) => call("setSkillEnabled", path, enabled),
-  automations: (request) => call("automations", request),
   listProjects: () => call("listProjects"),
   addProject: (sessionId) => call("addProject", sessionId),
   removeProject: (id) => call("removeProject", id),

@@ -138,6 +138,7 @@ async function managedWorktreeLocation(worktree: ManagedWorktree, root: string) 
       if (!field) throw new Error("storage: 无法确认 Git 工作树归属");
       return {
         path: field.slice("worktree ".length),
+        head: fields.find((value) => value.startsWith("HEAD "))?.slice("HEAD ".length),
         branch: fields.find((value) => value.startsWith("branch "))?.slice("branch ".length),
       };
     });
@@ -150,6 +151,7 @@ async function managedWorktreeLocation(worktree: ManagedWorktree, root: string) 
     path,
     expected,
     registered: position > 0,
+    registration: entries[position],
     archiveRef: `refs/zpi/archived-worktrees/${worktree.id}`,
     branchOwners: new Map(
       entries.flatMap((entry, index) => (entry.branch ? [[entry.branch, canonicalPaths[index]]] : [])),
@@ -236,15 +238,23 @@ async function fileVersion(path: string) {
   }
 }
 
-export async function checkWorktreeArchive(worktree: ManagedWorktree, root: string, confirmation?: string) {
+export async function checkWorktreeArchive(
+  worktree: ManagedWorktree,
+  root: string,
+  confirmation?: string,
+  allowMissing = false,
+) {
   const location = await managedWorktreeLocation(worktree, root);
   const exists = await presentDirectory(location.path);
   if (!exists) {
-    if (location.registered) throw new Error("storage: 工作树目录已丢失，Git 注册仍存在，请先修复工作树");
-    const head = await archivedRefHead(location.repository, location.archiveRef);
-    if (!head || (await git(location.repository, ["rev-parse", "--verify", `${head}^{commit}`])) !== head)
-      throw new Error("storage: 工作树目录与有效恢复引用均已丢失，无法安全归档");
-    return { location, head, exists, branch: undefined, discard: false };
+    if (location.registered && !allowMissing)
+      throw new Error("storage: 工作树目录已丢失，Git 注册仍存在，请先修复工作树");
+    const head =
+      location.registration?.head ?? (await archivedRefHead(location.repository, location.archiveRef));
+    if (!head && !allowMissing) throw new Error("storage: 工作树目录与有效恢复引用均已丢失，无法安全归档");
+    if (head && (await git(location.repository, ["rev-parse", "--verify", `${head}^{commit}`])) !== head)
+      throw new Error("storage: 工作树恢复提交不可用");
+    return { location, head, exists, branch: location.registration?.branch, discard: false };
   }
   if (!location.registered) throw new Error("storage: 工作树未在原项目中注册，无法安全清理");
   const head = await verifyWorktree(location.repository, location.path, location.expected);
@@ -288,13 +298,21 @@ export async function removeWorktree(
   root: string,
   onRemove?: (head: string, branch?: string) => void,
   confirmation?: string,
+  allowMissing = false,
 ): Promise<void> {
-  const { location, exists, head, branch } = await checkWorktreeArchive(worktree, root, confirmation);
+  const { location, exists, head, branch } = await checkWorktreeArchive(
+    worktree,
+    root,
+    confirmation,
+    allowMissing,
+  );
+  if (!head) return;
   if (!exists) {
-    // 重试不能只报告目录已清理；调用者仍须持久化可重建的提交，避免恢复时只有归档标志。
-    onRemove?.(head);
     await mkdir(location.directory, { recursive: true });
-    return;
+    if (!location.registered) {
+      onRemove?.(head);
+      return;
+    }
   }
   onRemove?.(head, branch);
   const previous = await archivedRefHead(location.repository, location.archiveRef);
@@ -304,9 +322,9 @@ export async function removeWorktree(
   try {
     // Persisting recovery metadata and updating the ref can take time. Never force-remove
     // a checkout based solely on the review that preceded those writes.
-    const current = await checkWorktreeArchive(worktree, root, confirmation);
+    const current = await checkWorktreeArchive(worktree, root, confirmation, allowMissing);
     if (
-      !current.exists ||
+      current.exists !== exists ||
       current.location.expected !== location.expected ||
       current.location.repository !== location.repository ||
       current.head !== head ||

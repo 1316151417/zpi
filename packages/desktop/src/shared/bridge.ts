@@ -1,6 +1,5 @@
 import type { Model, ModelCompat, ModelDiscoveryResult, ProviderApi, ProviderPresetId } from "@zpi-dev/ai";
 import type { SaveSubagentInput, SubagentCatalog } from "@zpi-dev/builtin-plugins/collaboration/types";
-import type { MemoryStatus } from "@zpi-dev/builtin-plugins/memory/types";
 import type { CombinedSelection } from "@zpi-dev/builtin-plugins/types";
 import type { Attachment, DiscoveredSkill, SkillList } from "@zpi-dev/coding-agent";
 import type {
@@ -334,12 +333,6 @@ export interface DesktopBridge {
     suggestedName: string,
   ): Promise<Result<{ canceled: boolean; path?: string }>>;
   getInstalledEditors(): Promise<Result<EditorInfo[]>>;
-  getMemoryStatus(sessionId: string | null): Promise<Result<MemoryStatus>>;
-  openMemoryFile(
-    sessionId: string | null,
-    scope: "user" | "project",
-    action: "view" | "edit",
-  ): Promise<Result<{ path: string; content: string; exists: boolean }>>;
   openInEditor(sessionId: string, path: string, editorId: string): Promise<Result<void>>;
   fileAction(
     sessionId: string,
@@ -369,8 +362,6 @@ export interface DesktopBridge {
     length: number,
     version?: string,
   ): Promise<Result<Uint8Array>>;
-  showWidgetImageMenu(png: Uint8Array): Promise<Result<void>>;
-  readVisualization(sessionId: string, runId: string, path: string): Promise<Result<string>>;
   readFilePreview(sessionId: string, path: string, location?: FileLocation): Promise<Result<FilePreview>>;
   readWorkspaceDirectory(
     sessionId: string,
@@ -411,9 +402,6 @@ export interface DesktopBridge {
   getSkillSettings(): Promise<Result<SkillSettings>>;
   readSkill(path: string): Promise<Result<string>>;
   setSkillEnabled(path: string, enabled: boolean): Promise<Result<PublicSettings>>;
-  automations(
-    request: import("./automations.ts").AutomationRequest,
-  ): Promise<Result<import("./automations.ts").AutomationSnapshot>>;
   listProjects(): Promise<Result<ProjectRecord[]>>;
   addProject(sessionId: string | null): Promise<Result<ProjectRecord | null>>;
   removeProject(id: string): Promise<Result<void>>;
@@ -499,8 +487,6 @@ export interface DesktopBridge {
   onEvents(listener: (events: readonly DesktopEventEnvelope[]) => void): () => void;
 }
 export const methods = [
-  "getMemoryStatus",
-  "openMemoryFile",
   "setSessionUnread",
   "listSubagents",
   "saveSubagent",
@@ -554,8 +540,6 @@ export const methods = [
   "openInEditor",
   "searchFiles",
   "getWorkspaceInfo",
-  "showWidgetImageMenu",
-  "readVisualization",
   "readFilePreview",
   "readWorkspaceDirectory",
   "workspaceGitStatus",
@@ -578,7 +562,6 @@ export const methods = [
   "getSkillSettings",
   "readSkill",
   "setSkillEnabled",
-  "automations",
   "listProjects",
   "addProject",
   "removeProject",

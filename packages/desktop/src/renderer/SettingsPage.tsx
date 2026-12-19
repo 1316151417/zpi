@@ -18,7 +18,6 @@ import {
   ArrowLeft,
   Bot,
   Braces,
-  Brain,
   ChevronRight,
   Globe,
   Info,
@@ -41,7 +40,6 @@ import { ArchivedTasks } from "./ArchivedTasks.tsx";
 import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
 import { CommandSettings } from "./CommandSettings.tsx";
 import { HooksSettings } from "./HooksSettings.tsx";
-import { MemorySettings } from "./MemorySettings.tsx";
 import { draftModel, ModelConfigDialog, type ModelDraft, serializeModel } from "./ModelConfigDialog.tsx";
 import { PluginSettings } from "./PluginSettings.tsx";
 import { ProviderApiFormatSelect } from "./ProviderApiFormatSelect.tsx";
@@ -66,7 +64,6 @@ const sections = [
   ["shortcuts", "快捷键", Keyboard],
   ["models", "模型", Braces],
   ["webSearch", "联网搜索", Globe],
-  ["memory", "记忆", Brain],
   ["subagents", "子智能体", Bot],
   ["plugins", "插件", Package],
   ["skills", "技能", Puzzle],
@@ -540,8 +537,6 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                   </div>
                 ) : tab === "webSearch" ? (
                   <WebSearchSettings />
-                ) : tab === "memory" ? (
-                  <MemorySettings />
                 ) : tab === "subagents" ? (
                   <SubagentSettings />
                 ) : tab === "plugins" ? (

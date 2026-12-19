@@ -70,7 +70,7 @@ test("base configuration, custom additions, tool guidance and environment have i
 });
 
 test("SDK appends only changed plugin blocks, scopes names, withdraws missing blocks and preserves the wire prefix", async () => {
-  let blocks: Record<string, string> = { agents: "AGENTS_ONE", memory: "MEMORY_ONE" };
+  let blocks: Record<string, string> = { agents: "AGENTS_ONE", policy: "POLICY_ONE" };
   const plugins: SessionPlugin[] = [
     {
       id: "inventory",
@@ -93,9 +93,9 @@ test("SDK appends only changed plugin blocks, scopes names, withdraws missing bl
   const second = f.server.requests[1].messages as unknown[];
   expect((f.server.requests[2].messages as unknown[]).slice(0, second.length)).toEqual(second);
   blocks = { agents: "AGENTS_TWO" };
-  await f.session.prompt("withdraw memory");
-  expect(updates(f.manager).at(-1)?.sections).toEqual({ [key("inventory", "memory")]: null });
-  expect(f.session.systemPrompt).not.toContain("MEMORY_ONE");
+  await f.session.prompt("withdraw policy");
+  expect(updates(f.manager).at(-1)?.sections).toEqual({ [key("inventory", "policy")]: null });
+  expect(f.session.systemPrompt).not.toContain("POLICY_ONE");
   expect(f.session.systemPrompt).toContain("OTHER_OWNER");
   const afterWithdrawal = updates(f.manager).length;
   await f.session.prompt("still withdrawn");
@@ -119,7 +119,7 @@ test("SDK appends only changed plugin blocks, scopes names, withdraws missing bl
     expect(reopened.session.messages.findLast((message) => message.role === "system")).toMatchObject({
       sections: { [JSON.stringify(["plugin", "inventory"])]: null, [key("inventory", "agents")]: null },
     });
-    expect(reopened.session.systemPrompt).not.toMatch(/STATIC_PLUGIN_RULE|AGENTS_TWO|MEMORY_ONE/);
+    expect(reopened.session.systemPrompt).not.toMatch(/STATIC_PLUGIN_RULE|AGENTS_TWO|POLICY_ONE/);
     expect(reopened.session.systemPrompt).toContain("OTHER_OWNER");
   } finally {
     reopened.session.dispose();
@@ -129,9 +129,9 @@ test("SDK appends only changed plugin blocks, scopes names, withdraws missing bl
 test("resume keeps prepared plugin state until existing prompt hooks refresh it, without spurious withdrawals", async () => {
   let prepared = false;
   const plugin: SessionPlugin = {
-    id: "prepared-memory",
+    id: "prepared-policy",
     version: "1",
-    contextInstructions: (): Record<string, string> => (prepared ? { memory: "KNOWN_MEMORY" } : {}),
+    contextInstructions: (): Record<string, string> => (prepared ? { policy: "KNOWN_POLICY" } : {}),
     hooks: [
       {
         event: "UserPromptSubmit",
@@ -158,11 +158,11 @@ test("resume keeps prepared plugin state until existing prompt hooks refresh it,
     plugins: [plugin],
   });
   try {
-    expect(session.systemPrompt).toContain("KNOWN_MEMORY");
+    expect(session.systemPrompt).toContain("KNOWN_POLICY");
     expect(updates(manager)).toHaveLength(count);
     await session.prompt("resume");
     expect(updates(manager)).toHaveLength(count);
-    expect(session.systemPrompt).toContain("KNOWN_MEMORY");
+    expect(session.systemPrompt).toContain("KNOWN_POLICY");
   } finally {
     session.dispose();
   }
@@ -237,19 +237,19 @@ test("resume, historical forks and repeated compactions retain current blocks an
     sections: { "zpi.base": "BASE_RULES", "external.note": "EXTERNAL_NOTE" },
     timestamp: 0,
   });
-  const initial = { "zpi.base": "BASE_RULES", "zpi.agents": "AGENT_ONE", "zpi.memory": "MEMORY_OLD" };
+  const initial = { "zpi.base": "BASE_RULES", "zpi.agents": "AGENT_ONE", "zpi.policy": "POLICY_OLD" };
   appendUpdate(manager, initial);
   const kept = manager.appendMessage({ role: "user", content: "retained", timestamp: 1 });
   const historical = manager.getEntries();
   const current = { "zpi.base": "BASE_RULES", "zpi.agents": "AGENT_TWO" };
   appendUpdate(manager, current);
-  manager.appendCompaction("Old memory and agent references in the summary are historical.", kept);
+  manager.appendCompaction("Old policy and agent references in the summary are historical.", kept);
   const projected = manager.buildSessionContext().messages;
   expect(projected[0]).toMatchObject({
     content: "BASE",
     sections: { "zpi.base": "BASE_RULES", "external.note": "EXTERNAL_NOTE" },
   });
-  expect(projected.at(-1)).toMatchObject({ sections: { "zpi.agents": "AGENT_TWO", "zpi.memory": null } });
+  expect(projected.at(-1)).toMatchObject({ sections: { "zpi.agents": "AGENT_TWO", "zpi.policy": null } });
   expect(contentText(projected[1].content)).toContain("Summary of earlier conversation");
   expect(contextUpdate(projected, current)).toBeUndefined();
   const file = manager.getSessionFile();
@@ -260,13 +260,13 @@ test("resume, historical forks and repeated compactions retain current blocks an
   const fork = SessionManager.create(cwd, join(cwd, "sessions"));
   fork.replaceEntries(historical);
   const forkUpdate = appendUpdate(fork, current);
-  expect(forkUpdate.sections).toEqual({ "zpi.agents": "AGENT_TWO", "zpi.memory": null });
+  expect(forkUpdate.sections).toEqual({ "zpi.agents": "AGENT_TWO", "zpi.policy": null });
   const boundary = restored.appendMessage({ role: "user", content: "next", timestamp: 2 });
   appendUpdate(restored, { "zpi.base": "BASE_RULES" });
   restored.appendCompaction("second summary", boundary);
   const after = restored.buildSessionContext().messages;
   expect(getCurrentSystemPrompt(after)).toBe("BASE\n\nBASE_RULES\n\nEXTERNAL_NOTE");
-  expect(after.at(-1)).toMatchObject({ sections: { "zpi.agents": null, "zpi.memory": null } });
+  expect(after.at(-1)).toMatchObject({ sections: { "zpi.agents": null, "zpi.policy": null } });
   expect(contextUpdate(after, { "zpi.base": "BASE_RULES" })).toBeUndefined();
   expect(getCurrentSystemPrompt(fork.buildSessionContext().messages)).toContain("AGENT_TWO");
 });

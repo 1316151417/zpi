@@ -39,20 +39,9 @@ function upgradeCollaborationSnapshot(plugin: PluginSnapshot, agents?: SubagentS
   }
 }
 
-function legacyMemoryMode(options: unknown) {
-  if (!isJsonObject(options) || Object.keys(options).length !== 1) return;
-  const mode = options.mode;
-  if (mode === "short" || mode === "long" || mode === "off") return mode;
-}
-
 export function upgradePluginSettings(settings?: typeof defaultPluginSettings): void {
   if (!settings) return;
-  const { memory, collaboration } = desktopPluginIds;
-  const mode = legacyMemoryMode(settings.options?.[memory]);
-  if (mode) {
-    if (mode !== "short") settings.enabled[memory] = false;
-    delete settings.options[memory];
-  }
+  const { collaboration } = desktopPluginIds;
   if (hasLegacyCollaborationPreset(settings.options?.[collaboration])) delete settings.options[collaboration];
 }
 
@@ -63,23 +52,6 @@ export function upgradeSessionPlugins(config: PluginConfiguration & { resources?
     if (identities.has(plugin.id)) throw new Error("Duplicate session plugin");
     identities.add(plugin.id);
     upgradeCollaborationSnapshot(plugin, config.resources?.builtin?.agents);
-    if (
-      plugin.id !== desktopPluginIds.memory ||
-      plugin.runtime !== "desktop.memory" ||
-      plugin.version !== "1"
-    )
-      continue;
-    const mode = legacyMemoryMode(plugin.options);
-    if (mode === "short") {
-      plugin.version = "2";
-      delete plugin.options;
-    } else if (mode || !Object.keys(plugin.options ?? {}).length) {
-      // Version 1 could freeze generated memory in a task or its children.
-      config.plugins = config.plugins.filter((entry) => entry !== plugin);
-      delete config.memoryInstructions;
-      if (isJsonObject(config.resources?.builtin))
-        config.resources.builtin.memory = { instructions: [], diagnostics: [] };
-    }
   }
 }
 

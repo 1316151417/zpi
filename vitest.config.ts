@@ -18,7 +18,6 @@ const domTests = [
   "packages/ui/test/notice.test.ts",
   "packages/desktop/test/web-settings-actions.test.ts",
   "packages/desktop/test/provider-settings-dom.test.ts",
-  "packages/desktop/test/memory-settings-dom.test.ts",
   "packages/desktop/test/auto-archive-settings-dom.test.ts",
   "packages/desktop/test/workspace-editor-dom.test.ts",
   "packages/desktop/test/subagent-settings-dom.test.ts",

@@ -24,16 +24,12 @@ export interface PluginContext {
 }
 export interface BuiltinPluginBindings {
   external?: { validate(snapshot: PluginSnapshot): void; bind(snapshot: PluginSnapshot): SessionPlugin };
-  memory: {
-    instructions(sessionId: string): string[];
-  };
   titles: { fallback(sessionId: string, prompt: string): void; start(sessionId: string): void };
   notifications: {
     send(sessionId: string, input: Extract<HookInput, { event: "Notification" }>): void;
   };
   questionTool(sessionId: string): ToolDefinition;
   webTools(): ToolDefinition[];
-  visualizationDirectory?(sessionId: string): string;
   background: {
     tool(sessionId: string, cwd: string, child: boolean): ToolDefinition;
     taskBackend(): TaskBackend;
@@ -125,13 +121,6 @@ export function resolveBuiltinPlugins(
     "desktop.coordinator": (snapshot) => ({
       plugin: { ...snapshot, tools: ports.collaboration.childTools(context.sessionId) },
     }),
-    "desktop.memory": (snapshot) => ({
-      plugin: {
-        ...snapshot,
-        contextInstructions: (): Record<string, string> =>
-          context.preview ? {} : { memory: ports.memory.instructions(context.sessionId).join("\n\n") },
-      },
-    }),
     "desktop.session-title": (snapshot) => ({
       plugin: {
         ...snapshot,
@@ -157,12 +146,6 @@ export function resolveBuiltinPlugins(
     }),
   };
   const resolved = snapshots.map((snapshot): RuntimeContribution => {
-    if (snapshot.id === desktopPluginIds.visualization && ports.visualizationDirectory && !context.preview) {
-      const directory = ports.visualizationDirectory(context.sessionId);
-      const output = `For inline visuals, follow the visualize skill. Use write to save each HTML fragment in this session's visualization directory. In your final answer, put ::visualize{"path":"<absolute-path>"} on its own line where the visual belongs.
-Visualization directory: ${JSON.stringify(directory)}`;
-      return { plugin: { ...snapshot, contextInstructions: () => ({ output }) } };
-    }
     if (!snapshot.runtime) return { plugin: snapshot };
     if (!runtimes[snapshot.runtime] && ports.external) return { plugin: ports.external.bind(snapshot) };
     return runtimes[snapshot.runtime](snapshot);
@@ -187,7 +170,6 @@ export function pluginsForSubagent(plugins: readonly PluginSnapshot[]): PluginSn
           desktopPluginIds.coordinator,
           desktopPluginIds.title,
           desktopPluginIds.notifications,
-          desktopPluginIds.visualization,
         ].includes(plugin.id as typeof desktopPluginIds.collaboration),
     ),
     coordinatorManifest,

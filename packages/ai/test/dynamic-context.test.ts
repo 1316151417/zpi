@@ -42,7 +42,7 @@ it.each(models)("preserves ordered context updates in the final $api request ($c
     {
       role: "system",
       content: "",
-      sections: { agents: "OLD_AGENTS", memory: "UNCHANGED_MEMORY" },
+      sections: { agents: "OLD_AGENTS", policy: "UNCHANGED_POLICY" },
       timestamp: 1,
     },
     { role: "user", content: "FIRST_INPUT", timestamp: 2 },
@@ -52,7 +52,7 @@ it.each(models)("preserves ordered context updates in the final $api request ($c
   const second = await capture(model, [
     ...initial,
     reply,
-    { role: "system", content: "", sections: { agents: "NEW_AGENTS", memory: null }, timestamp: 3 },
+    { role: "system", content: "", sections: { agents: "NEW_AGENTS", policy: null }, timestamp: 3 },
     { role: "user", content: "SECOND_INPUT", timestamp: 4 },
   ]);
   const firstRows = (first.messages ?? first.input) as JsonObject[];
@@ -67,7 +67,7 @@ it.each(models)("preserves ordered context updates in the final $api request ($c
   assert(update);
   expect(JSON.stringify(update)).toContain("replaces all earlier versions");
   expect(JSON.stringify(update)).toContain("is withdrawn");
-  expect(JSON.stringify(update)).not.toContain("UNCHANGED_MEMORY");
+  expect(JSON.stringify(update)).not.toContain("UNCHANGED_POLICY");
   expect(JSON.stringify(first.system ?? first.instructions ?? firstRows[0])).not.toContain("OLD_AGENTS");
   expect(update.role).toBe(
     model.api === "openai-responses" || model.compat?.supportsDeveloperRole

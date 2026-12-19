@@ -1,13 +1,6 @@
 import type { ImageContent, Model } from "@zpi-dev/ai";
-import type {
-  AgentSession,
-  ModelRuntime,
-  PluginSkill,
-  PluginSnapshot,
-  TranscriptStore,
-} from "@zpi-dev/coding-agent";
+import type { AgentSession, ModelRuntime, PluginSnapshot, TranscriptStore } from "@zpi-dev/coding-agent";
 import type { SubagentProfile } from "./collaboration/types.ts";
-import type { MemoryInheritance } from "./memory/types.ts";
 import type {
   BackgroundTask,
   CombinedSelection,
@@ -29,7 +22,7 @@ export interface PluginSessionRecord {
   archivedAt?: number | null;
   title: string;
 }
-export interface PluginConfiguration extends MemoryInheritance {
+export interface PluginConfiguration {
   plugins: PluginSnapshot[];
   subagentProfile?: SubagentProfile;
   subagentInstructions?: string[];
@@ -69,11 +62,6 @@ export interface PluginRuntimeState {
 /** Host adapters expose platform services; plugin scheduling and policy live in this package. */
 export interface BuiltinPluginPorts {
   directory: string;
-  visualization?: {
-    skill: PluginSkill;
-    directory(id: string): string;
-  };
-  homeDirectory: string;
   storage: PluginStorage & {
     deliveredInputIds?(id: string, ids: string[]): string[];
     taskRuntime?(id: string): (PluginRuntimeState & { taskId: string })[];
@@ -101,9 +89,6 @@ export interface BuiltinPluginPorts {
   models: {
     valid(selection: CombinedSelection): boolean;
     selection(id: string | null): CombinedSelection | null;
-  };
-  files: {
-    preview(id: string | null, path: string): Promise<{ kind: string; text?: string }>;
   };
   credentials(name: "webSearch"): string;
   fetch?: typeof fetch;

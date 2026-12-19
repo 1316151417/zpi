@@ -106,7 +106,6 @@ test("skill settings, file changes and compaction use the live runtime", async (
       "快捷键",
       "模型",
       "联网搜索",
-      "记忆",
       "子智能体",
       "插件",
       "技能",
@@ -120,24 +119,14 @@ test("skill settings, file changes and compaction use the live runtime", async (
     );
     await page.getByRole("button", { name: "插件", exact: true }).click();
     const capabilitySwitches = page.locator(".capability-settings input[type=checkbox]");
-    await expect(capabilitySwitches).toHaveCount(14);
-    await expect(page.getByRole("checkbox", { name: "交互式可视化", exact: true })).toBeChecked();
+    await expect(capabilitySwitches).toHaveCount(12);
     await expect(page.getByRole("checkbox", { name: "工具-提问自动继续", exact: true })).toHaveCount(0);
     for (const toggle of await capabilitySwitches.all()) await expect(toggle).toBeChecked();
     await page.screenshot({ path: "test-results/desktop-settings-capabilities.png" });
     await page.getByRole("button", { name: "技能", exact: true }).click();
-    const visualization = page.getByRole("region", { name: "交互式可视化插件技能" });
-    await expect(visualization.getByRole("heading")).toHaveText("交互式可视化 1");
-    await expect(visualization.getByRole("checkbox")).toHaveCount(0);
     await expect(page.locator(".resource-group-heading h2").first()).toHaveText("已安装 1");
     await expect(page.locator(".skill-resource-list").first()).toHaveCSS("border-top-width", "0px");
     await expect(page.locator(".skill-resource-row").first()).toHaveCSS("padding-top", "12px");
-    await visualization.getByRole("button", { name: /^visualize plugin/ }).click();
-    const detail = page.getByRole("dialog", { name: "visualize", exact: true });
-    await expect(detail).toContainText("插件 · 交互式可视化");
-    await expect(detail.locator("pre")).toContainText("name: visualize");
-    await detail.getByLabel("关闭技能详情").click();
-    await expect(detail).toHaveCount(0);
     await expect(page.getByRole("checkbox", { name: "启用技能 review user" })).toBeChecked();
     await page.getByRole("checkbox", { name: "启用技能 review user" }).click();
     await expect(page.getByRole("checkbox", { name: "启用技能 review user" })).not.toBeChecked();
@@ -151,8 +140,6 @@ test("skill settings, file changes and compaction use the live runtime", async (
     await page.getByLabel("关闭设置").click();
     await page.getByLabel("消息", { exact: true }).fill("$");
     await expect(page.getByRole("option", { name: /^review/ })).toHaveCount(0);
-    await expect(page.getByRole("listbox", { name: "技能", exact: true }).getByRole("option")).toHaveCount(1);
-    await expect(page.getByRole("option", { name: /^visualize 插件 · / })).toBeVisible();
     await page.getByLabel("消息", { exact: true }).press("Escape");
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "技能", exact: true }).click();
@@ -207,7 +194,6 @@ test("skill settings, file changes and compaction use the live runtime", async (
     expect(wire).toContain("all answers, conclusions, and deliverables");
     expect(wire).toContain("Return web URLs as Markdown links");
     expect(wire).toContain("return local file references as Markdown links");
-    expect(wire).toContain("<name>visualize</name>");
     expect(wire).not.toContain("<name>review</name>");
     expect(JSON.stringify(server.requests[0].messages)).toContain("image_url");
     await expect(page.locator(".composer .image-chip")).toHaveCount(0);

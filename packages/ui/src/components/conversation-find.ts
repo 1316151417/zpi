@@ -4,7 +4,7 @@ import type { FindTarget } from "../find.ts";
 import type { LinkContext } from "../link-target.ts";
 import type { RunView } from "../types.ts";
 import { createMarkdownFindText } from "./markdown-find.ts";
-import { replyPartKey, replyPresentation } from "./process-presentation.ts";
+import { replyPresentation } from "./process-presentation.ts";
 import { messageReferences } from "./Reference.tsx";
 
 const emptyTargets: readonly FindTarget[] = [];
@@ -13,7 +13,6 @@ export function createConversationFindIndex(
   workspace: LinkContext | undefined,
   commandNames: readonly string[],
   agentNames: readonly string[],
-  visualizations = false,
 ) {
   let markdown: ReturnType<typeof createMarkdownFindText> | undefined;
   const cache = new WeakMap<RunView, readonly FindTarget[]>();
@@ -53,7 +52,7 @@ export function createConversationFindIndex(
           runId: run.runId,
         });
       }
-      const { reply, placement } = replyPresentation(run, visualizations);
+      const reply = replyPresentation(run);
       const add = (key: string, source: string) => {
         let text: string | undefined;
         if (run.status !== "running") {
@@ -70,11 +69,8 @@ export function createConversationFindIndex(
       const answerKey = `${run.runId}:answer`;
       for (const block of run.orderedBlocks) {
         if (block.type !== "text") continue;
-        if (block === reply && placement) continue;
         add(block === reply ? answerKey : block.id, block.text);
       }
-      for (const part of placement?.parts ?? [])
-        if (part.kind === "text") add(replyPartKey(answerKey, part.index), part.text);
     }
     cache.set(run, targets);
     return targets;
@@ -85,7 +81,6 @@ export function createConversationFindIndex(
 /** Index saved history in short tasks; cancelling a query/session never finishes the old queue. */
 export function useConversationFindTargets({
   runs,
-  visualizations = false,
   active,
   sessionId,
   workspace,
@@ -93,7 +88,6 @@ export function useConversationFindTargets({
   agentNames,
 }: {
   runs: RunView[];
-  visualizations?: boolean;
   active: boolean;
   sessionId: string;
   workspace?: LinkContext;
@@ -103,8 +97,8 @@ export function useConversationFindTargets({
   const commands = JSON.stringify(commandNames),
     agents = JSON.stringify(agentNames);
   const index = useMemo(
-    () => createConversationFindIndex(workspace, JSON.parse(commands), JSON.parse(agents), visualizations),
-    [sessionId, workspace?.cwd, workspace?.home, workspace?.documentPath, commands, agents, visualizations],
+    () => createConversationFindIndex(workspace, JSON.parse(commands), JSON.parse(agents)),
+    [sessionId, workspace?.cwd, workspace?.home, workspace?.documentPath, commands, agents],
   );
   const [state, setState] = useState<{ sessionId: string; index: typeof index; targets: FindTarget[] }>();
   useEffect(() => {

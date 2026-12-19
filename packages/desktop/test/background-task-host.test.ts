@@ -45,18 +45,7 @@ test("desktop Bash and shared controls work with subagents disabled; services ou
   const names = (f.server.requests[0].tools as { function: { name: string } }[]).map(
     (tool) => tool.function.name,
   );
-  expect(names).toEqual([
-    "read",
-    "bash",
-    "edit",
-    "write",
-    "AskUserQuestion",
-    "TaskStop",
-    "CronCreate",
-    "CronList",
-    "CronUpdate",
-    "CronDelete",
-  ]);
+  expect(names).toEqual(["read", "bash", "edit", "write", "AskUserQuestion", "TaskStop"]);
   const controls = new TaskControls([f.host.plugins.background.taskBackend()]).tools(f.session.id);
   const session = f.host.sessions.get(f.session.id);
   if (!session) throw new Error("Missing agent session");

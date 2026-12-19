@@ -1,12 +1,7 @@
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isJsonObject } from "@zpi-dev/ai";
-import {
-  type AgentSessionEvent,
-  type PluginSnapshot,
-  type ResourceLoader,
-  withPluginResources,
-} from "@zpi-dev/coding-agent";
+import type { AgentSessionEvent, PluginSnapshot, ResourceLoader } from "@zpi-dev/coding-agent";
 import {
   type BuiltinPluginBindings,
   collaborationEnabled,
@@ -21,9 +16,6 @@ import { SubagentProfiles } from "./collaboration/profiles.ts";
 import { SubagentPlugin } from "./collaboration/runtime.ts";
 import { type SubagentProfile, type SubagentSummary, summarizeSubagent } from "./collaboration/types.ts";
 import { desktopPluginIds, enabledBuiltinPlugins } from "./index.ts";
-import { MemoryPolicy } from "./memory/policy.ts";
-import { readShortMemory } from "./memory/short-memory.ts";
-import type { MemoryStatus, SessionMemorySnapshot } from "./memory/types.ts";
 import { NotificationsPlugin } from "./notifications.ts";
 import type {
   BuiltinPluginPorts,
@@ -42,7 +34,6 @@ export { InputPreemption } from "./collaboration/runtime.ts";
 export type { BuiltinPluginPorts, PluginConfiguration, PluginRun } from "./ports.ts";
 export interface SessionBuiltinResources {
   agents: SubagentSummary[];
-  memory: SessionMemorySnapshot;
   diagnostics: { path: string; message: string }[];
 }
 
@@ -53,7 +44,6 @@ interface Continuation {
 
 /** One owner for builtin policies, tool services, recovery and shutdown. */
 export class BuiltinPluginRuntime {
-  readonly memory: MemoryPolicy;
   readonly titles: TitlePolicy;
   readonly notifications: NotificationsPlugin;
   readonly questions: UserQuestions;
@@ -70,18 +60,6 @@ export class BuiltinPluginRuntime {
   constructor(ports: BuiltinPluginPorts) {
     this.ports = ports;
     const sessions = ports.sessions;
-    this.memory = new MemoryPolicy({
-      homeDir: ports.homeDirectory,
-      context: (id) => {
-        const record = sessions.get(id);
-        const config = sessions.configuration(id);
-        return {
-          workspace: record?.projectId ? sessions.cwd(id) : undefined,
-          child: !!config.subagentProfile,
-          memoryInstructions: config.memoryInstructions,
-        };
-      },
-    });
     this.titles = new TitlePolicy({
       state: (id) => sessions.state(id),
       save: (id, patch) => sessions.update(id, patch),
@@ -169,7 +147,6 @@ export class BuiltinPluginRuntime {
               plugins: pluginsForSubagent(parent.plugins),
               subagentProfile: structuredClone(profile),
               subagentInstructions: structuredClone(this.parentInstructions.get(id) ?? []),
-              ...this.memory.inherit(id),
             });
             sessions.select(child, selection);
             sessions.update(child, { titleState: "manual", title: description, draft: false });
@@ -220,7 +197,6 @@ export class BuiltinPluginRuntime {
 
   snapshots(settings: Parameters<typeof enabledBuiltinPlugins>[0]): PluginSnapshot[] {
     return enabledBuiltinPlugins(settings).filter((plugin) => {
-      if (plugin.id === desktopPluginIds.visualization) return !!this.ports.visualization;
       if (plugin.id !== desktopPluginIds.web) return true;
       try {
         return !!this.ports.credentials("webSearch");
@@ -259,9 +235,6 @@ export class BuiltinPluginRuntime {
   ) {
     return resolveBuiltinPlugins(snapshots, context, {
       external,
-      memory: {
-        instructions: (id) => this.memory.instructions(id),
-      },
       titles: {
         fallback: (id, text) => this.titles.fallback(id, text),
         start: (id) => {
@@ -272,7 +245,6 @@ export class BuiltinPluginRuntime {
       notifications: this.notifications,
       questionTool: (id) => (context.preview ? this.questions.tool(id) : this.questionTool(id)),
       webTools: () => this.web.tools(),
-      visualizationDirectory: this.ports.visualization?.directory,
       background: this.background,
       collaboration: {
         tools: (id) => this.collaboration.tools(id, external.agents),
@@ -284,83 +256,18 @@ export class BuiltinPluginRuntime {
     });
   }
 
-  async getMemoryStatus(id: string | null): Promise<MemoryStatus> {
-    const record = id ? this.requiredRecord(id) : undefined;
-    const short = await readShortMemory({
-      homeDir: this.ports.homeDirectory,
-      workspace: record?.projectId ? this.ports.sessions.cwd(record.id) : undefined,
-    });
-    return { shortFiles: short.files };
-  }
-  async openMemoryFile(
-    id: string | null,
-    scope: string,
-    action: string,
-  ): Promise<{ path: string; content: string; exists: boolean }> {
-    if (!["user", "project"].includes(scope) || !["view", "edit"].includes(action))
-      throw new Error("invalid_input: 记忆文件操作无效");
-    const record = id ? this.requiredRecord(id) : undefined;
-    const directory =
-      scope === "user"
-        ? this.ports.homeDirectory
-        : record?.projectId
-          ? this.ports.sessions.cwd(record.id)
-          : undefined;
-    if (!directory) throw new Error("invalid_input: 当前对话没有项目");
-    const path = join(directory, ".zpi", "MEMORY.md");
-    if (action === "edit") {
-      await mkdir(join(path, ".."), { recursive: true });
-      try {
-        await writeFile(path, "# Memory\n", { flag: "wx", mode: 0o600 });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
-    try {
-      const info = await stat(path);
-      if (!info.isFile()) throw new Error("invalid_input: 记忆路径必须是普通文件");
-      if (action === "edit" && info.size > 2 * 1024 * 1024) return { path, content: "", exists: true };
-      if (info.size > 2 * 1024 * 1024)
-        throw new Error("invalid_input: 文件超过 2 MB 预览限制，请使用文件面板或外部编辑器");
-      const preview = await this.ports.files.preview(id, path);
-      if (preview.kind !== "text") throw new Error("invalid_input: 记忆文件必须是可读文本");
-      return { path, content: preview.text ?? "", exists: true };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { path, content: "", exists: false };
-      throw error;
-    }
-  }
-  private bundledSkills(
-    loader: Required<Pick<ResourceLoader, "listSkills">>,
-    plugins: readonly PluginSnapshot[],
-  ) {
-    const skill = this.ports.visualization?.skill;
-    const plugin = plugins.find((entry) => entry.id === desktopPluginIds.visualization);
-    if (!skill || !plugin) return [];
-    // A bundled default must not collide with a skill the user already enabled.
-    if (
-      plugins.some((plugin) => plugin.skills?.some((entry) => entry.name === skill.name)) ||
-      loader.listSkills().skills.some((entry) => entry.name === skill.name)
-    )
-      return [];
-    return [{ plugin, skill }];
-  }
-  pluginSkills(loader: Required<Pick<ResourceLoader, "listSkills">>, plugins: readonly PluginSnapshot[]) {
-    return [
-      ...this.bundledSkills(loader, plugins),
-      ...plugins.flatMap((plugin) => (plugin.skills ?? []).map((skill) => ({ plugin, skill }))),
-    ];
+  pluginSkills(plugins: readonly PluginSnapshot[]) {
+    return plugins.flatMap((plugin) => (plugin.skills ?? []).map((skill) => ({ plugin, skill })));
   }
   resourceLoader(
     id: string | null,
     config: PluginConfiguration,
     loader: Required<Omit<ResourceLoader, "immutable">> & ResourceLoader,
   ) {
-    const resources = {
+    return {
       immutable: loader.immutable,
       listSkills: () => loader.listSkills(),
       loadSkill: (name: string) => loader.loadSkill(name),
-      // Short-memory diagnostics belong in Memory settings, outside the chat composer.
       getDiagnostics: () => loader.getDiagnostics(),
       reload: async () => {
         await loader.reload();
@@ -376,11 +283,6 @@ export class BuiltinPluginRuntime {
           .getInstructions()
           .filter((part) => !config.subagentProfile || !part.startsWith("<project_context")),
     };
-    // Session assembly adds the skills declared in snapshots separately.
-    return withPluginResources(
-      resources,
-      this.bundledSkills(loader, config.plugins).map(({ skill }) => skill),
-    );
   }
   customInstructions(config: PluginConfiguration): string[] {
     return config.subagentProfile?.injectAgentsMd ? [...(config.subagentInstructions ?? [])] : [];
@@ -392,28 +294,19 @@ export class BuiltinPluginRuntime {
   ): Promise<SessionBuiltinResources> {
     const discoverAgents = !config.subagentProfile && collaborationEnabled(config.plugins);
     const external = discoverAgents ? (typeof imported === "function" ? imported() : imported) : [];
-    const [profiles, memory] = await Promise.allSettled([
-      discoverAgents
-        ? this.collaboration.profiles.listAsync(this.ports.sessions.cwd(id))
-        : { agents: [], diagnostics: [] },
-      config.plugins.some((plugin) => plugin.id === desktopPluginIds.memory)
-        ? this.memory.capture(id)
-        : undefined,
-    ]);
-    if (profiles.status === "rejected") throw profiles.reason;
-    if (memory.status === "rejected") throw memory.reason;
-    const catalog = profiles.value;
+    const catalog = discoverAgents
+      ? await this.collaboration.profiles.listAsync(this.ports.sessions.cwd(id))
+      : { agents: [], diagnostics: [] };
     const agents = [
       ...new Map(
         [...catalog.agents, ...external].map((agent) => [agent.name, summarizeSubagent(agent)]),
       ).values(),
     ];
-    return { agents, memory: this.memory.snapshot(id), diagnostics: catalog.diagnostics };
+    return { agents, diagnostics: catalog.diagnostics };
   }
   restoreResources(id: string, resources?: SessionBuiltinResources): void {
     // Missing legacy configuration must not trigger discovery in later prompt hooks.
     this.collaboration.restoreCatalog(id, resources?.agents ?? []);
-    this.memory.restore(id, resources?.memory);
   }
   observe(id: string, run: PluginRun, e: AgentSessionEvent): void {
     if (e.type === "agent_start") this.inbox.offer(id, run);
@@ -573,7 +466,6 @@ export class BuiltinPluginRuntime {
     this.background.forget(id);
     this.inbox.forget(id);
     this.parentInstructions.delete(id);
-    this.memory.forget(id);
   }
   started(id: string, modelLabel: string): void {
     const task = this.collaboration.taskForChild(id);
@@ -658,11 +550,6 @@ export class BuiltinPluginRuntime {
   }
   async deleteArtifacts(id: string): Promise<void> {
     await rm(join(this.ports.directory, "agent", "subagents", id), { recursive: true, force: true });
-  }
-  private requiredRecord(id: string) {
-    const record = this.ports.sessions.get(id);
-    if (!record) throw new Error("not_found: 会话不存在");
-    return record;
   }
   restore(id: string, runtime: PluginRuntimeState): void {
     if (runtime.kind === "background") {

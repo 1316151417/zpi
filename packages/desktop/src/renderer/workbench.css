@@ -269,7 +269,6 @@
 /* 标题栏为窗口按钮留出的空间与侧栏同步变化，避免标题先向相反方向跳动。 */
 @media (prefers-reduced-motion: no-preference) {
   .workspace-surface[data-ready] .topbar,
-  .workspace-surface[data-ready] .automation-bar,
   .pane-full-view .workspace-surface[data-ready] .pane-header {
     transition: padding-left var(--pane-motion);
   }

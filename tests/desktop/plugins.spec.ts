@@ -39,10 +39,8 @@ test("plugin settings manage init while existing sessions retain frozen commands
       "联网搜索",
       "子智能体协作",
       "后台命令",
-      "短记忆",
       "会话标题",
       "任务通知",
-      "交互式可视化",
     ]);
     await page.getByRole("checkbox", { name: "项目初始化", exact: true }).uncheck();
     await expect(page.getByRole("checkbox", { name: "项目初始化", exact: true })).toBeEnabled();
@@ -70,7 +68,7 @@ test("plugin settings manage init while existing sessions retain frozen commands
   }
 });
 
-test("plugin settings and feature tabs share memory, notification and collaboration state", async () => {
+test("plugin settings and feature tabs share notification and collaboration state", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-plugin-settings-sync-"));
   let app: ElectronApplication | undefined;
   try {
@@ -78,32 +76,8 @@ test("plugin settings and feature tabs share memory, notification and collaborat
     const page = await app.firstWindow();
     const tab = (name: string) => page.getByRole("button", { name, exact: true }).click();
     const plugin = (name: string) => page.getByRole("checkbox", { name, exact: true });
-    const short = page.getByRole("switch", { name: "短记忆", exact: true });
     await tab("设置");
     await tab("插件");
-    await expect(plugin("短记忆")).toBeChecked();
-    await tab("记忆");
-    await expect(short).toBeChecked();
-    await short.click();
-    await expect(short).not.toBeChecked();
-    await expect(short).toBeEnabled();
-    await tab("插件");
-    await expect(plugin("短记忆")).not.toBeChecked();
-    await tab("记忆");
-    await short.click();
-    await expect(short).toBeChecked();
-    await expect(short).toBeEnabled();
-    await tab("插件");
-    await expect(plugin("短记忆")).toBeChecked();
-    await plugin("短记忆").uncheck();
-    await expect(plugin("短记忆")).not.toBeChecked();
-    await tab("记忆");
-    await expect(short).not.toBeChecked();
-    await expect(page.getByRole("switch", { name: "长期记忆", exact: true })).toHaveCount(0);
-    await tab("插件");
-    await plugin("短记忆").check();
-    await expect(plugin("短记忆")).toBeChecked();
-
     await plugin("任务通知").uncheck();
     await expect(plugin("任务通知")).toBeEnabled();
     await tab("常规");
@@ -128,7 +102,6 @@ test("plugin settings and feature tabs share memory, notification and collaborat
     await page.reload();
     await tab("设置");
     await tab("插件");
-    await expect(plugin("短记忆")).toBeChecked();
     await expect(plugin("任务通知")).toBeChecked();
     await expect(plugin("子智能体协作")).toBeChecked();
   } finally {
@@ -217,10 +190,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       );
       const skillsTab = page.getByRole("button", { name: "技能", exact: true });
       const local = page.getByRole("region", { name: "sample-plugin插件技能" });
-      const builtin = page.getByRole("region", { name: "交互式可视化插件技能" });
       await skillsTab.click();
       await expect(local.getByRole("heading")).toHaveText("sample-plugin 1");
-      await expect(builtin).toBeVisible();
       await expect(local.getByRole("checkbox")).toHaveCount(0);
       await local.getByRole("button", { name: /^sample-plugin:guide / }).click();
       await expect(page.getByRole("dialog").locator("pre")).toContainText("Plugin guide");
@@ -229,7 +200,6 @@ for (const colorScheme of ["light", "dark"] as const) {
       await installed.getByRole("checkbox", { name: "sample-plugin", exact: true }).uncheck();
       await expect(installed.getByRole("checkbox", { name: "sample-plugin", exact: true })).toBeEnabled();
       await skillsTab.click();
-      await expect(builtin).toBeVisible();
       await expect(local).toHaveCount(0);
     } finally {
       await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);

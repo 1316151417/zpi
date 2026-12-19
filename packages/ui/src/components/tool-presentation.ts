@@ -189,11 +189,6 @@ export function toolFile(block: ToolView, cwd?: string) {
 export function toolLabel(block: Pick<ToolView, "name" | "status">): string {
   const running = block.status === "preparing" || block.status === "running";
   const labels: Record<string, [string, string]> = {
-    CronCreate: ["正在创建定时任务", "已创建定时任务"],
-    CronUpdate: ["正在更新定时任务", "已更新定时任务"],
-    CronList: ["正在查询定时任务", "已查询定时任务"],
-    CronDelete: ["正在删除定时任务", "已删除定时任务"],
-    CronPauseSelf: ["正在暂停定时任务", "已暂停定时任务"],
     AskUserQuestion: ["正在询问", "已询问"],
     read: ["正在读取", "读取"],
     bash: ["正在执行", "终端"],

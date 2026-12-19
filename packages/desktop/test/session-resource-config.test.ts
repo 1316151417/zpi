@@ -7,14 +7,7 @@ import { CustomCommandsStore } from "../src/main/custom-commands.ts";
 import { SessionHost } from "../src/main/session-host.ts";
 import { type SessionResources, sessionResourceLoader } from "../src/main/session-resources.ts";
 import { SettingsStore } from "../src/main/storage.ts";
-import { cleanup, codec, fixture as contextFixture, run } from "./helpers/context-fixture.ts";
-
-// These scenarios track user/project skills without adding the desktop visualization resource.
-async function fixture(...args: Parameters<typeof contextFixture>) {
-  const context = await contextFixture(...args);
-  context.settings.setPluginEnabled("zpi.visualize", false);
-  return context;
-}
+import { cleanup, codec, fixture, run } from "./helpers/context-fixture.ts";
 
 test("keeps injected context fixed while commands and their skill dependencies read current files", async () => {
   const f = await fixture();
@@ -32,7 +25,6 @@ test("keeps injected context fixed while commands and their skill dependencies r
     "---\ndescription: Review\nskills: review\n---\nORIGINAL COMMAND $ARGUMENTS",
   );
   await writeFile(join(f.workspace, "AGENTS.md"), "ORIGINAL POLICY");
-  await writeFile(join(f.resources, ".zpi", "MEMORY.md"), "# Memory\n- [one] ORIGINAL MEMORY\n");
   f.host.plugins.saveSubagent({
     config: {
       name: "review-agent",
@@ -58,7 +50,6 @@ test("keeps injected context fixed while commands and their skill dependencies r
       "disabledSkillPaths",
     );
     expect(saved).toContain("ORIGINAL POLICY");
-    expect(saved).toContain("ORIGINAL MEMORY");
     expect(saved).not.toContain("ORIGINAL SKILL");
     expect(saved).not.toContain("ORIGINAL GUIDE");
     expect(saved).not.toContain("ORIGINAL COMMAND");
@@ -75,7 +66,6 @@ test("keeps injected context fixed while commands and their skill dependencies r
     await run(f, "/review first-read");
     expect(JSON.stringify(f.server.requests.at(-1))).toContain("ORIGINAL SKILL");
     await writeFile(join(f.workspace, "AGENTS.md"), "CHANGED POLICY");
-    await writeFile(join(f.resources, ".zpi", "MEMORY.md"), "# Memory\n- [one] CHANGED MEMORY\n");
     await writeFile(join(commands, "review.md"), "---\nskills: review\n---\nCHANGED COMMAND $ARGUMENTS");
     await writeFile(join(root, "SKILL.md"), "---\ndescription: Changed description\n---\nCHANGED SKILL");
     await writeFile(join(root, "references", "guide.md"), "CHANGED GUIDE");
@@ -92,7 +82,6 @@ test("keeps injected context fixed while commands and their skill dependencies r
     const request = JSON.stringify(f.server.requests.at(-1));
     for (const text of [
       "ORIGINAL POLICY",
-      "ORIGINAL MEMORY",
       "ORIGINAL AGENT",
       "ORIGINAL COMMAND",
       "ORIGINAL SKILL", // Previously read content remains in message history.
@@ -102,7 +91,6 @@ test("keeps injected context fixed while commands and their skill dependencies r
     ])
       expect(request).toContain(text);
     expect(request).not.toContain("CHANGED POLICY");
-    expect(request).not.toContain("CHANGED MEMORY");
     expect(
       (await f.host.listSessionCustomCommands(f.session.id)).commands.map((command) => command.name),
     ).toEqual(["/late", "/review"]);
@@ -129,7 +117,6 @@ test("keeps injected context fixed while commands and their skill dependencies r
     );
     await restarted.startRun({ sessionId: f.session.id, text: "/review after restart" });
     await restarted.activeRuns.get(f.session.id)?.done;
-    expect(JSON.stringify(f.server.requests.at(-1))).toContain("ORIGINAL MEMORY");
     expect(JSON.stringify(f.server.requests.at(-1))).toContain("CHANGED COMMAND after restart");
     expect(reload).not.toHaveBeenCalled();
     expect(agents).not.toHaveBeenCalled();
@@ -149,7 +136,6 @@ test("keeps injected context fixed while commands and their skill dependencies r
     await restarted.startRun({ sessionId: next.id, text: "new conversation" });
     await restarted.activeRuns.get(next.id)?.done;
     expect(JSON.stringify(f.server.requests.at(-1))).toContain("CHANGED POLICY");
-    expect(JSON.stringify(f.server.requests.at(-1))).toContain("CHANGED MEMORY");
     expect((await restarted.listSessionSkills(next.id)).skills).toEqual([]);
   } finally {
     reload.mockRestore();
@@ -249,8 +235,6 @@ test("forks and side chats inherit injected instructions without rediscovering r
 test("a failed first input leaves the draft free to capture updated resources on retry", async () => {
   const f = await fixture();
   await writeFile(join(f.workspace, "AGENTS.md"), "BEFORE RETRY");
-  await mkdir(join(f.resources, ".zpi"), { recursive: true });
-  await writeFile(join(f.resources, ".zpi", "MEMORY.md"), "# Memory\n- [one] BEFORE MEMORY RETRY\n");
   const capture = vi
     .spyOn(FileResourceLoader.prototype, "reload")
     .mockRejectedValueOnce(new Error("capture failed"));
@@ -263,12 +247,9 @@ test("a failed first input leaves the draft free to capture updated resources on
   }
   expect(f.host.getSessionSnapshot(f.session.id).session.draft).toBe(true);
   await writeFile(join(f.workspace, "AGENTS.md"), "AFTER RETRY");
-  await writeFile(join(f.resources, ".zpi", "MEMORY.md"), "# Memory\n- [one] AFTER MEMORY RETRY\n");
   await run(f, "retry");
   expect(JSON.stringify(f.server.requests.at(-1))).toContain("AFTER RETRY");
   expect(JSON.stringify(f.server.requests.at(-1))).not.toContain("BEFORE RETRY");
-  expect(JSON.stringify(f.server.requests.at(-1))).toContain("AFTER MEMORY RETRY");
-  expect(JSON.stringify(f.server.requests.at(-1))).not.toContain("BEFORE MEMORY RETRY");
 });
 
 test.each([true, false])(
@@ -277,8 +258,6 @@ test.each([true, false])(
     const f = await fixture();
     if (injected) {
       await writeFile(join(f.workspace, "AGENTS.md"), "HISTORICAL POLICY");
-      await mkdir(join(f.resources, ".zpi"), { recursive: true });
-      await writeFile(join(f.resources, ".zpi", "MEMORY.md"), "# Memory\n- [one] HISTORICAL MEMORY\n");
     }
     await run(f, "before upgrade");
     const systems = structuredClone(
@@ -292,7 +271,6 @@ test.each([true, false])(
     await f.host.close();
     await writeFile(join(f.workspace, "AGENTS.md"), "CURRENT DISK POLICY");
     await mkdir(join(f.resources, ".zpi", "commands"), { recursive: true });
-    await writeFile(join(f.resources, ".zpi", "MEMORY.md"), "# Memory\n- [one] CURRENT DISK MEMORY\n");
     await writeFile(join(f.resources, ".zpi", "commands", "late.md"), "CURRENT DISK COMMAND");
     const skill = join(f.resources, ".agents", "skills", "late");
     await mkdir(skill, { recursive: true });
@@ -303,7 +281,6 @@ test.each([true, false])(
     const commands = vi.spyOn(CustomCommandsStore.prototype, "list");
     const restored = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace);
     cleanup.push(() => restored.close());
-    const memory = vi.spyOn(restored.plugins.memory, "capture");
     try {
       await restored.init();
       expect((await restored.listSessionSkills(f.session.id)).skills).toMatchObject([
@@ -321,7 +298,6 @@ test.each([true, false])(
       expect(request).not.toContain("CURRENT DISK");
       if (injected) {
         expect(request).toContain("HISTORICAL POLICY");
-        expect(request).toContain("HISTORICAL MEMORY");
       }
       expect(
         (f.settings.state.getTask(f.session.id)?.frozenConfiguration as Record<string, unknown> | undefined)
@@ -339,19 +315,16 @@ test.each([true, false])(
       expect(agents).toHaveBeenCalledTimes(1);
       expect(syncAgents).not.toHaveBeenCalled();
       expect(commands).toHaveBeenCalledTimes(2);
-      expect(memory).not.toHaveBeenCalled();
       await restored.startRun({ sessionId: f.session.id, text: "/late" });
       await restored.activeRuns.get(f.session.id)?.done;
       const commandRequest = JSON.stringify(f.server.requests.at(-1));
       expect(commandRequest).toContain("CURRENT DISK COMMAND");
       expect(commandRequest).not.toContain("CURRENT DISK POLICY");
-      expect(commandRequest).not.toContain("CURRENT DISK MEMORY");
     } finally {
       reload.mockRestore();
       agents.mockRestore();
       syncAgents.mockRestore();
       commands.mockRestore();
-      memory.mockRestore();
     }
   },
 );

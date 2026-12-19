@@ -14,7 +14,6 @@ import {
   type WebOpenOptions,
 } from "@zpi-dev/ui";
 import {
-  CalendarClock,
   Ellipsis,
   Folder,
   FolderOpen,
@@ -39,8 +38,6 @@ import {
   workspaceShortcutBlocked,
 } from "./app-shortcuts.ts";
 import { selectAppState, selectTaskRecords } from "./app-state.ts";
-import { type AutomationsNavigation, AutomationsPage } from "./automations/AutomationsPage.tsx";
-import { conversationCard } from "./automations/ConversationCard.tsx";
 import { inputContext } from "./composer-context.ts";
 import { composerShortcutCommand } from "./composer-shortcuts.ts";
 import { DirectoryMenuItems } from "./DirectoryMenuItems.tsx";
@@ -58,7 +55,6 @@ import {
   openFile as showFile,
   openFileDiff as showFileDiff,
   togglePaneFullView,
-  updatePaneFullView,
   usePane,
   useSideChatBlocked,
   useUnreadSideChatParents,
@@ -106,7 +102,6 @@ import { useStopOnEscape } from "./use-stop-on-escape.ts";
 import { useTaskFind } from "./use-task-find.ts";
 import { useWorkspace } from "./use-workspace.ts";
 import { userErrorMessage } from "./user-error.ts";
-import { visualizationServices } from "./visualization-services.ts";
 import { WindowChrome } from "./WindowChrome.tsx";
 import { WorktreeSettings } from "./WorktreeSettings.tsx";
 
@@ -236,22 +231,7 @@ export function App() {
   const unreadSideChatParents = useUnreadSideChatParents();
 
   const fullView = usePane((state) => state.fullView);
-  const [automationPage, setAutomationPage] = useState<string>();
-  const renderToolResult = useCallback(
-    (name: string, output: string) =>
-      name === "CronCreate" || name === "CronUpdate" ? conversationCard(output, setAutomationPage) : null,
-    [],
-  );
-  const automationNav = useRef<AutomationsNavigation>(null);
-  const automationsOpen = automationPage !== undefined;
-  const leaveAutomations = useCallback((action: () => void | Promise<void>) => {
-    if (!automationNav.current) return action();
-    automationNav.current.leave(() => {
-      setAutomationPage(undefined);
-      void Promise.resolve(action()).catch(report);
-    });
-  }, []);
-  const mainHidden = fullView === "side-pane" || automationsOpen;
+  const mainHidden = fullView === "side-pane";
   const paneOpen = usePane((s) => s.open),
     paneRatio = usePane((s) => s.ratio);
   const sideChatBlocked = useSideChatBlocked(state.selected);
@@ -352,11 +332,9 @@ export function App() {
           const sessionId = record.parentSessionId ? revealSideChat(id, preferences) : id;
           if (!sessionId) return;
           setSettingsOpen(false);
-          await leaveAutomations(async () => {
-            setModelOpen(false);
-            setAction(undefined);
-            if (!record.parentSessionId || selected !== sessionId) await selectSession(sessionId, navigation);
-          });
+          setModelOpen(false);
+          setAction(undefined);
+          if (!record.parentSessionId || selected !== sessionId) await selectSession(sessionId, navigation);
         })
         .catch(report);
     });
@@ -370,7 +348,7 @@ export function App() {
       offNotificationClick();
       offNotificationSound();
     };
-  }, [leaveAutomations]);
+  }, []);
   const selected = state.selected;
   const addSelection = useCallback(
     (reference: import("@zpi-dev/ui").ConversationSelection) => addConversationSelection(reference, selected),
@@ -378,7 +356,7 @@ export function App() {
   );
   const workspace = useWorkspace(selected);
   const view = state.activeView;
-  const find = useTaskFind(selected, Boolean(view) && !settingsOpen && !action && !automationsOpen);
+  const find = useTaskFind(selected, Boolean(view) && !settingsOpen && !action);
   useEffect(() => {
     if (!pendingSearch || selected !== pendingSearch.id || !view) return;
     find.start(
@@ -429,7 +407,7 @@ export function App() {
     if (selected && activeRun)
       void window.zpi.abortRun({ sessionId: selected, runId: activeRun.runId }).then(unwrap).catch(report);
   }, [selected, activeRun?.runId]);
-  useStopOnEscape(automationsOpen ? undefined : stop);
+  useStopOnEscape(stop);
   const retryModel = useCallback(
     (runId: string) => {
       if (!selected) return Promise.reject(new Error("任务未选中"));
@@ -500,17 +478,11 @@ export function App() {
     };
     const run = (command: ShortcutCommand) => {
       if (!shortcuts.enabled || !shortcuts.bindings[command] || workspaceShortcutBlocked(command)) return;
-      if (
-        automationsOpen &&
-        !["toggle-sidebar", "new-task", "search"].includes(command) &&
-        !command.startsWith("pin-")
-      )
-        return;
       if (command === "toggle-sidebar") updatePrefs({ sidebarCollapsed: !collapsed });
       else if (command === "toggle-pane") setPaneOpen(!usePane.getState().open);
       else if (command === "pane-full-view") togglePaneFullView();
       else if (command === "search") setSearchOpen(true);
-      else if (command === "new-task") leaveAutomations(() => void newSession().catch(report));
+      else if (command === "new-task") void newSession().catch(report);
       else if (command === "find") {
         if (find.open) find.close();
         else find.show();
@@ -522,7 +494,7 @@ export function App() {
         const record = pinned[Number(command.slice(4)) - 1];
         if (record) {
           setModelOpen(false);
-          leaveAutomations(() => void selectSession(record.id).catch(report));
+          void selectSession(record.id).catch(report);
         }
       }
     };
@@ -541,8 +513,6 @@ export function App() {
     };
   }, [
     shortcuts,
-    leaveAutomations,
-    automationsOpen,
     collapsed,
     pinned.map((record) => record.id).join(":"),
     find.show,
@@ -571,7 +541,7 @@ export function App() {
       record={r}
       showUpdateTime={prefs?.showTaskUpdateTime ?? false}
       sideChatUnread={unreadSideChatParents.has(r.id)}
-      active={!automationsOpen && selected === r.id}
+      active={selected === r.id}
       pinLimitReached={pinnedCount >= taskPinLimit}
       shortcut={
         shortcutModifierHeld
@@ -582,17 +552,15 @@ export function App() {
             )
           : undefined
       }
-      onSelect={() =>
-        leaveAutomations(() => {
-          setModelOpen(false);
-          const navigation = beginNavigation();
-          task(async () => {
-            await selectSession(r.id, navigation);
-            if (selected !== r.id && navigation.current())
-              focusComposer(r.id, { onlyIfFocusLost: true, trigger: navigation.trigger });
-          });
-        })
-      }
+      onSelect={() => {
+        setModelOpen(false);
+        const navigation = beginNavigation();
+        task(async () => {
+          await selectSession(r.id, navigation);
+          if (selected !== r.id && navigation.current())
+            focusComposer(r.id, { onlyIfFocusLost: true, trigger: navigation.trigger });
+        });
+      }}
       onPin={() =>
         task(async () => {
           unwrap(await window.zpi.setSessionPinned(r.id, r.pinnedAt == null));
@@ -609,7 +577,7 @@ export function App() {
   );
   return (
     <div
-      className={`shell ${automationsOpen ? "show-automations" : ""} ${window.zpi.platform === "darwin" ? "mac-desktop" : ""} ${collapsed ? "left-collapsed" : ""} ${paneOpen ? "pane-open" : ""} ${settingsOpen ? "show-settings" : ""} ${fullView ? "pane-full-view" : ""}`}
+      className={`shell ${window.zpi.platform === "darwin" ? "mac-desktop" : ""} ${collapsed ? "left-collapsed" : ""} ${paneOpen ? "pane-open" : ""} ${settingsOpen ? "show-settings" : ""} ${fullView ? "pane-full-view" : ""}`}
       style={
         {
           "--left-sidebar-width": `${width}px`,
@@ -631,10 +599,8 @@ export function App() {
             setSettingsOpen(false);
             setModelOpen(false);
             const navigation = beginNavigation();
-            await leaveAutomations(async () => {
-              await selectSession(task.id, navigation);
-              if (query && navigation.current()) setPendingSearch({ id: task.id, query, snippet });
-            });
+            await selectSession(task.id, navigation);
+            if (query && navigation.current()) setPendingSearch({ id: task.id, query, snippet });
           }}
         />
       )}
@@ -648,7 +614,7 @@ export function App() {
           leftCollapsed={collapsed}
           rightOpen={paneOpen}
           hidden={settingsOpen}
-          onNewTask={() => leaveAutomations(() => task(newSession))}
+          onNewTask={() => task(newSession)}
           onToggleLeft={() => updatePrefs({ sidebarCollapsed: !collapsed })}
           onToggleRight={() => setPaneOpen(!paneOpen)}
           shortcutHint={shortcutHint}
@@ -657,25 +623,12 @@ export function App() {
           () => (
             <aside className="sidebar" hidden={collapsed} inert={collapsed}>
               <div className="sidebar-global">
-                <button aria-label="新建任务" onClick={() => leaveAutomations(() => task(newSession))}>
+                <button aria-label="新建任务" onClick={() => task(newSession)}>
                   <MessageCirclePlus size={16} />
                   <span className="sidebar-action-label">新建任务</span>
                   {shortcutModifierHeld && (
                     <span className="sidebar-action-shortcut">{shortcutHint("new-task")}</span>
                   )}
-                </button>
-                <button
-                  type="button"
-                  data-testid="automations-open"
-                  aria-label="自动化"
-                  aria-current={automationsOpen ? "page" : undefined}
-                  onClick={() => {
-                    if (automationNav.current) automationNav.current.home();
-                    else setAutomationPage("list");
-                  }}
-                >
-                  <CalendarClock size={16} aria-hidden="true" />
-                  <span className="sidebar-action-label">自动化</span>
                 </button>
               </div>
               <div className="sidebar-task-list-region" data-testid="sidebar-task-list-region">
@@ -720,7 +673,7 @@ export function App() {
                             <button
                               aria-label="添加项目"
                               className="muted-icon"
-                              onClick={() => leaveAutomations(() => task(() => openProjectFolder("sidebar")))}
+                              onClick={() => task(() => openProjectFolder("sidebar"))}
                             >
                               <Plus size={14} aria-hidden="true" />
                             </button>
@@ -818,7 +771,7 @@ export function App() {
                                     <button
                                       aria-label={`新建任务 ${p.name}`}
                                       className="project-row-action"
-                                      onClick={() => leaveAutomations(() => task(() => newSession(p.id)))}
+                                      onClick={() => task(() => newSession(p.id))}
                                     >
                                       <MessageCirclePlus size={14} />
                                     </button>
@@ -877,7 +830,7 @@ export function App() {
                           <button
                             aria-label="新建任务"
                             className="muted-icon"
-                            onClick={() => leaveAutomations(() => task(() => newSession(null)))}
+                            onClick={() => task(() => newSession(null))}
                           >
                             <MessageCirclePlus size={14} aria-hidden="true" />
                           </button>
@@ -903,8 +856,6 @@ export function App() {
           ),
           [
             settingsOpen,
-            automationsOpen,
-            leaveAutomations,
             shortcuts,
             shortcutModifierHeld,
             openSearch,
@@ -965,22 +916,6 @@ export function App() {
             onDoubleClick={() => updatePrefs({ sidebarWidth: sidebarLimits.default })}
           />
         )}
-        {automationsOpen && (
-          <AutomationsPage
-            ref={automationNav}
-            initialId={automationPage}
-            defaultProject={record ? record.projectId : state.projects[0]?.id}
-            keepAwake={prefs?.keepAwakeWhileRunning ?? false}
-            onKeepAwake={(keepAwakeWhileRunning) => updatePrefs({ keepAwakeWhileRunning })}
-            onSettings={() => {
-              setSettingsOpen("models");
-            }}
-            onExit={() => {
-              if (usePane.getState().fullView) updatePaneFullView(null);
-              setAutomationPage(undefined);
-            }}
-          />
-        )}
         <main
           ref={!settingsOpen && !mainHidden ? visibleMain : null}
           className={`main ${record?.draft ? "draft-main" : ""}`}
@@ -1025,11 +960,9 @@ export function App() {
                 commands={view.backgroundTasks}
               />
               <Conversation
-                renderToolResult={renderToolResult}
                 onRetryModel={retryModel}
                 suggestions={state.activeSuggestions}
                 onOpenSubagent={showSubagent}
-                visualizationServices={visualizationServices}
                 previewServices={previewServices}
                 findRequest={find.open && find.scope === "conversation" ? find.request : undefined}
                 onFindStateChange={find.update}
@@ -1182,7 +1115,7 @@ export function App() {
         </main>
         <RightPane
           onSettings={() => setSettingsOpen(true)}
-          workspaceVisible={!settingsOpen && !automationsOpen}
+          workspaceVisible={!settingsOpen}
           available={viewport - width}
           leftCollapsed={collapsed}
           sessionId={selected}

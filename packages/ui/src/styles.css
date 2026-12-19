@@ -3697,17 +3697,11 @@ button.inline-mention,
 .assistant-message-row:empty {
   display: none;
 }
-.tool-result-cards {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
 .assistant-turn > .notice-turn {
   margin: 20px 0 0;
 }
 .assistant-message-row > .answer,
 .assistant-message-row > .chat-loading-slot,
-.assistant-message-row > .visualization-card,
 .assistant-message-row > .changed-files,
 .assistant-message-row > .run-error {
   margin: 0;

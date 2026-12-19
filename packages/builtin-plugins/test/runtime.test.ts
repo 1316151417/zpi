@@ -29,7 +29,6 @@ async function fixture() {
   const config: PluginConfiguration = { plugins: snapshots };
   const ports: BuiltinPluginPorts = {
     directory,
-    homeDirectory: directory,
     storage: {
       getSetting<T>(key: string) {
         return settings.get(key) as T | undefined;
@@ -65,7 +64,6 @@ async function fixture() {
       valid: () => true,
       selection: () => null,
     },
-    files: { preview: async () => ({ kind: "text", text: "" }) },
     credentials: () => "",
     fetch: vi.fn(async () => {
       throw new Error("Unexpected network call");
@@ -83,7 +81,7 @@ async function fixture() {
   return { runtime, ports, snapshots, directory, records };
 }
 
-test("all seven runtimes assemble with generic ports and preview performs no execution", async () => {
+test("all desktop runtimes assemble with generic ports and preview performs no execution", async () => {
   const { runtime, ports, snapshots, directory } = await fixture();
   const contributions = runtime.contributions(
     snapshots,
@@ -91,12 +89,11 @@ test("all seven runtimes assemble with generic ports and preview performs no exe
     { validate: () => {}, bind: (snapshot) => snapshot, agents: () => [] },
   );
   const assembly = assembleSession({ ...contributions, builtinTools: createCodingTools(directory) });
-  expect(contributions.plugins?.slice(0, 7).map((plugin) => plugin.runtime)).toEqual([
+  expect(contributions.plugins?.slice(0, 6).map((plugin) => plugin.runtime)).toEqual([
     "desktop.questions",
     "desktop.web-search",
     "desktop.collaboration",
     "desktop.background-tasks",
-    "desktop.memory",
     "desktop.session-title",
     "desktop.notifications",
   ]);
@@ -117,28 +114,6 @@ test("all seven runtimes assemble with generic ports and preview performs no exe
   expect(ports.sessions.run).not.toHaveBeenCalled();
   expect(ports.storage.setRuntime).not.toHaveBeenCalled();
   expect(await readdir(directory)).toEqual([]);
-});
-
-test("memory snapshots and child inheritance keep one copy of injected instructions", async () => {
-  const { runtime } = await fixture();
-  const legacy = {
-    instructions: ["INJECTED MEMORY"],
-    shortInstructions: ["INJECTED MEMORY"],
-    diagnostics: [],
-  };
-  runtime.memory.restore("owner", legacy);
-  expect(runtime.memory.snapshot("owner")).toEqual({
-    instructions: ["INJECTED MEMORY"],
-    diagnostics: [],
-  });
-  expect(runtime.memory.inherit("owner")).toEqual({ memoryInstructions: ["INJECTED MEMORY"] });
-  legacy.instructions.push("LATER CHANGE");
-  expect(runtime.memory.instructions("owner")).toEqual(["INJECTED MEMORY"]);
-  runtime.restoreResources("legacy-without-resources");
-  expect(runtime.memory.snapshot("legacy-without-resources")).toEqual({
-    instructions: [],
-    diagnostics: [],
-  });
 });
 
 test("imported Agent definitions are loaded only when collaboration requests them", async () => {
@@ -186,30 +161,25 @@ test("parallel profile discovery preserves user-before-workspace ordering and wo
   ]);
 });
 
-test.each(["disabled", "child"])(
-  "resource snapshots skip %s agents and preserve memory capture",
-  async (mode) => {
-    const { runtime, ports } = await fixture();
-    const config = ports.sessions.configuration("owner");
-    const profile = runtime.listSubagents("owner", []).agents[0];
-    if (!profile) throw new Error("Missing agent");
-    const scan = vi.spyOn(runtime.collaboration.profiles, "listAsync");
-    const capture = vi.spyOn(runtime.memory, "capture");
-    const result = await runtime.captureResources(
-      "owner",
-      mode === "disabled"
-        ? {
-            ...config,
-            plugins: config.plugins.filter((plugin) => plugin.runtime !== "desktop.collaboration"),
-          }
-        : { ...config, subagentProfile: profile },
-      [profile],
-    );
-    expect(scan).not.toHaveBeenCalled();
-    expect(result.agents).toEqual([]);
-    expect(capture).toHaveBeenCalledOnce();
-  },
-);
+test.each(["disabled", "child"])("resource snapshots skip %s agents", async (mode) => {
+  const { runtime, ports } = await fixture();
+  const config = ports.sessions.configuration("owner");
+  const profile = runtime.listSubagents("owner", []).agents[0];
+  if (!profile) throw new Error("Missing agent");
+  const scan = vi.spyOn(runtime.collaboration.profiles, "listAsync");
+  const result = await runtime.captureResources(
+    "owner",
+    mode === "disabled"
+      ? {
+          ...config,
+          plugins: config.plugins.filter((plugin) => plugin.runtime !== "desktop.collaboration"),
+        }
+      : { ...config, subagentProfile: profile },
+    [profile],
+  );
+  expect(scan).not.toHaveBeenCalled();
+  expect(result.agents).toEqual([]);
+});
 
 test("ordinary messages skip Agent parsing while mentions still resolve", async () => {
   const { runtime } = await fixture();

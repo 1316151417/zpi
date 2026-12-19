@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import {
   reasoningDuration,
   reasoningSummary,
-  replyPresentation,
   runPresentation,
 } from "../src/components/process-presentation.ts";
 import type { RunView, ViewBlock } from "../src/types.ts";
@@ -222,14 +221,4 @@ it("does not merge reasoning across a final answer extracted from completed work
     answer,
     defaultOpen: false,
   });
-});
-
-it("only places HTML references from answer prose, independently of tools", () => {
-  const ref = '::visualize{"path":"/visuals/chart.html"}';
-  const answer = text("answer", "text", ref);
-  expect(replyPresentation(run([answer, tool]), true).placement).toBeUndefined();
-  expect(replyPresentation(run([answer]), false).placement).toBeUndefined();
-  expect(replyPresentation(run([answer]), true).placement?.parts).toEqual([
-    { kind: "card", path: "/visuals/chart.html" },
-  ]);
 });

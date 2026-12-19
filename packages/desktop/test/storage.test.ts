@@ -209,26 +209,6 @@ it.each([
   expect(() => f.open()).toThrow();
   expect(f.state.getSetting("app")).toEqual(before);
 });
-it.each([
-  ["short", true, true],
-  ["short", false, false],
-  ["long", true, false],
-  ["off", true, false],
-] as const)("loads legacy memory mode %s with plugin enabled %s", async (mode, enabled, expected) => {
-  const f = await fixture();
-  const id = desktopPluginIds.memory;
-  const { plugins } = f.open().setPluginEnabled(id, enabled);
-  const saved = f.state.getSetting<object>("app");
-  f.state.setSetting("app", {
-    ...saved,
-    plugins: { ...plugins, options: { ...plugins.options, [id]: { mode } } },
-  });
-  const store = f.open();
-  expect(store.get().plugins.enabled[id]).toBe(expected);
-  expect(store.get().plugins.options[id]).toBeUndefined();
-  store.setPluginEnabled(id, !expected);
-  expect(f.open().get().plugins.enabled[id]).toBe(!expected);
-});
 function denyAccess() {
   vi.mocked(existsSync).mockReturnValueOnce(false);
   vi.mocked(lstatSync).mockImplementationOnce(() => {

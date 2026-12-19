@@ -28,8 +28,6 @@ test.each(
   async (communicationStyle, toolBatching, fileLinks, fileContextReuse, proactiveExecution) => {
     const f = await fixture();
     f.settings.setPluginEnabled("zpi.collaboration", false);
-    f.settings.setPluginEnabled("zpi.memory", false);
-    f.settings.setPluginEnabled("zpi.visualize", false);
     f.settings.setPluginEnabled("zpi.communication-style", communicationStyle);
     f.settings.setPluginEnabled("zpi.tool-batching", toolBatching);
     f.settings.setPluginEnabled("zpi.file-links", fileLinks);

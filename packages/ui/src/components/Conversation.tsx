@@ -112,13 +112,7 @@ import { MentionEditor, type MentionEditorHandle } from "./MentionEditor.tsx";
 import { ActionHint, CopyMessage, MessageAction, messageTime } from "./MessageActions.tsx";
 import { ModelWaitNotice } from "./ModelWaitNotice.tsx";
 import { Notice } from "./Notice.tsx";
-import {
-  reasoningDuration,
-  reasoningSummary,
-  replyPartKey,
-  replyPresentation,
-  runPresentation,
-} from "./process-presentation.ts";
+import { reasoningDuration, reasoningSummary, runPresentation } from "./process-presentation.ts";
 import { appendPromptHistory, readPromptHistory, savePromptHistory } from "./prompt-history.ts";
 import { FileIcon, messageReferences, Reference } from "./Reference.tsx";
 import { StreamEntrance } from "./StreamEntrance.tsx";
@@ -131,7 +125,6 @@ import { ToolGroup } from "./ToolGroup.tsx";
 import { type ProcessItem, processItems } from "./tool-presentation.ts";
 import { UserMessageBody } from "./UserMessageBody.tsx";
 import { useTextFind } from "./use-text-find.ts";
-import { VisualizationCards, type VisualizationServices } from "./VisualizationCards.tsx";
 
 export interface MessageEditInput {
   workspaceMode?: "preserve" | "rewind";
@@ -550,7 +543,6 @@ function GuideMessage({
 export const RunGroup = memo(function RunGroup({
   run,
   previewServices,
-  visualizationServices,
   previewAutoOpen,
   onLink,
   workspace,
@@ -564,7 +556,6 @@ export const RunGroup = memo(function RunGroup({
   readWebSourceIcon = context?.readWebSourceIcon,
   onChanges,
   onLoadToolPatch,
-  renderToolResult,
   onFileAction,
   onCopy,
   onFile,
@@ -582,13 +573,11 @@ export const RunGroup = memo(function RunGroup({
   onRetryModel?: (runId: string) => Promise<unknown>;
   run: RunView;
   previewServices?: PreviewServices;
-  visualizationServices?: VisualizationServices;
   previewAutoOpen?: ReturnType<typeof usePreviewAutoOpen>;
   sessionId?: string;
   context?: ComposerContext;
   readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
   onChanges?: (runId: string, path: string, toolCallId?: string) => void;
-  renderToolResult?: (name: string, output: string) => ReactNode;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
   onCopy?: (text: string) => Promise<void>;
@@ -627,24 +616,15 @@ export const RunGroup = memo(function RunGroup({
   useEffect(() => {
     if (!onEdit) setEditing(false);
   }, [onEdit]);
-  const presentation = useMemo(
-    () => replyPresentation(run, Boolean(visualizationServices && sessionId)),
-    [run, visualizationServices, sessionId],
-  );
-  const { reply, placement } = presentation;
-  const { answer, process, defaultOpen } = runPresentation(run, presentation);
-  const copyText = placement?.text ?? answer?.text;
+  const { answer, process, defaultOpen } = runPresentation(run);
+  const copyText = answer?.text;
   const answerSources = useMemo(() => collectAnswerSources(run, answer?.id), [run, answer?.id]);
   const previewText = useMemo(() => {
     if (run.status === "running" || !previewServices) return "";
     return run.orderedBlocks
-      .flatMap((block) => {
-        if (block.type !== "text") return [];
-        const text = block === answer ? copyText : block.text;
-        return text?.trim() ? [text] : [];
-      })
+      .flatMap((block) => (block.type === "text" && block.text.trim() ? [block.text] : []))
       .join("\n\n");
-  }, [answer, copyText, previewServices, run]);
+  }, [previewServices, run]);
   const previews = previewText && previewServices && sessionId && workspace && (
     <AssistantTurnPreviews
       runId={run.runId}
@@ -657,15 +637,6 @@ export const RunGroup = memo(function RunGroup({
   );
   // An interrupted turn may only have process text, with no separate final answer.
   const previewAnchor = previews && !answer ? process.findLast((block) => block.type === "text") : undefined;
-  // 工具行保留在工作过程里，结果卡片等整轮回复结束后再跟随正文展示。
-  const resultCards: ReactNode[] = [];
-  if (renderToolResult && run.status !== "running") {
-    for (const block of process) {
-      if (block.type !== "tool" || block.status !== "completed") continue;
-      const content = renderToolResult(block.name, block.output);
-      if (content) resultCards.push(<Fragment key={block.id}>{content}</Fragment>);
-    }
-  }
   const markers = run.compactions ?? [];
   const compacting = markers.some((marker) => marker.status === "running");
   const modelWaiting = !run.preparation && Boolean(run.modelWait || run.apiRetry?.attempt);
@@ -729,11 +700,10 @@ export const RunGroup = memo(function RunGroup({
       )}
     </div>
   );
-  const renderAssistantText = (text: string, index = 0, streaming = Boolean(reply?.streaming)) => {
-    const key = replyPartKey(`${run.runId}:answer`, index);
+  const renderAssistantText = (text: string) => {
+    const key = `${run.runId}:answer`;
     return (
       <div
-        key={`text:${index}`}
         className="answer"
         data-find-key={key}
         data-conversation-selectable="assistant"
@@ -744,7 +714,7 @@ export const RunGroup = memo(function RunGroup({
           onImage={onImage}
           onDownloadImage={context?.downloadImage}
           text={text}
-          streaming={streaming}
+          streaming={Boolean(answer?.streaming)}
           onLink={onLink}
           onCopy={onCopy}
           onFile={onFile}
@@ -829,7 +799,7 @@ export const RunGroup = memo(function RunGroup({
             )}
           </div>
         )}
-        {!run.subagentNotification && (!placement || items.length > 0) && (
+        {!run.subagentNotification && (
           <WorkProgress
             run={run}
             expanded={open}
@@ -939,24 +909,13 @@ export const RunGroup = memo(function RunGroup({
             {run.notice}
           </div>
         )}
-        {!placement && loading}
+        {loading}
         {run.error && run.status !== "running" && (
           <Notice scope="turn" message={userErrorMessage(run.error)} />
         )}
         <div className="assistant-message-row">
-          {visualizationServices && sessionId && placement && (
-            <VisualizationCards
-              sessionId={sessionId}
-              run={run}
-              services={visualizationServices}
-              parts={placement.parts}
-              renderText={renderAssistantText}
-            />
-          )}
-          {reply && !placement && renderAssistantText(reply.text)}
-          {placement && loading}
+          {answer && renderAssistantText(answer.text)}
           {answer && previews}
-          {resultCards.length > 0 && <div className="tool-result-cards">{resultCards}</div>}
           <ChangedFiles
             run={run}
             sessionId={sessionId}
@@ -1008,14 +967,12 @@ export function Conversation({
   view,
   onOpenSubagent,
   previewServices,
-  visualizationServices,
   onLink,
   workspace,
   context,
   readWebSourceIcon,
   onChanges,
   onLoadToolPatch,
-  renderToolResult,
   onFileAction,
   onCopy,
   onFile,
@@ -1061,13 +1018,11 @@ export function Conversation({
   historyRevision?: number;
   view: SessionView;
   previewServices?: PreviewServices;
-  visualizationServices?: VisualizationServices;
   workspace?: LinkContext;
   onLink: (url: string, options?: WebOpenOptions) => void;
   context?: ComposerContext;
   readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
   onChanges?: (runId: string, path: string, toolCallId?: string) => void;
-  renderToolResult?: (name: string, output: string) => ReactNode;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
   onCopy?: (text: string) => Promise<void>;
@@ -1161,7 +1116,7 @@ export function Conversation({
           following.current = false;
           const index = view.runs.findIndex((run) => run.runId === runId);
           const replyKey = `${runId}:answer`;
-          const inReply = match.key === replyKey || match.key.startsWith(`${replyKey}:part:`);
+          const inReply = match.key === replyKey;
           if (!inReply && match.key !== `${runId}:user`) {
             setExpanded((current) => (current[runId] ? current : { ...current, [runId]: true }));
             setBlocks((current) => (current[match.key] ? current : { ...current, [match.key]: true }));
@@ -1202,13 +1157,12 @@ export function Conversation({
         });
       } else scroll();
     },
-    [sessionId, findQuery, view.runs, visualizationServices],
+    [sessionId, findQuery, view.runs],
   );
   const commandNames = useMemo(() => customCommandNames(suggestions ?? []), [suggestions]);
   const agentNames = useMemo(() => subagentNames(suggestions ?? []), [suggestions]);
   const findTargets = useConversationFindTargets({
     runs: view.runs,
-    visualizations: Boolean(visualizationServices && sessionId),
     active: Boolean(findQuery),
     sessionId: view.sessionId,
     workspace,
@@ -1698,7 +1652,6 @@ export function Conversation({
           suggestions={suggestions}
           workspace={workspace}
           run={run}
-          visualizationServices={visualizationServices}
           previewServices={previewServices}
           previewAutoOpen={previewAutoOpen}
           sessionId={sessionId}
@@ -1710,7 +1663,6 @@ export function Conversation({
           onRetryModel={onRetryModel}
           onChanges={onChanges}
           onLoadToolPatch={onLoadToolPatch}
-          renderToolResult={renderToolResult}
           onFileAction={onFileAction}
           onCopy={onCopy}
           onFile={onFile}
@@ -1742,7 +1694,6 @@ export function Conversation({
       suggestions,
       workspace,
       previewServices,
-      visualizationServices,
       previewAutoOpen,
       sessionId,
       context,
@@ -1754,7 +1705,6 @@ export function Conversation({
       onRetryModel,
       onChanges,
       onLoadToolPatch,
-      renderToolResult,
       onFileAction,
       onCopy,
       onFile,

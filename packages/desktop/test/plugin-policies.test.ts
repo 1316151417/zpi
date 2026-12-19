@@ -5,42 +5,29 @@ import { expect, test, vi } from "vitest";
 import { SessionHost } from "../src/main/session-host.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
 
-test("title, notification and memory policies follow frozen plugin enablement across restart", async () => {
+test("title and notification policies follow frozen plugin enablement across restart", async () => {
   const f = await fixture();
   const notify = vi.fn();
   f.host.setNotificationSink(notify);
-  await mkdir(join(f.resources, ".zpi"), { recursive: true });
-  const path = join(f.resources, ".zpi", "MEMORY.md");
-  await writeFile(path, "- [test] FROZEN_MEMORY");
-  const memory = vi.spyOn(f.host.plugins.memory, "capture");
   await run(f, "Freeze policy plugins");
-  expect(memory).toHaveBeenCalled();
   expect(notify).toHaveBeenCalledTimes(1);
-  expect(f.host.sessions.get(f.session.id)?.systemPrompt).toContain("FROZEN_MEMORY");
   const originalTitles = f.server.titleRequests.length;
-  for (const id of [desktopPluginIds.memory, desktopPluginIds.title, desktopPluginIds.notifications])
+  for (const id of [desktopPluginIds.title, desktopPluginIds.notifications])
     f.settings.setPluginEnabled(id, false);
   const next = await f.host.createSession(null);
-  memory.mockClear();
   notify.mockClear();
   await f.host.startRun({ sessionId: next.id, text: "Disabled policy plugins" });
   await f.host.activeRuns.get(next.id)?.done;
-  expect(memory).not.toHaveBeenCalled();
   expect(notify).not.toHaveBeenCalled();
   expect(f.server.titleRequests).toHaveLength(originalTitles);
   await f.host.close();
   const restored = new SessionHost(f.dir, f.settings, f.resources, f.workspace);
   cleanup.push(() => restored.close());
   await restored.init();
-  await writeFile(path, "- [test] RESTORED_FROZEN_MEMORY");
-  const restoredMemory = vi.spyOn(restored.plugins.memory, "capture");
   restored.setNotificationSink(notify);
   await restored.startRun({ sessionId: f.session.id, text: "Continue frozen policy" });
   await restored.activeRuns.get(f.session.id)?.done;
-  expect(restoredMemory).not.toHaveBeenCalled();
   expect(notify).toHaveBeenCalledTimes(1);
-  expect(restored.sessions.get(f.session.id)?.systemPrompt).toContain("FROZEN_MEMORY");
-  expect(restored.sessions.get(f.session.id)?.systemPrompt).not.toContain("RESTORED_FROZEN_MEMORY");
 });
 
 test("local plugins share command and prompt assembly, keep imported versions, and contribute agents and skills", async () => {
