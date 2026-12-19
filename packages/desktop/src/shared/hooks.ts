@@ -38,7 +38,7 @@ export interface HookTarget {
 }
 export interface PluginHookDetail {
   event: HookEvent;
-  type: "native" | "process" | "command";
+  type: "process" | "command";
   command: string;
   args?: string[];
   matcher?: string;
@@ -48,7 +48,6 @@ export interface PluginHookGroup {
   id: string;
   name: string;
   enabled: boolean;
-  builtin: boolean;
   hooks: PluginHookDetail[];
 }
 export interface HooksCatalog {

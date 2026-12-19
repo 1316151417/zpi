@@ -1,4 +1,3 @@
-import { builtinPluginCatalog, builtinPluginHooks, defaultPluginSettings } from "@zpi-dev/builtin-plugins";
 import type { HookEvent, PluginSnapshot } from "@zpi-dev/coding-agent";
 import type { CommandHook } from "@zpi-dev/plugin-compat";
 import type { PublicSettings } from "../../shared/bridge.ts";
@@ -9,29 +8,12 @@ export function pluginHookGroups(
   settings: PublicSettings["plugins"],
   local: PluginSnapshot[],
 ): PluginHookGroup[] {
-  return [...builtinPluginCatalog, ...local].flatMap((plugin) => {
-    const builtin = builtinPluginCatalog.some((entry) => entry.id === plugin.id);
-    const hooks = builtin
-      ? builtinPluginHooks(plugin).map(({ event, matcher, description }) => ({
-          event,
-          matcher,
-          type: "native" as const,
-          command: description,
-        }))
-      : ((plugin.options?.hooks ?? []) as unknown as CommandHook[]).map((hook) => ({
-          ...hook,
-          event: hook.event as HookEvent,
-        }));
-    return hooks.length
-      ? [
-          {
-            id: plugin.id,
-            name: plugin.name ?? plugin.id,
-            builtin,
-            enabled: settings.enabled[plugin.id] ?? defaultPluginSettings.enabled[plugin.id] ?? false,
-            hooks,
-          },
-        ]
-      : [];
+  return local.flatMap((plugin) => {
+    const hooks = ((plugin.options?.hooks ?? []) as unknown as CommandHook[]).map((hook) => ({
+      ...hook,
+      event: hook.event as HookEvent,
+    }));
+    if (!hooks.length) return [];
+    return [{ id: plugin.id, name: plugin.name ?? plugin.id, enabled: settings.enabled[plugin.id] === true, hooks }];
   });
 }

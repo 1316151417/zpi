@@ -114,12 +114,6 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
   },
 ];
 export const builtinPluginCatalog: readonly PluginSnapshot[] = [...builtinPlugins, ...desktopPluginManifests];
-export const builtinPluginMetadata = builtinPluginCatalog.map(({ id, version, name, description }) => ({
-  id,
-  version,
-  name,
-  description,
-}));
 export interface BuiltinHookDeclaration {
   key: string;
   event: HookEvent;
@@ -127,7 +121,6 @@ export interface BuiltinHookDeclaration {
   matcher?: string;
   onError?: "block";
 }
-/** One declaration feeds runtime binding and the read-only settings projection. */
 export function builtinPluginHooks(plugin: PluginSnapshot): BuiltinHookDeclaration[] {
   switch (plugin.id) {
     case desktopPluginIds.title:
@@ -143,7 +136,10 @@ export function builtinPluginHooks(plugin: PluginSnapshot): BuiltinHookDeclarati
 }
 export const defaultPluginSettings = {
   version: 2 as const,
-  enabled: Object.fromEntries(builtinPluginCatalog.map((plugin) => [plugin.id, true])),
+  enabled: {
+    [desktopPluginIds.collaboration]: true,
+    [desktopPluginIds.notifications]: true,
+  } as Record<string, boolean>,
   options: {} as Record<string, JsonObject>,
 };
 export function validateBuiltinPluginOptions(id: string, options: JsonObject): void {
@@ -153,6 +149,6 @@ export function validateBuiltinPluginOptions(id: string, options: JsonObject): v
 }
 export function enabledBuiltinPlugins(settings: typeof defaultPluginSettings): PluginSnapshot[] {
   return builtinPluginCatalog
-    .filter((plugin) => settings.enabled[plugin.id] ?? defaultPluginSettings.enabled[plugin.id])
+    .filter((plugin) => !Object.hasOwn(defaultPluginSettings.enabled, plugin.id) || settings.enabled[plugin.id] !== false)
     .map((plugin) => ({ ...plugin, options: { ...plugin.options, ...settings.options[plugin.id] } }));
 }

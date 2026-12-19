@@ -185,6 +185,9 @@ export class SettingsStore {
         }
         upgradePluginSettings(raw.plugins);
         this.validateData(raw);
+        for (const { id } of builtinPluginCatalog) {
+          if (!Object.hasOwn(defaultPluginSettings.enabled, id)) delete raw.plugins.enabled[id];
+        }
         this.data = {
           ...raw,
           interface: {
@@ -545,7 +548,7 @@ export class SettingsStore {
   }
   setPluginEnabled(id: string, enabled: boolean): PublicSettings {
     if (
-      (!builtinPluginCatalog.some((plugin) => plugin.id === id) &&
+      (id !== desktopPluginIds.collaboration &&
         !(this.state.getSetting<{ id: string }[]>("plugins.local") ?? []).some(
           (plugin) => plugin.id === id,
         )) ||

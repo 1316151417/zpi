@@ -33,7 +33,7 @@ function HookRow({
     <>
       <span className="hook-row-title">
         <strong>{hook.event}</strong>
-        <span className="hook-badge">{hook.type === "native" ? "内置" : hook.type}</span>
+        <span className="hook-badge">{hook.type}</span>
         {hook.matcher && (
           <span className="hook-badge" title={hook.matcher}>
             {hook.matcher}
@@ -298,9 +298,7 @@ export function HooksSettings({ onOpenPlugins }: { onOpenPlugins(): void }) {
                   {group.name} <span>{group.hooks.length}</span>
                 </h2>
                 <div className="hook-plugin-state">
-                  <span className="hook-badge">
-                    {group.builtin ? "系统内置插件" : "插件"} · {group.enabled ? "已启用" : "已停用"}
-                  </span>
+                  <span className="hook-badge">插件 · {group.enabled ? "已启用" : "已停用"}</span>
                   <button type="button" onClick={onOpenPlugins}>
                     管理插件
                   </button>

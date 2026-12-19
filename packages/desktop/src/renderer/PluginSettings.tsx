@@ -1,5 +1,4 @@
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { builtinPluginMetadata, defaultPluginSettings } from "@zpi-dev/builtin-plugins";
 import type { PluginMetadata } from "@zpi-dev/coding-agent";
 import { ChevronDown, FolderOpen, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -11,7 +10,7 @@ import { userErrorMessage } from "./user-error.ts";
 import "./plugin-settings.css";
 
 export function PluginSettings() {
-  const enabled = useStore((state) => state.settings?.plugins?.enabled ?? defaultPluginSettings.enabled);
+  const enabled = useStore((state) => state.settings?.plugins?.enabled);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [local, setLocal] = useState<PluginMetadata[]>([]);
@@ -66,7 +65,7 @@ export function PluginSettings() {
       </span>
       <SettingsSwitch
         aria-label={plugin.name ?? plugin.id}
-        checked={enabled[plugin.id] ?? defaultPluginSettings.enabled[plugin.id] ?? false}
+        checked={enabled?.[plugin.id] === true}
         disabled={saving}
         onCheckedChange={(checked) => {
           void save(() => window.zpi.setPluginEnabled(plugin.id, checked));
@@ -141,14 +140,6 @@ export function PluginSettings() {
             )}
           </div>
         )}
-      </section>
-      <section aria-label="内置插件" className="plugin-section">
-        <header className="plugin-section-heading">
-          <h2>
-            内置插件 <span>{builtinPluginMetadata.length}</span>
-          </h2>
-        </header>
-        <div className="settings-group">{builtinPluginMetadata.map(toggle)}</div>
       </section>
       {error && (
         <p role="alert" className="run-error">
