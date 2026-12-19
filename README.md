@@ -26,8 +26,6 @@ npx @zpi-dev/desktop
 npm install @zpi-dev/agent-sdk
 ```
 
-[订单查询示例](examples/agent-sdk.ts) 展示了如何用 `defineTool` 注册一个函数，让 `query` 调用它并返回结果。在本仓库安装依赖并设置 `DEEPSEEK_API_KEY` 后，可用 `npm run example:sdk` 运行；它会发起真实模型请求。
-
 ## 从源码开发
 
 在仓库根目录安装依赖并启动桌面开发窗口：
@@ -43,6 +41,6 @@ npm run dev
 | `npm run test:unit` | 运行单元测试 |
 | `npm run build` | 构建桌面应用 |
 | `npm run build:sdk` | 构建 Agent SDK |
-| `npm run migrate:sessions` | 批量迁移旧版 JSONL 会话，参见[迁移说明](docs/migrate-sessions.md) |
+| `npm run migrate:sessions` | 批量迁移旧版 JSONL 会话 |
 
 桌面应用源码在 [packages/desktop](packages/desktop/)，SDK 源码在 [packages/agent-sdk](packages/agent-sdk/)。官网上的 **ZPI Quick Chat** 是用 `Option + Space` 唤起的 macOS 浮窗，在[独立仓库](https://github.com/1316151417/zpi-quick-chat)维护，不随本仓库的桌面应用启动。

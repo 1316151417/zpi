@@ -1,4 +1,4 @@
-// Adapted from ZCode a4b44451, Apache-2.0. See the distributed NOTICE.
+// Adapted from ZCode a4b44451, Apache-2.0.
 
 import {
   type AssistantMessage,

@@ -1,4 +1,4 @@
-// Adapted from ZCode 82a618d4 (Apache-2.0). See packages/desktop/NOTICE.
+// Adapted from ZCode 82a618d4 (Apache-2.0).
 export type DiagramPoint = {
   x: number;
   y: number;

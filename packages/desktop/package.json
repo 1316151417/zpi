@@ -10,8 +10,7 @@
   "files": [
     "bin",
     "dist",
-    "scripts",
-    "NOTICE"
+    "scripts"
   ],
   "engines": {
     "node": ">=24 <25"

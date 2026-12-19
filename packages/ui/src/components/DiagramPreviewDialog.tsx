@@ -1,4 +1,4 @@
-// Adapted from ZCode 82a618d4 (Apache-2.0). See packages/desktop/NOTICE.
+// Adapted from ZCode 82a618d4 (Apache-2.0).
 import { CircleMinus, CirclePlus, X } from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,

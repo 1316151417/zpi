@@ -1,5 +1,5 @@
 // Rendering queue, palette normalization and base theme adapted from ZCode 872ad960.
-// Apache-2.0; desktop labels and theme tokens adapted for ZPI. SVG labels and preview follow ZCode 82a618d4. See packages/desktop/NOTICE.
+// Apache-2.0; desktop labels and theme tokens adapted for ZPI. SVG labels and preview follow ZCode 82a618d4.
 import { createMermaidPlugin, type MermaidConfig } from "@streamdown/mermaid";
 import { Maximize2 } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useState } from "react";

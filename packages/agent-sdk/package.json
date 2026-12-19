@@ -18,8 +18,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
-    "dist",
-    "NOTICE"
+    "dist"
   ],
   "engines": {
     "node": ">=24 <25"
