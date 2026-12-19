@@ -1,21 +1,5 @@
-import type { Model, ModelCompat, ProviderApi } from "../types.ts";
-import catalog from "./catalog.json" with { type: "json" };
+import type { ModelCompat, ProviderApi, ReasoningConfig } from "../types.ts";
 
-export interface DiscoveredModel {
-  id: string;
-  name?: string;
-  input?: ("text" | "image" | "video" | "pdf")[];
-  reasoning?: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-  compat?: ModelCompat;
-  thinkingLevelMap?: Model["thinkingLevelMap"];
-  defaultThinkingLevel?: Model["defaultThinkingLevel"];
-  availability?: "listed" | "unverified";
-  samplingParams?: Model["samplingParams"];
-  serviceTiers?: Model["serviceTiers"];
-  metadataSource?: "remote" | "catalog" | "defaults";
-}
 export const providerPresets = [
   {
     id: "openai-chatgpt",
@@ -23,7 +7,6 @@ export const providerPresets = [
     family: "openai",
     baseUrl: "https://api.openai.com/v1",
     envKeys: [],
-    catalog: "openai-chatgpt",
   },
   {
     id: "openai-api",
@@ -31,7 +14,6 @@ export const providerPresets = [
     family: "openai",
     baseUrl: "https://api.openai.com/v1",
     envKeys: ["OPENAI_API_KEY"],
-    catalog: "openai-chatgpt",
   },
   {
     id: "deepseek",
@@ -39,7 +21,6 @@ export const providerPresets = [
     family: "deepseek",
     baseUrl: "https://api.deepseek.com",
     envKeys: ["DEEPSEEK_API_KEY"],
-    catalog: "deepseek",
   },
   {
     id: "zhipu-coding",
@@ -47,7 +28,6 @@ export const providerPresets = [
     family: "zhipu",
     baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
     envKeys: ["ZHIPU_API_KEY", "ZHIPU_CODING_API_KEY", "ZAI_CODING_CN_API_KEY"],
-    catalog: "zai-coding-cn",
   },
   {
     id: "zhipu-api",
@@ -55,7 +35,6 @@ export const providerPresets = [
     family: "zhipu",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     envKeys: ["ZHIPU_PAYGO_API_KEY", "ZHIPU_STANDARD_API_KEY"],
-    catalog: "zai",
   },
   {
     id: "minimax-coding",
@@ -63,7 +42,6 @@ export const providerPresets = [
     family: "minimax",
     baseUrl: "https://api.minimax.cn/v1",
     envKeys: ["MINIMAX_API_KEY"],
-    catalog: "minimax-cn",
   },
   {
     id: "minimax-api",
@@ -71,7 +49,6 @@ export const providerPresets = [
     family: "minimax",
     baseUrl: "https://api.minimax.cn/v1",
     envKeys: ["MINIMAX_PAYGO_API_KEY"],
-    catalog: "minimax-cn",
   },
   {
     id: "mimo-coding",
@@ -79,7 +56,6 @@ export const providerPresets = [
     family: "mimo",
     baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
     envKeys: ["MIMO_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY"],
-    catalog: "xiaomi-token-plan-cn",
   },
   {
     id: "mimo-api",
@@ -87,90 +63,14 @@ export const providerPresets = [
     family: "mimo",
     baseUrl: "https://api.xiaomimimo.com/v1",
     envKeys: ["MIMO_PAYGO_API_KEY", "XIAOMI_API_KEY"],
-    catalog: "xiaomi",
   },
 ] as const;
 export type ProviderPresetId = (typeof providerPresets)[number]["id"];
 export function getProviderPreset(id: string) {
   return providerPresets.find((preset) => preset.id === id);
 }
-const catalogNames = new Map(
-  Object.values(catalog)
-    .flat()
-    .map((model) => [model.id.toLowerCase(), model.name]),
-);
-const brandNames = new Map(
-  ["GPT", "GLM", "DeepSeek", "MiniMax", "MiMo", "Qwen"].map((brand) => [brand.toLowerCase(), brand]),
-);
-const editionNames = new Map(["FlashX", "HighSpeed", "UltraSpeed"].map((name) => [name.toLowerCase(), name]));
-
-/** Format versioned model IDs without changing the wire identifier or a custom provider's own label. */
-export function defaultModelName(model: Pick<DiscoveredModel, "id" | "name">, preset?: string): string {
-  const { id } = model;
-  const name = model.name?.trim();
-  if (!preset && name && name !== id) return name;
-  const known = catalogNames.get(id.toLowerCase());
-  if (known) return known;
-  const match = /^([a-z]+)(-?)([vm]?\d+(?:\.\d+)*v?)((?:-[a-z0-9]+)*)$/i.exec(id);
-  const brand = match && brandNames.get(match[1].toLowerCase());
-  if (!match || !brand) return name || id;
-  const suffix = match[4].replace(
-    /-([a-z0-9]+)/gi,
-    (_, part: string) => `-${editionNames.get(part.toLowerCase()) ?? part[0].toUpperCase() + part.slice(1)}`,
-  );
-  return brand + match[2] + match[3].toUpperCase() + suffix;
-}
-export function presetModels(id: string, api: ProviderApi = "openai-completions"): DiscoveredModel[] {
-  const preset = getProviderPreset(id);
-  const models = preset?.catalog ? (structuredClone(catalog[preset.catalog]) as DiscoveredModel[]) : [];
-  // Replacement history belongs to the catalog, never to persisted model settings.
-  for (const model of models) Reflect.deleteProperty(model, "replaces");
-  if (api !== "anthropic-messages") return models;
-  return models.map((model) => {
-    const compat: ModelCompat = {
-      supportsEagerToolInputStreaming: false,
-      supportsLongCacheRetention: false,
-      allowEmptySignature: true,
-      ...(preset?.family === "deepseek" ||
-      preset?.family === "minimax" ||
-      model.compat?.supportsReasoningEffort
-        ? { forceAdaptiveThinking: true }
-        : {}),
-    };
-    const result = { ...model, compat };
-    delete result.samplingParams;
-    return result;
-  });
-}
-// Saved models may predate capability discovery. Only use catalog defaults on OpenAI transports.
-export function supportsResponseVerbosity(model: Model): boolean {
-  if (model.compat?.supportsVerbosity !== undefined) return model.compat.supportsVerbosity;
-  if (
-    model.auth !== "chatgpt" &&
-    model.baseUrl.replace(/\/+$/, "") !== getProviderPreset("openai-api")?.baseUrl
-  )
-    return false;
-  return catalog["openai-chatgpt"].some((entry) => entry.id === model.id && entry.compat.supportsVerbosity);
-}
 export function usesChatGPTAuth(preset?: string): boolean {
   return preset === "openai-chatgpt";
-}
-export function modelServiceTiers(
-  preset: string | undefined,
-  model: { id: string; serviceTiers?: string[] },
-): string[] | undefined {
-  return (
-    model.serviceTiers ?? presetModels(preset ?? "").find((entry) => entry.id === model.id)?.serviceTiers
-  );
-}
-export function replacementModelId(preset: string, id: string): string | undefined {
-  const key = getProviderPreset(preset)?.catalog;
-  return key
-    ? catalog[key].find((model) => "replaces" in model && model.replaces.includes(id))?.id
-    : undefined;
-}
-export function isLegacyOpenAIModel(id: string): boolean {
-  return replacementModelId("openai-chatgpt", id) !== undefined;
 }
 const anthropicBaseUrls: Record<string, string> = {
   deepseek: "https://api.deepseek.com/anthropic",
@@ -198,6 +98,58 @@ export function providerBaseUrl(preset: string, api = providerApi(preset)): stri
   if (!descriptor || !providerApis(preset).includes(api)) throw new Error("configuration: 不支持的预置协议");
   return api === "anthropic-messages" ? anthropicBaseUrls[preset] : descriptor.baseUrl;
 }
+
+export const modelDefaults = {
+  contextWindow: 500000,
+  maxTokens: 128000,
+  reasoning: true,
+  defaultThinkingLevel: "medium",
+} as const;
+
+export function modelProtocolDefaults(
+  api: ProviderApi,
+  preset?: string,
+): { compat: ModelCompat; reasoningConfig: ReasoningConfig; samplingParams?: Record<string, unknown> } {
+  const levels = ["low", "medium", "high", "xhigh", "max"];
+  const disabled = 'reasoningLevel == "none" ? {"thinking": {"type": "disabled"}} : ';
+  if (api === "anthropic-messages")
+    return {
+      compat: {
+        forceAdaptiveThinking: true,
+        ...(preset
+          ? {
+              supportsEagerToolInputStreaming: false,
+              supportsLongCacheRetention: false,
+              allowEmptySignature: true,
+            }
+          : {}),
+      },
+      reasoningConfig: {
+        levels,
+        map: `${disabled}{"thinking": {"type": "adaptive"}, "output_config": {"effort": reasoningLevel}}`,
+      },
+    };
+  const compat: ModelCompat = { supportsReasoningEffort: true };
+  const family = preset && getProviderPreset(preset)?.family;
+  if (api === "openai-completions" && family && family !== "openai") {
+    const thinking =
+      family === "zhipu"
+        ? { type: "enabled", clear_thinking: false }
+        : { type: family === "minimax" ? "adaptive" : "enabled" };
+    if (family === "deepseek" || family === "zhipu") compat.maxTokensField = "max_tokens";
+    if (family === "deepseek" || family === "mimo") compat.requiresReasoningContentOnAssistantMessages = true;
+    return {
+      compat,
+      reasoningConfig: {
+        levels,
+        map: `${disabled}{"thinking": ${JSON.stringify(thinking)}, "reasoning_effort": reasoningLevel}`,
+      },
+      ...(family === "minimax" ? { samplingParams: { reasoning_split: true } } : {}),
+    };
+  }
+  return { compat, reasoningConfig: { levels, map: '{"reasoning_effort": reasoningLevel}' } };
+}
+
 export function discoverProviderCredentials(env: Record<string, string | undefined>) {
   return providerPresets.flatMap((preset) => {
     const envKey = preset.envKeys.find(

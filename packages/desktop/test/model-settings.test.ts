@@ -13,18 +13,14 @@ it.each([
   { levels: ["brief", "balanced", "thorough"], expected: "balanced" },
   { levels: ["brief", "balanced", "thorough", "deep"], expected: "balanced" },
   { levels: [], expected: "none" },
-])(
-  "defaults to $expected for ordered choices $levels, ignoring provider defaults",
-  ({ levels, expected }) => {
-    const model = {
-      id: "test",
-      reasoning: true,
-      defaultThinkingLevel: levels.at(-1),
-      reasoningConfig: { levels, map: '{"reasoning_effort": reasoningLevel}' },
-    };
-    expect(defaultPreset(model)).toBe(expected);
-  },
-);
+])("defaults to $expected for ordered choices $levels", ({ levels, expected }) => {
+  const model = {
+    id: "test",
+    reasoning: true,
+    reasoningConfig: { levels, map: '{"reasoning_effort": reasoningLevel}' },
+  };
+  expect(defaultPreset(model)).toBe(expected);
+});
 
 it("chooses among actual displayed strengths and keeps non-reasoning models off", () => {
   expect(
@@ -36,51 +32,20 @@ it("chooses among actual displayed strengths and keeps non-reasoning models off"
   ).toBe("none");
   expect(defaultPreset({ id: "plain", reasoning: false, defaultThinkingLevel: "high" })).toBe("none");
   for (const defaultThinkingLevel of ["low", "high"]) {
-    expect(defaultPreset({ id: "gpt", reasoning: true, defaultThinkingLevel })).toBe("medium");
+    expect(defaultPreset({ id: "gpt", reasoning: true, defaultThinkingLevel })).toBe(defaultThinkingLevel);
   }
 });
 
-it("refreshes recommended models in discovery order and removes missing recommended models", () => {
+it("appends only new account models and preserves manual settings, order and missing models", () => {
   const current: ModelSettings[] = [
-    { id: "old", contextWindow: 1_000, useRecommendedConfig: true },
-    { id: "updated", contextWindow: 1_000, useRecommendedConfig: true },
+    { id: "old", contextWindow: 1_000 },
+    { id: "updated", enabled: false, displayName: "主力", contextWindow: 1_000 },
   ];
   const discovered: ModelSettings[] = [
     { id: "new", contextWindow: 8_000 },
     { id: "updated", contextWindow: 16_000 },
   ];
-  expect(mergeDiscoveredModels(current, discovered)).toEqual([
-    { id: "new", contextWindow: 8_000, useRecommendedConfig: true },
-    { id: "updated", contextWindow: 16_000, useRecommendedConfig: true },
-  ]);
-});
-
-it("keeps the user's enabled state when refreshing recommended configuration", () => {
-  expect(
-    mergeDiscoveredModels(
-      [{ id: "model", enabled: false, useRecommendedConfig: true }],
-      [{ id: "model", enabled: true, contextWindow: 16_000 }],
-    ),
-  ).toEqual([{ id: "model", enabled: false, contextWindow: 16_000, useRecommendedConfig: true }]);
-});
-
-it("retains manual models outside the current discovery catalog", () => {
-  const custom: ModelSettings = { id: "manual", useRecommendedConfig: false, maxTokens: 8_000 };
-  const merged = mergeDiscoveredModels([custom], [{ id: "discovered" }]);
-  expect(merged.map((model) => model.id)).toEqual(["discovered", "manual"]);
-  expect(merged[1]).toBe(custom);
-});
-
-it("preserves the original custom draft and its unsaved fields when discovery matches its ID", () => {
-  const draft = {
-    id: "custom",
-    useRecommendedConfig: false,
-    contextWindow: 8_000,
-    samplingText: '{"temperature": 0.4',
-    reasoningConfig: { levels: ["high"], map: '{"reasoning_effort": reasoningLevel}' },
-  };
-  const discovered = { ...draft, contextWindow: 16_000, samplingText: "" };
-  expect(mergeDiscoveredModels([draft], [discovered])[0]).toBe(draft);
+  expect(mergeDiscoveredModels(current, discovered)).toEqual([...current, discovered[0]]);
 });
 
 it("keeps disabled reasoning configuration intact when invalid mapping is rejected", async () => {
@@ -100,15 +65,9 @@ it("keeps disabled reasoning configuration intact when invalid mapping is reject
   });
 });
 
-it("uses brand names for old snapshots and newly discovered versions while preserving aliases", () => {
-  const saved = { id: "gpt-6.3-astra", name: "GPT-6.2 Astra" };
-  expect(modelDisplayName(saved, "openai-chatgpt")).toBe("GPT-6.3-Astra");
-  expect(modelDisplayName({ ...saved, displayName: " 主力 " }, "openai-chatgpt")).toBe("主力");
-  expect(modelDisplayName({ ...saved, displayName: " " }, "openai-api")).toBe("GPT-6.3-Astra");
-  expect(modelDisplayName({ id: "deepseek-flash", name: "Flash" }, "deepseek")).toBe("DeepSeek-V4.1-Flash");
-  expect(modelDisplayName({ id: "glm-5.4-flashx" }, "zhipu-coding")).toBe("GLM-5.4-FlashX");
-  expect(modelDisplayName({ id: "mimo-v2.7-pro-ultraspeed" }, "mimo-api")).toBe("MiMo-V2.7-Pro-UltraSpeed");
-  expect(modelDisplayName({ id: "qwen3.8-flash" })).toBe("Qwen3.8-Flash");
-  expect(modelDisplayName({ id: "gpt-6.3-astra", name: "Local" })).toBe("Local");
-  expect(modelDisplayName({ id: "org/other-id" })).toBe("org/other-id");
+it("uses the wire ID unless the user supplies a display name", () => {
+  const saved = { id: "org/other-id", name: "Remote name" };
+  expect(modelDisplayName(saved)).toBe(saved.id);
+  expect(modelDisplayName({ ...saved, displayName: " 主力 " })).toBe("主力");
+  expect(modelDisplayName({ ...saved, displayName: " " })).toBe(saved.id);
 });

@@ -174,7 +174,7 @@ it("snoozing one question does not disable automatic continuation for other ques
   }
 });
 
-it("snapshots the plugin for new sessions, resumes with answers, and restores the choice after restart", async () => {
+it("questions remain enabled in new sessions and answers survive restart", async () => {
   const f = await fixture((_, response, index) => {
     if (index === 0) {
       send(
@@ -196,12 +196,11 @@ it("snapshots the plugin for new sessions, resumes with answers, and restores th
       done(response);
     }
   });
-  f.settings.setPluginEnabled("zpi.questions", true);
   const session = await f.host.createSession(f.a.id);
   await f.host.startRun({ sessionId: session.id, text: "choose" });
   const running = f.host.activeRuns.get(session.id)?.done;
   await expect.poll(() => f.host.getSessionSnapshot(session.id).view.question?.id).toBe("ask");
-  f.settings.setPluginEnabled("zpi.questions", false);
+  expect(() => f.settings.setPluginEnabled("zpi.questions", false)).toThrow("无效插件");
   f.host.plugins.questions.respond(session.id, "ask", { answers: { "使用哪种方案？": "B" } });
   await running;
   expect(JSON.stringify(f.server.requests[1].messages)).toContain("B");
@@ -214,7 +213,7 @@ it("snapshots the plugin for new sessions, resumes with answers, and restores th
   const next = await f.host.createSession(f.a.id);
   await f.host.startRun({ sessionId: next.id, text: "new" });
   await f.host.activeRuns.get(next.id)?.done;
-  expect(JSON.stringify(f.server.requests.at(-1)?.tools)).not.toContain("AskUserQuestion");
+  expect(JSON.stringify(f.server.requests.at(-1)?.tools)).toContain("AskUserQuestion");
   await f.host.close();
   const restored = new SessionHost(f.dir, f.settings, f.dir, undefined, undefined);
   await restored.init();

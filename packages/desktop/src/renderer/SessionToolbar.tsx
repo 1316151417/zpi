@@ -225,7 +225,7 @@ export function ModelToolbar({
           <Menu.Trigger className="model-trigger" aria-label="模型选择" disabled={updating}>
             <span className="model-label">
               {chosen && configured && selectionValid
-                ? modelDisplayName(configured, provider?.preset)
+                ? modelDisplayName(configured)
                 : chosen
                   ? "重新选择模型"
                   : "模型选择"}
@@ -333,7 +333,7 @@ export function ModelToolbar({
                             }}
                             onClick={() => select(p.id, m.id, defaultPreset(m))}
                           >
-                            <span>{modelDisplayName(m, p.preset)}</span>
+                            <span>{modelDisplayName(m)}</span>
                             <ChevronRight size={12} />
                           </Menu.SubTrigger>
                           <Menu.Portal>

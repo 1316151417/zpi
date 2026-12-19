@@ -2,12 +2,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-  fetchProviderModels,
-  getProviderPreset,
-  type ModelDiscoveryInput,
-  usesChatGPTAuth,
-} from "@zpi-dev/ai";
+import { usesChatGPTAuth } from "@zpi-dev/ai";
 import { imageLimits } from "@zpi-dev/coding-agent";
 import { attachmentLimitMessage } from "@zpi-dev/ui/errors";
 import {
@@ -33,6 +28,7 @@ import type {
   CombinedSelection,
   ErrorCode,
   InterfacePreferences,
+  ModelRename,
   ProviderInput,
   Result,
   RunInput,
@@ -199,14 +195,6 @@ async function launch(): Promise<void> {
   });
   const settings = new SettingsStore(storage.directory, encryption, state);
   nativeTheme.themeSource = settings.get().interface.theme;
-  let discovered: string[] = [];
-  if (!testMode) {
-    try {
-      discovered = settings.discoverEnvironment(process.env);
-    } catch (error) {
-      errors.write("settings.discovery", error);
-    }
-  }
   const chatgptAuth = new ChatGPTAuth(settings, requestFetch, errors);
   if (testMode && process.env.ZPI_TEST_BASE_URL && settings.get().providers.length === 0)
     settings.saveProvider({
@@ -309,36 +297,10 @@ async function launch(): Promise<void> {
       return;
     errors.write(`renderer.${details.source}`, { message: details.message, stack: details.stack });
   });
-  const settingsReady = new Promise<void>((resolveReady) =>
-    window.webContents.once("did-finish-load", () => resolveReady()),
-  );
   host.onTasksChanged(() => {
     if (!window.isDestroyed() && !window.webContents.isDestroyed())
       window.webContents.send("zpi:tasks-changed");
   });
-  for (const id of discovered) {
-    const original = settings.snapshot(id);
-    void fetchProviderModels(
-      { preset: original.preset, api: original.api, apiKey: original.apiKey },
-      requestFetch,
-    )
-      .then(async (result) => {
-        if (result.source !== "remote" || ending) return;
-        if (!settings.get().providers.some((provider) => provider.id === id)) return;
-        const current = settings.snapshot(id);
-        if (JSON.stringify(current) !== JSON.stringify(original)) return;
-        settings.saveProvider({
-          ...original,
-          models: result.models.map((model) => ({ ...model, useRecommendedConfig: true })),
-        });
-        await settingsReady;
-        if (!window.isDestroyed()) window.webContents.send("zpi:settings", settings.get());
-      })
-      .catch((error) => {
-        errors.write("models.discovery", error, { providerId: id });
-        /* Keep the usable catalog; settings offers explicit retry. */
-      });
-  }
   const rendererUrl = process.env.ZPI_DEV_URL ?? pathToFileURL(join(dir, "../renderer/index.html")).href;
   const shortcuts = new ShortcutController(
     globalShortcut,
@@ -652,7 +614,7 @@ async function launch(): Promise<void> {
         openExternal: 1,
         saveProvider: 1,
         reorderProviders: 1,
-        discoverModels: 1,
+        fetchChatGPTModels: 1,
         deleteProvider: 1,
       };
       if (args.length !== count[method as (typeof methods)[number]])
@@ -1282,37 +1244,24 @@ async function launch(): Promise<void> {
         case "disconnectChatGPT":
           value = await chatgptAuth.disconnect(string(0));
           break;
-        case "discoverModels": {
-          const input = object(0, ["preset", "providerId", "baseUrl", "apiKey", "api"]);
-          if (Object.values(input).some((value) => typeof value !== "string"))
-            throw new Error("invalid_input: 模型发现参数无效");
-          const saved =
-            typeof input.providerId === "string" ? settings.snapshot(input.providerId) : undefined;
-          const preset = input.preset ?? saved?.preset;
-          if (preset && (typeof preset !== "string" || !getProviderPreset(preset)))
-            throw new Error("invalid_input: 未知厂商");
-          value = await fetchProviderModels(
-            {
-              preset,
-              api: input.api ?? saved?.api,
-              baseUrl: input.baseUrl ?? saved?.baseUrl,
-              apiKey: usesChatGPTAuth(preset as string | undefined)
-                ? saved
-                  ? await settings.getRequestApiKey(saved.id, requestFetch)
-                  : (() => {
-                      throw new Error("configuration: 请先登录 ChatGPT");
-                    })()
-                : (input.apiKey ?? saved?.apiKey ?? ""),
-            } as ModelDiscoveryInput,
-            requestFetch,
-          );
+        case "fetchChatGPTModels":
+          value = await chatgptAuth.models(string(0));
           break;
-        }
         case "saveProvider": {
-          const input = object(0, ["id", "name", "baseUrl", "models", "apiKey", "preset", "enabled", "api"]);
+          const input = object(0, [
+            "id",
+            "name",
+            "baseUrl",
+            "models",
+            "apiKey",
+            "preset",
+            "enabled",
+            "api",
+            "rename",
+          ]);
           if (!usesChatGPTAuth(input.preset as string | undefined) && typeof input.apiKey !== "string")
             throw new Error("invalid_input: 保存时必须提供实际 API key，可为空字符串");
-          value = settings.saveProvider(input as unknown as ProviderInput);
+          value = host.saveProvider(input as unknown as ProviderInput & { rename?: ModelRename });
           break;
         }
         case "deleteProvider":

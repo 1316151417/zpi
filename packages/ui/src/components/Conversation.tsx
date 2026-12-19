@@ -1745,6 +1745,7 @@ export function Conversation({
                 runs={view.runs}
                 root={ref}
                 initialRunId={reading?.runId}
+                onBeforeUnmount={flushReading}
                 pinnedRunIds={pinnedRuns}
                 renderRun={renderRun}
               />

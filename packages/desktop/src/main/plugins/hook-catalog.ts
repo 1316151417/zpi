@@ -14,6 +14,8 @@ export function pluginHookGroups(
       event: hook.event as HookEvent,
     }));
     if (!hooks.length) return [];
-    return [{ id: plugin.id, name: plugin.name ?? plugin.id, enabled: settings.enabled[plugin.id] === true, hooks }];
+    return [
+      { id: plugin.id, name: plugin.name ?? plugin.id, enabled: settings.enabled[plugin.id] === true, hooks },
+    ];
   });
 }

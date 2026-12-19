@@ -8,21 +8,17 @@ export type {
   ResponsesSessionOptions,
   ResponsesSessionStats,
 } from "./api/responses-session.ts";
-export type { ModelDiscoveryInput, ModelDiscoveryResult } from "./providers/discovery.ts";
-export { fetchProviderModels } from "./providers/discovery.ts";
-export type { DiscoveredModel, ProviderPresetId } from "./providers/registry.ts";
+export { fetchChatGPTModels } from "./providers/discovery.ts";
+export type { ProviderPresetId } from "./providers/registry.ts";
 export {
-  defaultModelName,
   discoverProviderCredentials,
   getProviderPreset,
-  isLegacyOpenAIModel,
-  modelServiceTiers,
-  presetModels,
+  modelDefaults,
+  modelProtocolDefaults,
   providerApi,
   providerApis,
   providerBaseUrl,
   providerPresets,
-  replacementModelId,
   usesChatGPTAuth,
 } from "./providers/registry.ts";
 export { streamSimple } from "./stream.ts";

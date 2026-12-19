@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { CombinedSelection, Result } from "../shared/bridge.ts";
-import { availablePresets, modelDisplayName, modelReasoningLabel } from "../shared/config.ts";
+import { availablePresets, defaultPreset, modelDisplayName, modelReasoningLabel } from "../shared/config.ts";
 import { ProviderLogo } from "./ProviderLogo.tsx";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb.tsx";
 import { SettingsHelp } from "./SettingsHelp.tsx";
@@ -73,9 +73,7 @@ function AgentModelSelect({
     <div className="subagent-model-control">
       <Dropdown.Root onOpenChange={() => setQuery("")}>
         <Dropdown.Trigger className="settings-select-trigger" aria-label="子智能体模型" disabled={disabled}>
-          <span>
-            {value ? (model ? modelDisplayName(model, selectedProvider?.preset) : "选择模型") : "继承默认"}
-          </span>
+          <span>{value ? (model ? modelDisplayName(model) : "选择模型") : "继承默认"}</span>
           <ChevronDown size={14} />
         </Dropdown.Trigger>
         <Dropdown.Portal>
@@ -99,7 +97,7 @@ function AgentModelSelect({
               const models = provider.models.filter(
                 (model) =>
                   model.enabled !== false &&
-                  `${provider.name} ${modelDisplayName(model, provider.preset)} ${model.id}`
+                  `${provider.name} ${modelDisplayName(model)} ${model.id}`
                     .toLowerCase()
                     .includes(query.toLowerCase()),
               );
@@ -116,11 +114,11 @@ function AgentModelSelect({
                         onChange({
                           provider: provider.id,
                           modelId: model.id,
-                          reasoning: availablePresets(model).at(-1) ?? "none",
+                          reasoning: defaultPreset(model),
                         })
                       }
                     >
-                      <span>{modelDisplayName(model, provider.preset)}</span>
+                      <span>{modelDisplayName(model)}</span>
                       {value?.provider === provider.id && value.modelId === model.id && <Check size={14} />}
                     </Dropdown.Item>
                   ))}

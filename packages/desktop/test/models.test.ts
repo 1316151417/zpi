@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  fetchProviderModels,
+  modelProtocolDefaults,
   normalizeContext,
-  presetModels,
+  type ProviderPresetId,
   providerBaseUrl,
   streamSimple,
 } from "@zpi-dev/ai";
@@ -61,7 +61,7 @@ it("two providers each save multiple models; defaults, advanced fields, keep/cle
     models: [{ id: "same" }, { id: "other" }],
   });
   expect(settings.getModel({ provider: "one", modelId: "same" })).toMatchObject({
-    contextWindow: 1000000,
+    contextWindow: 500000,
     maxTokens: 128000,
     input: ["text"],
     reasoning: true,
@@ -168,78 +168,34 @@ it("session models and thinking persist on both lazy and live SDK paths; deleted
   expect(host.getSessionSnapshot(a.id).controls.model).toEqual({ provider: "two", modelId: "plain" });
 });
 
-it("environment discovery persists private preset credentials; models normalize full/list-only metadata with Pi fallback", async () => {
+function addPresets(settings: SettingsStore, presets: ProviderPresetId[]) {
+  for (const preset of presets) {
+    const api = "anthropic-messages";
+    settings.saveProvider({
+      id: preset,
+      name: preset,
+      preset,
+      api,
+      baseUrl: providerBaseUrl(preset, api),
+      apiKey: "test",
+      models: [{ id: "manual", ...modelProtocolDefaults(api, preset) }],
+    });
+  }
+}
+
+it("manual models retain protocol settings and respect disabling and deletion", async () => {
   const dir = await directory();
   const settings = new SettingsStore(dir, codec);
-  const env = {
-    DEEPSEEK_API_KEY: "private-deepseek",
-    ZHIPU_API_KEY: "private-zhipu",
-    MINIMAX_PAYGO_API_KEY: "private-minimax",
-    MIMO_API_KEY: "private-mimo",
-    ANTHROPIC_API_KEY: "ignored",
-  };
-  expect(settings.discoverEnvironment(env)).toHaveLength(4);
-  const restarted = new SettingsStore(dir, codec);
-  expect(restarted.discoverEnvironment(env)).toEqual([]);
-  expect(restarted.snapshot("env-deepseek").apiKey).toBe(env.DEEPSEEK_API_KEY);
-  expect(JSON.stringify(restarted.get())).not.toContain("private-");
-  expect(restarted.get().providers.map((provider) => provider.preset)).toEqual([
-    "deepseek",
-    "zhipu-coding",
-    "minimax-api",
-    "mimo-coding",
-  ]);
-  const deepseek = await fetchProviderModels({ preset: "deepseek", apiKey: "test-key" }, (async (
-    url,
-    init,
-  ) => {
-    expect(String(url)).toBe("https://api.deepseek.com/models");
-    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-key");
-    return Response.json({
-      data: [
-        {
-          id: "deepseek-flash",
-          name: "Flash",
-          context_window: 1000000,
-          max_output_tokens: 384000,
-          input_modalities: ["text", "image"],
-          effort: { supported_levels: ["low", "high", "max"] },
-        },
-      ],
-    });
-  }) as typeof fetch);
-  expect(deepseek.models[0]).toMatchObject({
-    contextWindow: 1000000,
-    maxTokens: 384000,
-    input: ["text", "image"],
-    metadataSource: "remote",
-  });
-  const zhipu = await fetchProviderModels({ preset: "zhipu-coding", apiKey: "test-key" }, (async (url) => {
-    expect(String(url)).toBe("https://open.bigmodel.cn/api/coding/paas/v4/models");
-    return Response.json({ data: [{ id: "GLM-5.3" }] });
-  }) as typeof fetch);
-  expect(zhipu.models[0]).toMatchObject({
-    id: "GLM-5.3",
-    contextWindow: 1000000,
-    metadataSource: "catalog",
-    compat: { thinkingFormat: "zai" },
-  });
-  const resolved = settings.getModel({ provider: "env-deepseek", modelId: "deepseek-flash" });
-  if (!resolved) throw new Error("Missing discovered model");
-  expect(reasoningParameters(resolved, "off")).toEqual({ thinking: { type: "disabled" } });
+  addPresets(settings, ["deepseek", "zhipu-coding", "minimax-api", "mimo-coding"]);
+  const resolved = settings.getModel({ provider: "deepseek", modelId: "manual" });
+  if (!resolved) throw new Error("Missing manual model");
+  expect(availablePresets(resolved)).toEqual(["low", "medium", "high", "xhigh", "max"]);
   expect(reasoningParameters(resolved, "high")).toEqual({
     thinking: { type: "adaptive" },
     output_config: { effort: "high" },
   });
-  const fallback = await fetchProviderModels(
-    { preset: "minimax-api", apiKey: "private-key" },
-    (async () => new Response("private-key", { status: 404 })) as typeof fetch,
-  );
-  expect(fallback.source).toBe("catalog");
-  expect(fallback.models.length).toBeGreaterThan(0);
-  expect(fallback.warning).not.toContain("private-key");
   const server = await fakeServer((_, response) => {
-    send(response, chunk({ content: "discovered model reply" }));
+    send(response, chunk({ content: "manual model reply" }));
     done(response);
   });
   cleanup.push(server.close);
@@ -253,7 +209,7 @@ it("environment discovery persists private preset credentials; models normalize 
       ...settings.snapshot(provider.id),
       api: "openai-completions",
       baseUrl: providerBaseUrl(provider.preset, "openai-completions"),
-      models: presetModels(provider.preset),
+      models: [{ id: "manual", ...modelProtocolDefaults("openai-completions", provider.preset) }],
     });
     const model = provider.models[0];
     const task = await host.createSession(null);
@@ -262,11 +218,11 @@ it("environment discovery persists private preset credentials; models normalize 
       modelId: model.id,
       reasoning: availablePresets(model)[0],
     });
-    await host.startRun({ sessionId: task.id, text: "use discovered model" });
+    await host.startRun({ sessionId: task.id, text: "use manual model" });
     await host.activeRuns.get(task.id)?.done;
     expect(host.getSessionSnapshot(task.id).view.runs.at(-1)?.status).toBe("completed");
   }
-  const disabled = settings.snapshot("env-zhipu-coding");
+  const disabled = settings.snapshot("zhipu-coding");
   settings.saveProvider({
     ...disabled,
     models: disabled.models.map((model) => ({ ...model, enabled: false })),
@@ -282,29 +238,15 @@ it("environment discovery persists private preset credentials; models normalize 
   expect(settings.isSelectionValid(choice)).toBe(false);
   settings.saveProvider({ ...disabled, enabled: true });
   expect(settings.isSelectionValid(choice)).toBe(true);
-  const snapshot = settings.snapshot("env-deepseek");
-  settings.saveProvider({
-    ...snapshot,
-    models: deepseek.models.map((model) => ({ ...model, useRecommendedConfig: true })),
-  });
-  expect(
-    new SettingsStore(dir, codec).get().providers.find((provider) => provider.id === "env-deepseek")
-      ?.models[0],
-  ).toMatchObject({ metadataSource: "remote", useRecommendedConfig: true });
+  const snapshot = settings.snapshot("deepseek");
   settings.saveProvider({ ...snapshot, models: [] });
   const afterDeletion = new SettingsStore(dir, codec);
-  expect(afterDeletion.discoverEnvironment(env)).toEqual([]);
-  expect(afterDeletion.snapshot("env-deepseek").models).toEqual([]);
+  expect(afterDeletion.snapshot("deepseek").models).toEqual([]);
 });
 
-it("OpenAI preset models are selectable and use their declared thinking wire formats in a real local stream", async () => {
+it("manual models are selectable and use their provider thinking wire formats in a real local stream", async () => {
   const settings = new SettingsStore(await directory(), codec);
-  settings.discoverEnvironment({
-    DEEPSEEK_API_KEY: "test",
-    ZHIPU_API_KEY: "test",
-    MINIMAX_API_KEY: "test",
-    MIMO_API_KEY: "test",
-  });
+  addPresets(settings, ["deepseek", "zhipu-coding", "minimax-coding", "mimo-coding"]);
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "ok" }));
     done(response);
@@ -316,7 +258,7 @@ it("OpenAI preset models are selectable and use their declared thinking wire for
       ...settings.snapshot(imported.id),
       api: "openai-completions",
       baseUrl: providerBaseUrl(imported.preset, "openai-completions"),
-      models: presetModels(imported.preset),
+      models: [{ id: "manual", ...modelProtocolDefaults("openai-completions", imported.preset) }],
     });
     const provider = settings.snapshot(imported.id);
     expect(provider.models.every((model) => availablePresets(model).length > 0)).toBe(true);

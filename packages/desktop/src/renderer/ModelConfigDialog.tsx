@@ -1,14 +1,13 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { ProviderApi, ReasoningConfig } from "@zpi-dev/ai";
-import { editableReasoningConfig, validateReasoningConfig } from "@zpi-dev/ai";
+import { editableReasoningConfig, modelProtocolDefaults, validateReasoningConfig } from "@zpi-dev/ai";
 import { Check, CircleHelp, LoaderCircle, LockKeyhole, X } from "lucide-react";
 import { useRef, useState } from "react";
-import type { ModelSettings, ProviderInput } from "../shared/bridge.ts";
-import { modelDefaults, modelDisplayName, reasoningModel, toPreset } from "../shared/config.ts";
+import type { ModelSettings } from "../shared/bridge.ts";
+import { defaultPreset, modelDefaults, reasoningModel, toPreset } from "../shared/config.ts";
 import { ModelConfigAdvanced } from "./ModelConfigAdvanced.tsx";
 import { ReasoningLevelEditor } from "./ReasoningLevelEditor.tsx";
 import { SettingsSelect } from "./SettingsSelect.tsx";
-import { SettingsSwitch } from "./SettingsSwitch.tsx";
 import { useDialogDismiss } from "./use-dialog-dismiss.ts";
 import { userErrorMessage } from "./user-error.ts";
 
@@ -24,16 +23,31 @@ export const draftModel = (model: ModelSettings): ModelDraft => ({
     : {}),
   samplingText: model.samplingParams ? JSON.stringify(model.samplingParams, null, 2) : "",
 });
-export function serializeModel({ samplingText, ...model }: ModelDraft): ModelSettings {
-  validateReasoningConfig(model.reasoningConfig);
+export function serializeModel(
+  { samplingText, ...fields }: ModelDraft,
+  original?: ModelSettings,
+  initial?: ModelDraft,
+): ModelSettings {
+  const model: ModelSettings = fields;
+  // Opening the editor projects wire mappings into CEL; renaming alone must not convert them.
+  if (
+    original &&
+    initial &&
+    model.reasoningConfig === initial.reasoningConfig &&
+    model.defaultThinkingLevel === initial.defaultThinkingLevel &&
+    model.reasoning === initial.reasoning
+  ) {
+    model.reasoningConfig = original.reasoningConfig;
+    model.defaultThinkingLevel = original.defaultThinkingLevel;
+  } else {
+    validateReasoningConfig(model.reasoningConfig);
+    delete model.thinkingLevelMap;
+    model.defaultThinkingLevel = model.reasoning === false ? undefined : defaultPreset(model);
+  }
   const result: ModelSettings = {
     id: model.id,
     ...Object.fromEntries(Object.entries(model).filter(([, value]) => value !== undefined)),
   };
-  delete result.thinkingLevelMap;
-  if (result.reasoning === false) delete result.defaultThinkingLevel;
-  else if (result.defaultThinkingLevel && !model.reasoningConfig.levels.includes(result.defaultThinkingLevel))
-    result.defaultThinkingLevel = model.reasoningConfig.levels.at(-1);
   if (samplingText.trim()) result.samplingParams = JSON.parse(samplingText);
   else delete result.samplingParams;
   return result;
@@ -47,8 +61,6 @@ function Help({ text }: { text: string }) {
 }
 export function ModelConfigDialog({
   initial,
-  recommended,
-  preset,
   chatgpt = false,
   api = "openai-completions",
   onClose: onClosed,
@@ -56,8 +68,6 @@ export function ModelConfigDialog({
 }: {
   api?: ProviderApi;
   initial: ModelDraft;
-  recommended?: ModelSettings;
-  preset?: ProviderInput["preset"];
   chatgpt?: boolean;
   onClose: () => void;
   onSave: (value: ModelDraft) => Promise<void>;
@@ -69,22 +79,17 @@ export function ModelConfigDialog({
     [saving, setSaving] = useState(false),
     [invalidMapping, setInvalidMapping] = useState(false),
     [validationAttempt, setValidationAttempt] = useState(0);
-  const currentRecommendation = model.id === initial.id ? recommended : undefined;
   const edit = (field: keyof ModelDraft, value: unknown) =>
     setModel((current) => {
-      const next = {
-        ...current,
-        [field]: value,
-        ...(field !== "displayName" ? { useRecommendedConfig: false } : {}),
-      };
+      const next = { ...current, [field]: value };
       if (
         api === "anthropic-messages" &&
         field === "compat" &&
         current.compat?.forceAdaptiveThinking !== next.compat?.forceAdaptiveThinking
       )
-        next.reasoningConfig = editableReasoningConfig(
-          reasoningModel({ ...next, reasoningConfig: undefined }, api),
-        );
+        next.reasoningConfig = next.compat?.forceAdaptiveThinking
+          ? modelProtocolDefaults(api).reasoningConfig
+          : editableReasoningConfig(reasoningModel({ ...next, reasoningConfig: undefined }, api));
       return next;
     });
   const save = async () => {
@@ -92,17 +97,11 @@ export function ModelConfigDialog({
     setError("");
     setInvalidMapping(false);
     try {
-      const id = model.id === initial.id ? model.id : model.id.trim();
-      if (!id.trim()) throw new Error("请填写模型标识。");
+      const id = model.id.trim();
+      if (!id) throw new Error("请填写模型标识。");
       if (id.length > 200) throw new Error("模型标识最多支持 200 个字符。");
       const next = { ...model, id, displayName: model.displayName?.trim() || undefined };
-      if (id !== initial.id) {
-        delete next.name;
-        delete next.availability;
-        delete next.metadataSource;
-        delete next.serviceTiers;
-      }
-      serializeModel(next);
+      if (id !== initial.id) delete next.name;
       await onSave(next);
       onClose();
     } catch (error) {
@@ -153,27 +152,6 @@ export function ModelConfigDialog({
             <Dialog.Close className="model-config-close" aria-label="关闭模型配置" disabled={saving}>
               <X size={12} />
             </Dialog.Close>
-            <label className="model-smart-switch">
-              <strong>智能配置</strong>
-              <Help text="采用接口或 Pi 目录的推荐配置；修改参数后转为自定义配置。" />
-              <SettingsSwitch
-                aria-label="智能配置"
-                checked={model.useRecommendedConfig ?? false}
-                disabled={!currentRecommendation || saving}
-                onCheckedChange={(checked) =>
-                  setModel(
-                    checked && currentRecommendation
-                      ? draftModel({
-                          ...currentRecommendation,
-                          displayName: model.displayName,
-                          enabled: model.enabled,
-                          useRecommendedConfig: true,
-                        })
-                      : { ...model, useRecommendedConfig: false },
-                  )
-                }
-              />
-            </label>
           </header>
           <div className="model-config-body">
             <fieldset disabled={saving}>
@@ -187,61 +165,54 @@ export function ModelConfigDialog({
                   />
                 </label>
                 <label>
-                  显示名称
+                  显示名称（可选）
                   <input
                     aria-label="模型显示名称"
-                    placeholder="留空恢复默认名称"
-                    value={
-                      model.displayName ??
-                      modelDisplayName(model.id === initial.id ? model : { id: model.id }, preset)
-                    }
+                    placeholder={model.id.trim() || "默认使用模型 ID"}
+                    value={model.displayName ?? ""}
                     onChange={(event) => edit("displayName", event.target.value)}
                   />
                 </label>
               </div>
-              <label>
-                <span>
-                  上下文窗口 <Help text="输入和输出 token 的总容量。" />
-                </span>
-                <input
-                  aria-label="上下文容量"
-                  data-inherited={
-                    model.useRecommendedConfig && model.contextWindow === recommended?.contextWindow
-                  }
-                  type="number"
-                  value={model.contextWindow ?? ""}
-                  placeholder={String(modelDefaults.contextWindow)}
-                  onChange={(event) =>
-                    edit("contextWindow", event.target.value ? Number(event.target.value) : undefined)
-                  }
-                />
-              </label>
-              <label>
-                <span>
-                  最大输出 Token{" "}
-                  <Help
-                    text={
-                      chatgpt
-                        ? "用于本地上下文预算；ChatGPT 套餐响应长度由服务端控制。"
-                        : "模型单次响应的输出上限。"
-                    }
-                  />
-                </span>
-                <input
-                  aria-label="输出上限"
-                  data-inherited={model.useRecommendedConfig && model.maxTokens === recommended?.maxTokens}
-                  type="number"
-                  value={model.maxTokens ?? ""}
-                  placeholder={String(modelDefaults.maxTokens)}
-                  onChange={(event) =>
-                    edit("maxTokens", event.target.value ? Number(event.target.value) : undefined)
-                  }
-                />
-              </label>
               <ModelConfigAdvanced invalidMapping={invalidMapping} validationAttempt={validationAttempt}>
+                <div className="model-config-identity">
+                  <label>
+                    <span>
+                      上下文窗口 <Help text="输入和输出 token 的总容量。" />
+                    </span>
+                    <input
+                      aria-label="上下文容量"
+                      type="number"
+                      value={model.contextWindow ?? ""}
+                      placeholder={String(modelDefaults.contextWindow)}
+                      onChange={(event) =>
+                        edit("contextWindow", event.target.value ? Number(event.target.value) : undefined)
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span>
+                      最大输出 Token
+                      <Help
+                        text={
+                          chatgpt ? "用于本地预算，实际响应长度由 ChatGPT 控制。" : "单次响应的输出上限。"
+                        }
+                      />
+                    </span>
+                    <input
+                      aria-label="输出上限"
+                      type="number"
+                      value={model.maxTokens ?? ""}
+                      placeholder={String(modelDefaults.maxTokens)}
+                      onChange={(event) =>
+                        edit("maxTokens", event.target.value ? Number(event.target.value) : undefined)
+                      }
+                    />
+                  </label>
+                </div>
                 <div className="model-option-group">
                   <span>
-                    输入类型 <Help text="根据服务端声明或 Pi 目录设置；文本始终启用。" />
+                    输入类型 <Help text="文本始终启用，其他类型按模型支持情况选择。" />
                   </span>
                   <div className="model-option-chips">
                     {(["text", "image", "video", "pdf"] as const).map((type) => {
@@ -310,11 +281,10 @@ export function ModelConfigDialog({
                     <div className="model-option-group">
                       <span>
                         推理等级（从低到高）
-                        <Help text="点击编辑等级名称，拖动排序；默认选择中等强度，没有时取中间等级，偶数个取靠前的一项。" />
+                        <Help text="点击编辑等级，拖动排序。添加 none 可选择关闭思考。" />
                       </span>
                       <ReasoningLevelEditor
                         values={model.reasoningConfig.levels}
-                        overridden={model.useRecommendedConfig === false}
                         addLabel="添加推理等级"
                         deleteLabel="删除推理等级"
                         onChange={(levels) =>
@@ -322,6 +292,18 @@ export function ModelConfigDialog({
                         }
                       />
                     </div>
+                    {model.reasoningConfig.levels.length > 0 && (
+                      <label htmlFor="model-default-level">
+                        默认推理等级
+                        <SettingsSelect
+                          id="model-default-level"
+                          label="默认推理等级"
+                          value={defaultPreset(model)}
+                          options={model.reasoningConfig.levels.map((value) => ({ value, label: value }))}
+                          onChange={(value) => edit("defaultThinkingLevel", value)}
+                        />
+                      </label>
+                    )}
                     <label>
                       <span>
                         推理参数映射
@@ -456,22 +438,7 @@ export function ModelConfigDialog({
             </div>
           )}
           <footer className="model-config-footer">
-            <button
-              className="model-reset"
-              disabled={saving}
-              onClick={() =>
-                setModel(
-                  recommended
-                    ? draftModel({
-                        ...recommended,
-                        displayName: undefined,
-                        enabled: model.enabled,
-                        useRecommendedConfig: true,
-                      })
-                    : initial,
-                )
-              }
-            >
+            <button className="model-reset" disabled={saving} onClick={() => setModel(initial)}>
               重置表单
             </button>
             <Dialog.Close disabled={saving}>取消</Dialog.Close>

@@ -59,10 +59,6 @@ test("question paging preserves keyboard focus, multiline and IME input, skipped
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    await page.getByRole("checkbox", { name: "向用户提问", exact: true }).check();
-    await page.getByLabel("关闭设置").click();
     const editor = page.getByLabel("消息", { exact: true });
     const card = page.getByRole("dialog", { name: "回答助手问题" });
     await editor.fill("键盘选择");
@@ -146,7 +142,7 @@ test("question paging preserves keyboard focus, multiline and IME input, skipped
   }
 });
 
-test("instruction plugins update the first-send prompt", async () => {
+test("built-in instructions stay enabled across restarts without plugin switches", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-instructions-"));
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "完成" }));
@@ -158,40 +154,14 @@ test("instruction plugins update the first-send prompt", async () => {
     const page = await app.firstWindow();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "插件", exact: true }).click();
-    await expect(page.locator(".capability-settings .settings-row strong").first()).toHaveText("交互方式");
-    for (const name of [
-      "交互方式",
-      "多工具调用",
-      "文件链接格式",
-      "文件内容复用",
-      "主动推进",
-      "子智能体协作",
-    ]) {
-      await expect(page.getByRole("checkbox", { name, exact: true })).toBeChecked();
-      await page.getByRole("checkbox", { name, exact: true }).uncheck();
-      await expect(page.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
-    }
+    await expect(page.getByText("尚未安装插件", { exact: true })).toBeVisible();
+    await expect(page.locator(".capability-settings .settings-row")).toHaveCount(0);
     await page.getByLabel("关闭设置").click();
     await page.getByLabel("消息", { exact: true }).fill("新会话");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
-    expect(JSON.stringify(server.requests[0].messages)).not.toContain("<system_rules>");
+    expect(JSON.stringify(server.requests[0].messages)).toContain("<system_rules>");
     await page.reload();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    const communication = page.getByRole("checkbox", { name: "交互方式", exact: true });
-    await expect(communication).not.toBeChecked();
-    await communication.check();
-    await expect(communication).toBeEnabled();
-    await expect(page.getByRole("checkbox", { name: "文件链接格式", exact: true })).not.toBeChecked();
-    await expect(page.getByRole("checkbox", { name: "多工具调用", exact: true })).not.toBeChecked();
-    const reuse = page.getByRole("checkbox", { name: "文件内容复用", exact: true });
-    await expect(reuse).not.toBeChecked();
-    await reuse.check();
-    await expect(reuse).toBeEnabled();
-    await expect(reuse).toBeChecked();
-    await page.screenshot({ path: "test-results/desktop-file-context-reuse.png", animations: "disabled" });
-    await page.getByLabel("关闭设置").click();
     await createTask(page);
     await page.getByLabel("消息", { exact: true }).fill("复用文件内容的新会话");
     await page.getByLabel("消息", { exact: true }).press("Enter");
@@ -202,30 +172,9 @@ test("instruction plugins update the first-send prompt", async () => {
     expect(JSON.stringify(server.requests.at(-1)?.messages)).toContain(
       "all answers, conclusions, and deliverables",
     );
-    expect(JSON.stringify(server.requests.at(-1)?.messages)).not.toContain(
-      "When you have enough information to act, act.",
-    );
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    const proactive = page.getByRole("checkbox", { name: "主动推进", exact: true });
-    await expect(proactive).not.toBeChecked();
-    await proactive.check();
-    await expect(proactive).toBeEnabled();
-    await expect(proactive).toBeChecked();
-    await page.screenshot({ path: "test-results/desktop-proactive-execution.png", animations: "disabled" });
-    await page.getByLabel("关闭设置").click();
-    await createTask(page);
-    await page.getByLabel("消息", { exact: true }).fill("主动推进的新会话");
-    await page.getByLabel("消息", { exact: true }).press("Enter");
-    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
     expect(JSON.stringify(server.requests.at(-1)?.messages)).toContain(
       "When you have enough information to act, act.",
     );
-    await page.reload();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    await expect(proactive).toBeChecked();
-    await expect(communication).toBeChecked();
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
@@ -283,10 +232,6 @@ test("long question cards retain ZCode scroll bounds and responsive collapse in 
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    await page.getByRole("checkbox", { name: "向用户提问", exact: true }).check();
-    await page.getByLabel("关闭设置").click();
     await page.getByLabel("消息", { exact: true }).fill("长问题");
     await page.getByLabel("消息", { exact: true }).press("Enter");
     const card = page.getByRole("dialog", { name: "回答助手问题" });
@@ -333,7 +278,7 @@ test("long question cards retain ZCode scroll bounds and responsive collapse in 
   }
 });
 
-test("capability settings add AskUserQuestion to a new chat, with paging, custom answers and continuation", async () => {
+test("new chats include AskUserQuestion with paging, custom answers and continuation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-questions-e2e-"));
   const server = await fakeServer((_, response, index) => {
     if (index === 0) {
@@ -360,59 +305,6 @@ test("capability settings add AskUserQuestion to a new chat, with paging, custom
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    const settings = page.locator(".capability-settings");
-    await expect(settings.getByRole("checkbox")).toHaveCount(10);
-    for (const row of await settings
-      .locator(".settings-row")
-      .filter({ has: page.getByRole("checkbox") })
-      .all()) {
-      const toggle = row.getByRole("checkbox");
-      const checked = await toggle.isChecked();
-      await row.locator("strong").click();
-      await expect(row.locator("small")).toBeVisible();
-      await row.locator("small").click();
-      await expect(toggle).toBeChecked({ checked });
-    }
-    await page.getByRole("checkbox", { name: "向用户提问", exact: true }).check();
-    await expect(page.getByRole("checkbox", { name: "向用户提问", exact: true })).toBeChecked();
-    await expect(settings.getByRole("checkbox", { name: "工具-提问自动继续", exact: true })).toHaveCount(0);
-    const rows = await settings
-      .locator(".settings-row")
-      .filter({ has: page.getByRole("checkbox") })
-      .evaluateAll((rows) =>
-        rows.map((row) => {
-          const copy = row.querySelector(".settings-row-copy")?.getBoundingClientRect();
-          const toggle = row.querySelector("input")?.getBoundingClientRect();
-          return {
-            copyRight: copy?.right,
-            toggleLeft: toggle?.left,
-            height: row.getBoundingClientRect().height,
-          };
-        }),
-      );
-    expect(rows).toHaveLength(10);
-    for (const row of rows) {
-      expect(row.toggleLeft).toBeGreaterThan(row.copyRight ?? 0);
-      expect(row.height).toBeLessThan(100);
-    }
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
-      await expect(
-        settings
-          .locator(".settings-row")
-          .filter({ hasText: "向用户提问" })
-          .locator(".settings-switch > span"),
-      ).toHaveCSS("background-color", colorScheme === "light" ? "rgb(0, 0, 0)" : "rgb(255, 255, 255)");
-      await page.screenshot({
-        path: `test-results/capability-settings-${colorScheme}.png`,
-        animations: "disabled",
-      });
-    }
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.getByLabel("关闭设置").click();
     await page.getByLabel("消息", { exact: true }).fill("帮我选方案");
     await page.getByLabel("发送", { exact: true }).click();
     const card = page.getByRole("dialog", { name: "回答助手问题" });
@@ -647,11 +539,6 @@ test("selection disables only the auxiliary action while its active chat awaits 
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    await page.getByRole("checkbox", { name: "向用户提问", exact: true }).check();
-    await expect(page.getByRole("checkbox", { name: "向用户提问", exact: true })).toBeChecked();
-    await page.getByLabel("关闭设置").click();
     const main = page.locator("main");
     await main.getByLabel("消息", { exact: true }).fill("主问题");
     await main.getByLabel("发送", { exact: true }).click();

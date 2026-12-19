@@ -675,7 +675,6 @@ test.each([false, true])(
       }
     });
     f.settings.setPluginEnabled("zpi.collaboration", true);
-    f.settings.setPluginEnabled("zpi.questions", true);
     await f.host.startRun({ sessionId: f.session.id, text: "Delegate and ask" });
     await expect.poll(() => f.host.plugins.questions.get(f.session.id)?.id).toBe("child-question");
     expect(f.host.plugins.collaboration.list(f.session.id)[0].waitingForInput).toBe(true);

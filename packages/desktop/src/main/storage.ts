@@ -17,16 +17,12 @@ import {
   anthropicMessagesCompatKeys,
   assertSupportedOptions,
   canControlThinking,
-  discoverProviderCredentials,
   getProviderPreset,
   isJsonObject,
-  modelServiceTiers,
   openAICompletionsCompatKeys,
-  presetModels,
   providerApi,
   providerApis,
   providerBaseUrl,
-  replacementModelId,
   usesChatGPTAuth,
   validateReasoningConfig,
   validateThinkingMap,
@@ -48,6 +44,7 @@ import {
 import type {
   CombinedSelection,
   InterfacePreferences,
+  ModelRename,
   ModelSelection,
   ModelSettings,
   ProviderInput,
@@ -59,6 +56,7 @@ import {
   defaultPreset,
   modelDefaults,
   modelDisplayName,
+  reasoningModel,
   sidebarLimits,
   toThinking,
   uiFontSizeLimits,
@@ -120,26 +118,27 @@ export interface SettingsData {
 }
 const { notificationEnabled: _notificationEnabled, ...defaultStoredPreferences } = defaultPreferences;
 export function resolveModel(provider: ProviderData, input: ModelSettings): Model {
-  const serviceTiers = modelServiceTiers(provider.preset, input);
+  const api = providerApi(provider.preset, provider.api ?? "openai-completions");
+  const reasoning = reasoningModel(input, api, provider.preset);
   const model: Model = {
     id: input.id,
-    name: modelDisplayName(input, provider.preset),
-    api: providerApi(provider.preset, provider.api ?? "openai-completions"),
+    name: modelDisplayName(input),
+    api,
     ...(usesChatGPTAuth(provider.preset) ? { auth: "chatgpt" as const } : {}),
     provider: provider.id,
     baseUrl: provider.baseUrl,
     input: (input.input ?? ["text"]).filter(
       (type): type is "text" | "image" => type === "text" || type === "image",
     ),
-    reasoning: input.reasoning ?? modelDefaults.reasoning,
+    reasoning: reasoning.reasoning,
     contextWindow: input.contextWindow ?? modelDefaults.contextWindow,
     maxTokens: input.maxTokens ?? modelDefaults.maxTokens,
-    compat: { ...modelDefaults.compat, ...input.compat },
-    ...(input.reasoningConfig ? { reasoningConfig: structuredClone(input.reasoningConfig) } : {}),
+    compat: reasoning.compat,
+    ...(reasoning.reasoningConfig ? { reasoningConfig: structuredClone(reasoning.reasoningConfig) } : {}),
     ...(input.thinkingLevelMap ? { thinkingLevelMap: structuredClone(input.thinkingLevelMap) } : {}),
     ...(input.defaultThinkingLevel ? { defaultThinkingLevel: input.defaultThinkingLevel } : {}),
     ...(input.samplingParams ? { samplingParams: structuredClone(input.samplingParams) } : {}),
-    ...(serviceTiers ? { serviceTiers: [...serviceTiers] } : {}),
+    ...(input.serviceTiers ? { serviceTiers: [...input.serviceTiers] } : {}),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
   model.defaultThinkingLevel = toThinking(defaultPreset(model), model);
@@ -184,6 +183,13 @@ export class SettingsStore {
           }
         }
         upgradePluginSettings(raw.plugins);
+        for (const provider of raw.providers) {
+          for (const model of provider.models) {
+            Reflect.deleteProperty(model, "useRecommendedConfig");
+            Reflect.deleteProperty(model, "metadataSource");
+            Reflect.deleteProperty(model, "availability");
+          }
+        }
         this.validateData(raw);
         for (const { id } of builtinPluginCatalog) {
           if (!Object.hasOwn(defaultPluginSettings.enabled, id)) delete raw.plugins.enabled[id];
@@ -198,7 +204,6 @@ export class SettingsStore {
           shortcuts: normalizeShortcuts(raw.shortcuts, process.platform),
         };
       }
-      if (raw) this.upgradeRecommendedModels();
       let bytes: Buffer | undefined;
       try {
         const file = lstatSync(creds, { bigint: true, throwIfNoEntry: false });
@@ -233,44 +238,6 @@ export class SettingsStore {
     } catch (error) {
       this.close();
       throw error;
-    }
-  }
-  private upgradeRecommendedModels(): void {
-    let changed = false;
-    let selectionChanged = false;
-    for (const provider of this.data.providers) {
-      if (!provider.preset) continue;
-      const preset = provider.preset;
-      const ids = new Set(provider.models.map((model) => model.id));
-      provider.models = provider.models.flatMap((model): ModelSettings[] => {
-        if (model.useRecommendedConfig !== true) return [model];
-        const id = replacementModelId(preset, model.id);
-        if (!id) return [model];
-        const replacement = presetModels(preset, provider.api).find((entry) => entry.id === id);
-        if (!replacement) return [model];
-        changed = true;
-        const selection = this.data.lastSelection;
-        if (selection?.provider === provider.id && selection.modelId === model.id) {
-          selection.modelId = id;
-          selectionChanged = true;
-        }
-        // An existing successor (including a manual override) owns its settings and position.
-        if (ids.has(id)) return [];
-        ids.add(id);
-        return [
-          {
-            ...replacement,
-            useRecommendedConfig: true,
-            ...(model.enabled !== undefined ? { enabled: model.enabled } : {}),
-            ...(model.displayName !== undefined ? { displayName: model.displayName } : {}),
-          },
-        ];
-      });
-    }
-    if (changed) {
-      const selection = this.data.lastSelection;
-      if (selectionChanged && selection && !this.isSelectionValid(selection)) this.data.lastSelection = null;
-      this.savePublic(this.data);
     }
   }
   close(): void {
@@ -332,11 +299,14 @@ export class SettingsStore {
     if (!p) throw new Error("configuration: 所选提供商已删除，请选择新模型");
     return structuredClone({ ...p, ...this.getProviderCredentials(providerId) });
   }
-  saveProvider(input: ProviderInput, chatgptCredential?: ChatGPTCredential): PublicSettings {
+  saveProvider(
+    input: ProviderInput & { rename?: ModelRename },
+    chatgptCredential?: ChatGPTCredential,
+  ): PublicSettings {
     if (!isJsonObject(input)) throw new Error("configuration: 提供商配置必须为对象");
     assertSupportedOptions(
       input,
-      ["id", "name", "baseUrl", "models", "apiKey", "preset", "enabled", "api"],
+      ["id", "name", "baseUrl", "models", "apiKey", "preset", "enabled", "api", "rename"],
       "provider settings",
     );
     if (typeof input.name !== "string" || typeof input.baseUrl !== "string")
@@ -352,6 +322,21 @@ export class SettingsStore {
       models: structuredClone(input.models),
     };
     this.validateProvider(provider);
+    const { rename } = input;
+    let lastSelection = this.data.lastSelection;
+    if (rename !== undefined) {
+      const previous = this.data.providers.find((entry) => entry.id === id);
+      if (
+        !isJsonObject(rename) ||
+        !previous?.models.some((model) => model.id === rename.from) ||
+        previous.models.some((model) => model.id === rename.to) ||
+        provider.models.some((model) => model.id === rename.from) ||
+        !provider.models.some((model) => model.id === rename.to)
+      )
+        throw new Error("configuration: 模型 ID 已存在或原模型已变更");
+      if (lastSelection?.provider === id && lastSelection.modelId === rename.from)
+        lastSelection = { ...lastSelection, modelId: rename.to };
+    }
     if (usesChatGPTAuth(input.preset) && input.apiKey !== undefined)
       throw new Error("configuration: ChatGPT 提供商需要登录授权");
     if (
@@ -375,7 +360,11 @@ export class SettingsStore {
     const providers = this.data.providers.some((p) => p.id === id)
       ? this.data.providers.map((p) => (p.id === id ? provider : p))
       : [...this.data.providers, provider];
-    this.persist({ ...this.data, providers }, credentials);
+    this.persist(
+      { ...this.data, providers, lastSelection },
+      credentials,
+      rename && { ...rename, provider: id },
+    );
     return this.get();
   }
   getChatGPTHostId(): string {
@@ -476,32 +465,6 @@ export class SettingsStore {
     this.data = data;
     return this.get();
   }
-  discoverEnvironment(env: Record<string, string | undefined>): string[] {
-    // Discovery is optional; never replace credentials that could not be decrypted.
-    if (this.unreadCredentials) return [];
-    const added: string[] = [];
-    for (const discovery of discoverProviderCredentials(env)) {
-      const preset = getProviderPreset(discovery.preset);
-      if (!preset || this.data.providers.some((provider) => provider.preset === preset.id)) continue;
-      const id = `env-${preset.id}`;
-      if (this.data.providers.some((provider) => provider.id === id)) continue;
-      this.saveProvider({
-        id,
-        preset: preset.id,
-        name: preset.name,
-        baseUrl: providerBaseUrl(preset.id),
-        api: providerApi(preset.id),
-        models: presetModels(preset.id, providerApi(preset.id)).map((model) => ({
-          ...model,
-          useRecommendedConfig: true,
-          metadataSource: "catalog",
-        })),
-        apiKey: discovery.apiKey,
-      });
-      added.push(id);
-    }
-    return added;
-  }
   deleteProvider(id: string): PublicSettings {
     const providers = this.data.providers.filter((p) => p.id !== id);
     if (providers.length === this.data.providers.length) throw new Error("not_found: 提供商不存在");
@@ -585,16 +548,24 @@ export class SettingsStore {
     this.data = data;
     return this.get();
   }
-  private persist(data: SettingsData, credentials: Record<string, Credentials>): void {
+  private persist(
+    data: SettingsData,
+    credentials: Record<string, Credentials>,
+    rename?: ModelRename & { provider: string },
+  ): void {
     this.validateData(data);
     if (this.unreadCredentials) throw new Error("configuration: 保存的凭据尚未解锁");
     const encrypted = this.encryption.isEncryptionAvailable();
-    this.writeConfiguration(data, encrypted ? credentials : undefined);
+    this.writeConfiguration(data, encrypted ? credentials : undefined, rename);
     this.data = data;
     this.credentials = credentials;
     this.persisted = encrypted;
   }
-  private writeConfiguration(data: SettingsData, credentials?: Record<string, Credentials>): void {
+  private writeConfiguration(
+    data: SettingsData,
+    credentials?: Record<string, Credentials>,
+    rename?: ModelRename & { provider: string },
+  ): void {
     const encrypted =
       credentials && this.encryption.encryptString(JSON.stringify({ version: 4, providers: credentials }));
     const creds = join(this.dir, "credentials.enc");
@@ -615,7 +586,8 @@ export class SettingsStore {
     if (encrypted || previous) replace(encrypted);
     try {
       // Credential-only updates must not depend on an unchanged DB write.
-      if (data !== this.data) this.state.setSetting("app", data);
+      if (rename) this.state.saveModelRename(data, rename);
+      else if (data !== this.data) this.state.setSetting("app", data);
     } catch (error) {
       if (encrypted || previous) replace(previous);
       throw error;
@@ -753,8 +725,6 @@ export class SettingsStore {
           "name",
           "displayName",
           "enabled",
-          "useRecommendedConfig",
-          "metadataSource",
           "input",
           "reasoning",
           "contextWindow",
@@ -763,7 +733,6 @@ export class SettingsStore {
           "thinkingLevelMap",
           "reasoningConfig",
           "defaultThinkingLevel",
-          "availability",
           "samplingParams",
           "serviceTiers",
         ],
@@ -776,10 +745,7 @@ export class SettingsStore {
         (m.name !== undefined && typeof m.name !== "string") ||
         (m.displayName !== undefined && typeof m.displayName !== "string") ||
         (m.enabled !== undefined && typeof m.enabled !== "boolean") ||
-        (m.reasoning !== undefined && typeof m.reasoning !== "boolean") ||
-        (m.useRecommendedConfig !== undefined && typeof m.useRecommendedConfig !== "boolean") ||
-        (m.metadataSource !== undefined &&
-          !["remote", "catalog", "defaults"].includes(String(m.metadataSource)))
+        (m.reasoning !== undefined && typeof m.reasoning !== "boolean")
       )
         throw new Error("configuration: Model ID 必填");
       const context = m.contextWindow ?? modelDefaults.contextWindow,
@@ -842,8 +808,6 @@ export class SettingsStore {
           !canControlThinking(resolveModel(p, m), m.defaultThinkingLevel))
       )
         throw new Error("configuration: 无效默认思考强度");
-      if (m.availability !== undefined && !["listed", "unverified"].includes(m.availability))
-        throw new Error("configuration: 无效模型可用性");
       if (m.samplingParams !== undefined && !isJsonObject(m.samplingParams))
         throw new Error("configuration: samplingParams 必须为 JSON 对象");
       if (

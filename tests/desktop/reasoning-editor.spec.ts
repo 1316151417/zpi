@@ -27,11 +27,9 @@ test("ZCode reasoning chips edit, add, remove and reorder; custom mappings survi
         models: [
           {
             id: "binary",
-            name: "二档模型",
+            displayName: "二档模型",
             reasoning: true,
             input: ["text", "image"],
-            useRecommendedConfig: true,
-            metadataSource: "catalog",
             contextWindow: 1000000,
             maxTokens: 384000,
             compat: { thinkingFormat: "deepseek", supportsReasoningEffort: false },

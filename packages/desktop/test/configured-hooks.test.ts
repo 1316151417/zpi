@@ -186,7 +186,6 @@ test("external plugin hooks are shown separately and follow their plugin state",
   const plugin = await f.host.localPlugins.import(source);
   expect(f.host.getHooks(null).plugins.find((group) => group.id === plugin.id)).toMatchObject({
     enabled: false,
-    builtin: false,
     hooks: [{ event: "UserPromptSubmit", command: "echo PLUGIN_CONTEXT", type: "command" }],
   });
   f.settings.setPluginEnabled(plugin.id, true);
@@ -210,7 +209,6 @@ test("reusing host hook bindings still rejects changed plugin files before the n
   );
   const plugin = await f.host.localPlugins.import(source);
   f.settings.setPluginEnabled(plugin.id, true);
-  f.settings.setPluginEnabled("zpi.session-title", false);
   await run(f, "First run");
   const root = plugin.options?.root;
   if (typeof root !== "string") throw new Error("Missing plugin cache");

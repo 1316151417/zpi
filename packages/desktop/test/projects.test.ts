@@ -118,11 +118,11 @@ it("nullable ownership uses the real workspace for AGENTS, skills, init and tool
     "---\nname: inspect\ndescription: Workspace\n---\nWORKSPACE SKILL",
   );
   expect((await f.host.listSessionSkills(s.id)).skills.map((s) => s.name)).toContain("inspect");
-  await f.host.setSessionSelection(s.id, { provider: "p", modelId: "new", reasoning: "none" });
+  await f.host.setSessionSelection(s.id, { provider: "p", modelId: "new", reasoning: "medium" });
   await f.host.startRun({ sessionId: s.id, text: "/init" });
   await f.host.activeRuns.get(s.id)?.done;
   expect(await readFile(join(String(s.cwd), "AGENTS.md"), "utf8")).toBe("workspace instructions");
-  expect(f.server.requests.every((r) => r.reasoning_effort === "none")).toBe(true);
+  expect(f.server.requests.every((r) => r.reasoning_effort === "medium")).toBe(true);
   await f.host.startRun({ sessionId: s.id, text: "$inspect inspect" });
   await f.host.activeRuns.get(s.id)?.done;
   const skillRequest = f.server.requests.find((request) =>

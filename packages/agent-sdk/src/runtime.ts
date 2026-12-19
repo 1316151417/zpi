@@ -3,7 +3,8 @@ import { resolve } from "node:path";
 import {
   discoverProviderCredentials,
   type Model,
-  presetModels,
+  modelDefaults,
+  modelProtocolDefaults,
   providerApi,
   providerBaseUrl,
 } from "@zpi-dev/ai";
@@ -14,28 +15,32 @@ export async function runtimeFor(options: Options): Promise<ModelRuntime> {
   if (options.zpi?.modelRuntime) return options.zpi.modelRuntime;
   const runtime = await ModelRuntime.create({ fetch: options.zpi?.fetch });
   const env = options.env ?? process.env;
+  const name = options.model;
+  const providers = Object.entries(options.zpi?.providers ?? {});
+  // Never bind a bare model from an explicit configuration to unrelated environment credentials.
+  const useEnvironment = !providers.length || Boolean(name?.includes("/"));
   for (const { preset, apiKey } of discoverProviderCredentials(env)) {
+    if (!useEnvironment || !name || (name.includes("/") && !name.startsWith(`${preset}/`))) continue;
+    const id = name.startsWith(`${preset}/`) ? name.slice(preset.length + 1) : name;
+    if (!id) continue;
     const api = providerApi(preset);
     runtime.registerProvider(preset, {
       apiKey,
       api,
       baseUrl: providerBaseUrl(preset, api),
-      models: presetModels(preset, api).map(
-        ({ availability: _availability, metadataSource: _metadataSource, ...model }) => ({
-          ...model,
-          name: model.name ?? model.id,
-          input: (model.input ?? ["text"]).filter(
-            (kind): kind is "text" | "image" => kind === "text" || kind === "image",
-          ),
-          reasoning: model.reasoning ?? false,
-          contextWindow: model.contextWindow ?? 128000,
-          maxTokens: model.maxTokens ?? 8192,
+      models: [
+        {
+          id,
+          name: id,
+          input: ["text"],
+          ...modelDefaults,
+          ...modelProtocolDefaults(api, preset),
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        }),
-      ),
+        },
+      ],
     });
   }
-  if (env.ANTHROPIC_API_KEY) {
+  if (useEnvironment && env.ANTHROPIC_API_KEY && (!name?.includes("/") || name.startsWith("anthropic/"))) {
     const id = (options.model ?? env.ANTHROPIC_MODEL)?.replace(/^anthropic\//, "");
     if (!id) throw new Error("Set options.model or ANTHROPIC_MODEL for the Anthropic provider");
     runtime.registerProvider("anthropic", {
@@ -55,8 +60,7 @@ export async function runtimeFor(options: Options): Promise<ModelRuntime> {
       ],
     });
   }
-  for (const [id, config] of Object.entries(options.zpi?.providers ?? {}))
-    runtime.registerProvider(id, config);
+  for (const [id, config] of providers) runtime.registerProvider(id, config);
   return runtime;
 }
 export async function selectModel(runtime: ModelRuntime, name?: string): Promise<Model> {
@@ -74,7 +78,7 @@ export async function selectModel(runtime: ModelRuntime, name?: string): Promise
     throw new Error(
       name
         ? `Model is not configured: ${name}`
-        : "No model configured. Set a provider API key or options.zpi.providers.",
+        : "No model configured. Set options.model and a provider API key, or options.zpi.providers.",
     );
   if (name && !provider.length && matches.length > 1)
     throw new Error(`Ambiguous model: ${name}; use provider/model`);

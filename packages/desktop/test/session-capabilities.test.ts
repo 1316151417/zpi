@@ -4,37 +4,11 @@ import { SettingsStore } from "../src/main/storage.ts";
 import { cleanup, codec, fixture, run } from "./helpers/context-fixture.ts";
 import { readHistory } from "./helpers/history-reader.ts";
 
-test.each(
-  [
-    [true, true, true, true],
-    [true, true, true, false],
-    [true, true, false, true],
-    [true, true, false, false],
-    [true, false, true, true],
-    [true, false, true, false],
-    [true, false, false, true],
-    [true, false, false, false],
-    [false, true, true, true],
-    [false, true, true, false],
-    [false, true, false, true],
-    [false, true, false, false],
-    [false, false, true, true],
-    [false, false, true, false],
-    [false, false, false, true],
-    [false, false, false, false],
-  ].flatMap((switches) => [true, false].map((communicationStyle) => [communicationStyle, ...switches])),
-)(
-  "custom instructions rules follow independent switches: communication=%s, batching=%s, links=%s, reuse=%s, proactive=%s",
-  async (communicationStyle, toolBatching, fileLinks, fileContextReuse, proactiveExecution) => {
-    const f = await fixture();
-    f.settings.setPluginEnabled("zpi.collaboration", false);
-    f.settings.setPluginEnabled("zpi.communication-style", communicationStyle);
-    f.settings.setPluginEnabled("zpi.tool-batching", toolBatching);
-    f.settings.setPluginEnabled("zpi.file-links", fileLinks);
-    f.settings.setPluginEnabled("zpi.file-context-reuse", fileContextReuse);
-    f.settings.setPluginEnabled("zpi.proactive-execution", proactiveExecution);
-    await run(f, "show files");
-    const prompt = (f.server.requests[0].messages as { role: string; content: string }[])
+test("system rules stay enabled with collaboration off and after restart", async () => {
+  const f = await fixture();
+  f.settings.setPluginEnabled("zpi.collaboration", false);
+  const checkRules = () => {
+    const prompt = ((f.server.requests.at(-1)?.messages ?? []) as { role: string; content: string }[])
       .filter((message) => message.role === "system")
       .map((message) => message.content)
       .join("\n\n");
@@ -44,79 +18,49 @@ test.each(
       "use clear, complete sentences",
       "answer simple questions directly in prose",
       "add comments only for constraints the code cannot express",
-    ]) {
-      expect(prompt.includes(rule)).toBe(communicationStyle);
-    }
-    if (communicationStyle && toolBatching) {
-      expect(prompt.indexOf("Before the first tool call")).toBeLessThan(
-        prompt.indexOf("Independent tool calls"),
-      );
-    }
-    expect(prompt.includes("Independent tool calls")).toBe(toolBatching);
-    expect(prompt.includes("return local file references as Markdown links")).toBe(fileLinks);
-    expect(prompt.includes("Reuse file content already in context")).toBe(fileContextReuse);
-    expect(prompt.includes("When you have enough information to act, act.")).toBe(proactiveExecution);
-    if (proactiveExecution) {
-      expect(prompt).toContain("Always honor explicit user instructions to ask for confirmation");
-      expect(prompt).toContain("wait for that confirmation");
-      expect(prompt).toContain("report findings without applying changes");
-      expect(prompt).not.toContain("cannot answer questions mid-task");
-      expect(prompt).not.toContain("not watching in real time");
-    }
-  },
-);
-
-test("snapshots custom instructions on first send and keeps them when global settings change or the app restarts", async () => {
-  const f = await fixture();
-  f.settings.setPluginEnabled("zpi.communication-style", false);
-  f.settings.setPluginEnabled("zpi.file-links", false);
-  f.settings.setPluginEnabled("zpi.file-context-reuse", false);
-  f.settings.setPluginEnabled("zpi.proactive-execution", false);
+      "Independent tool calls",
+      "return local file references as Markdown links",
+      "Reuse file content already in context",
+      "When you have enough information to act, act.",
+      "Always honor explicit user instructions to ask for confirmation",
+      "wait for that confirmation",
+      "report findings without applying changes",
+    ])
+      expect(prompt).toContain(rule);
+    expect(prompt.indexOf("Before the first tool call")).toBeLessThan(
+      prompt.indexOf("Independent tool calls"),
+    );
+    expect(prompt).not.toContain("cannot answer questions mid-task");
+    expect(prompt).not.toContain("not watching in real time");
+  };
   await run(f, "first send");
-  f.settings.setPluginEnabled("zpi.communication-style", true);
-  f.settings.setPluginEnabled("zpi.file-links", true);
-  f.settings.setPluginEnabled("zpi.tool-batching", false);
-  f.settings.setPluginEnabled("zpi.file-context-reuse", true);
-  f.settings.setPluginEnabled("zpi.proactive-execution", true);
+  checkRules();
   await f.host.close();
-  const host = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace, undefined);
+  const host = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace);
   await host.init();
   cleanup.push(() => host.close());
-  await host.startRun({ sessionId: f.session.id, text: "old conversation" });
-  await host.activeRuns.get(f.session.id)?.done;
-  const system = () =>
-    ((f.server.requests.at(-1)?.messages ?? []) as { role: string; content: string }[])
-      .filter((message) => message.role === "system")
-      .map((message) => message.content)
-      .join("\n\n") ?? "";
-  expect(system()).not.toContain("Before the first tool call");
-  expect(system()).toContain("Independent tool calls");
-  expect(system()).not.toContain("return local file references as Markdown links");
-  expect(system()).not.toContain("Reuse file content already in context");
-  expect(system()).not.toContain("When you have enough information to act, act.");
-  const next = await host.createSession(null);
-  await host.startRun({ sessionId: next.id, text: "new conversation" });
-  await host.activeRuns.get(next.id)?.done;
-  expect(system()).toContain("Before the first tool call");
-  expect(system()).not.toContain("Independent tool calls");
-  expect(system()).toContain("return local file references as Markdown links");
-  expect(system()).toContain("Reuse file content already in context");
-  expect(system()).toContain("When you have enough information to act, act.");
+  for (const { id } of [f.session, await host.createSession(null)]) {
+    await host.startRun({ sessionId: id, text: "show files" });
+    await host.activeRuns.get(id)?.done;
+    checkRules();
+  }
 });
 
-test("instruction and tool plugins persist through the same settings contract", async () => {
+test("system plugins have no persisted switches and cannot be disabled", async () => {
   const f = await fixture();
-  expect(f.settings.get()).not.toHaveProperty("capabilities");
-  expect(f.settings.get().plugins.enabled).toMatchObject({
-    "zpi.questions": true,
-    "zpi.collaboration": true,
-  });
-  f.settings.setPluginEnabled("zpi.questions", false);
-  f.settings.setPluginEnabled("zpi.communication-style", false);
-  const restored = new SettingsStore(f.dir, codec);
-  expect(restored.get().plugins.enabled["zpi.questions"]).toBe(false);
-  expect(restored.get().plugins.enabled["zpi.communication-style"]).toBe(false);
-  expect(() => restored.setPluginEnabled("unknown", true)).toThrow("无效插件");
+  for (const id of [
+    "zpi.questions",
+    "zpi.communication-style",
+    "zpi.tool-batching",
+    "zpi.file-links",
+    "zpi.file-context-reuse",
+    "zpi.proactive-execution",
+    "zpi.session-title",
+  ]) {
+    expect(f.settings.get().plugins.enabled[id]).toBeUndefined();
+    expect(() => f.settings.setPluginEnabled(id, false)).toThrow("无效插件");
+  }
+  expect(() => f.settings.setPluginEnabled("unknown", true)).toThrow("无效插件");
 });
 
 test.each(["missing-runtime", "unknown-runtime", "different-version"])(

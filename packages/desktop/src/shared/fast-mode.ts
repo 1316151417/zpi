@@ -1,11 +1,11 @@
-import { fastServiceTier, type Model, modelServiceTiers, providerApi } from "@zpi-dev/ai";
+import { fastServiceTier, type Model, providerApi } from "@zpi-dev/ai";
 import type { ModelSettings, ProviderInput } from "./bridge.ts";
 
 export function supportsFastMode(provider: Pick<ProviderInput, "preset" | "api">, model: ModelSettings) {
   return (
     fastServiceTier({
       api: providerApi(provider.preset, provider.api ?? "openai-completions"),
-      serviceTiers: modelServiceTiers(provider.preset, model),
+      serviceTiers: model.serviceTiers,
     }) !== undefined
   );
 }

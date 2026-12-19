@@ -56,7 +56,7 @@ export function ChatGPTConnection({
       setLogin(undefined);
       setCallback("");
       onSettings(result.settings, result.providerId);
-      onNotice(result.warning ?? "ChatGPT 已登录，模型列表已自动获取。");
+      onNotice(result.warning ?? (provider ? "ChatGPT 已登录。" : "ChatGPT 已登录，已获取可用模型。"));
     } catch (error) {
       if (mounted.current && pending.current !== "cancelled") onError(userErrorMessage(error));
     } finally {
@@ -103,7 +103,10 @@ export function ChatGPTConnection({
       ) : (
         <p className="settings-label">
           使用 ChatGPT 套餐{" "}
-          <SettingsHelp label="ChatGPT 登录" text="通过浏览器登录并授权，完成后自动获取账号可用模型。" />
+          <SettingsHelp
+            label="ChatGPT 登录"
+            text="首次授权后获取账号可用模型。后续可点击「获取模型」添加新型号。"
+          />
         </p>
       )}
       <div className="chatgpt-actions">

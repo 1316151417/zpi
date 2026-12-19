@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { fetchProviderModels, getProviderPreset } from "@zpi-dev/ai";
+import { fetchChatGPTModels, getProviderPreset } from "@zpi-dev/ai";
 import {
   beginChatGPTLogin,
   type ChatGPTLogin,
   revokeChatGPTCredential,
 } from "@zpi-dev/ai/auth/openai-chatgpt";
-import { mergeDiscoveredModels } from "../shared/config.ts";
+import type { ModelSettings } from "../shared/bridge.ts";
 import type { ErrorLog } from "./error-log.ts";
 import type { SettingsStore } from "./storage.ts";
 
@@ -59,20 +59,16 @@ export class ChatGPTAuth {
       if (this.pending.get(loginId) !== attempt) throw new Error("provider: 登录已取消");
       const providerId = attempt.providerId ?? randomUUID();
       let warning: string | undefined;
-      let discovered: Awaited<ReturnType<typeof fetchProviderModels>> | undefined;
-      try {
-        discovered = await fetchProviderModels(
-          { preset: "openai-chatgpt", apiKey: credential.access },
-          this.fetcher,
-        );
-        warning = discovered.warning;
-      } catch (error) {
-        this.errors?.write("chatgpt.models", error, { providerId });
-        warning = "ChatGPT 已登录，模型列表获取失败，请点击获取模型列表重试。";
-      }
-      // 模型发现期间仍可取消登录；确认流程有效后再同步落盘，避免取消后留下已登录账号。
-      if (this.pending.get(loginId) !== attempt) throw new Error("provider: 登录已取消");
-      if (!attempt.providerId) {
+      if (attempt.providerId) this.settings.saveChatGPTCredential(providerId, credential);
+      else {
+        let models: ModelSettings[] = [];
+        try {
+          models = await fetchChatGPTModels(credential.access, this.fetcher);
+        } catch (error) {
+          this.errors?.write("chatgpt.models", error, { providerId });
+          warning = "ChatGPT 已登录，模型列表获取失败，请点击「获取模型」重试。";
+        }
+        if (this.pending.get(loginId) !== attempt) throw new Error("provider: 登录已取消");
         const preset = getProviderPreset("openai-chatgpt");
         if (!preset) throw new Error("configuration: 缺少 ChatGPT 提供商");
         // Commit the provider and its credentials together; a failed login must not leave an empty row.
@@ -82,27 +78,20 @@ export class ChatGPTAuth {
             preset: preset.id,
             name: credential.email ? `${preset.name} · ${credential.email}` : preset.name,
             baseUrl: preset.baseUrl,
-            models: [],
+            models,
           },
           credential,
         );
-      } else this.settings.saveChatGPTCredential(providerId, credential);
-      if (discovered) {
-        try {
-          const { apiKey: _key, ...saved } = this.settings.snapshot(providerId);
-          this.settings.saveProvider({
-            ...saved,
-            models: mergeDiscoveredModels(saved.models, discovered.models),
-          });
-        } catch (error) {
-          this.errors?.write("chatgpt.models", error, { providerId });
-          warning = "ChatGPT 已登录，模型列表获取失败，请点击获取模型列表重试。";
-        }
       }
       return { settings: this.settings.get(), providerId, ...(warning ? { warning } : {}) };
     } finally {
       this.pending.delete(loginId);
     }
+  }
+  async models(providerId: string) {
+    if (!this.settings.getChatGPTCredential(providerId)) throw new Error("configuration: 请先登录 ChatGPT");
+    const token = await this.settings.getRequestApiKey(providerId, this.fetcher);
+    return fetchChatGPTModels(token, this.fetcher);
   }
   submit(loginId: string, url: string) {
     this.attempt(loginId).login.submitCallback(url);

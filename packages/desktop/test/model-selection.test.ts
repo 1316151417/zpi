@@ -55,6 +55,50 @@ it("medium, xhigh and max survive task reload and reach the provider unchanged; 
   expect(f.server.requests.at(-1)?.reasoning_effort).toBe("max");
 });
 
+it("renames a model in tasks, pending inputs and defaults but not previous messages", async () => {
+  const f = await fixture((_, response) => {
+    send(response, chunk({ content: "ok" }));
+    done(response);
+  });
+  const task = await f.host.createSession(f.a.id);
+  const selected = { provider: "custom", modelId: "fake", reasoning: "high" };
+  await f.host.setSessionSelection(task.id, selected);
+  await f.host.startRun({ sessionId: task.id, text: "before" });
+  await f.host.activeRuns.get(task.id)?.done;
+  const queue = {
+    autoDrain: false,
+    items: [
+      {
+        id: "pending",
+        text: "after",
+        state: "queued" as const,
+        fileReferences: [],
+        attachments: [],
+        selection: selected,
+      },
+    ],
+  };
+  f.settings.state.setQueue(task.id, queue);
+  f.host.inputQueue.restore(task.id, queue);
+  const provider = f.settings.snapshot();
+  const models = [{ ...provider.models[0], id: "renamed" }];
+  const rename = { from: "fake", to: "renamed" };
+  expect(() => f.host.saveProvider({ ...provider, models: [], rename })).toThrow();
+  expect(f.settings.get().lastSelection).toEqual(selected);
+  f.host.saveProvider({ ...provider, models, rename });
+  const next = { ...selected, modelId: "renamed" };
+  expect(f.settings.get().lastSelection).toEqual(next);
+  expect(f.host.getSessionSnapshot(task.id).controls.selection).toEqual(next);
+  expect(f.host.inputQueue.get(task.id).items[0].selection).toEqual(next);
+  expect(f.settings.state.getQueue(task.id)?.items[0].selection).toEqual(next);
+  expect(
+    f.host.sessions.get(task.id)?.messages.find((message) => message.role === "assistant"),
+  ).toMatchObject({ model: "fake" });
+  await f.host.inputQueue.resume(task.id);
+  await f.host.activeRuns.get(task.id)?.done;
+  expect(f.server.requests.map((request) => request.model)).toEqual(["fake", "renamed"]);
+});
+
 it("running selection changes preserve old tool turns and use the new provider on the next message", async () => {
   const aStarted = deferred();
   const release = deferred();

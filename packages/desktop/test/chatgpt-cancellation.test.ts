@@ -33,26 +33,38 @@ const credential = (suffix: string): ChatGPTCredential => ({
   scopes: ["chatgpt.tokens.use.direct"],
 });
 
-it.each([
-  [false, false],
-  [false, true],
-  [true, false],
-  [true, true],
-])("cancelled model discovery cannot commit login (returning=%s, failure=%s)", async (returning, failure) => {
-  const dir = await mkdtemp(join(tmpdir(), "zpi-auth-cancel-"));
+it("re-login replaces credentials without rediscovering models", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-auth-returning-"));
   directories.push(dir);
   const settings = new SettingsStore(dir, codec);
-  if (returning) {
-    settings.saveProvider({
+  const models = [{ id: "original", reasoning: false }];
+  settings.saveProvider(
+    {
       id: "chatgpt",
       preset: "openai-chatgpt",
       name: "ChatGPT",
       baseUrl: "https://api.openai.com/v1",
-      models: [{ id: "original", reasoning: false }],
-    });
-    settings.saveChatGPTCredential("chatgpt", credential("old"));
-  }
-  const previous = returning ? await readFile(join(dir, "credentials.enc")) : undefined;
+      models,
+    },
+    credential("old"),
+  );
+  login.wait.mockResolvedValue(credential("new"));
+  const fetcher = vi.fn(async () => Response.json({ models: [{ slug: "added", visibility: "list" }] }));
+  const auth = new ChatGPTAuth(settings, fetcher);
+  const attempt = await auth.begin("chatgpt");
+  const result = await auth.complete(attempt.loginId);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(result.settings.providers[0].models).toEqual(models);
+  expect(settings.getChatGPTCredential("chatgpt")?.access).toBe("synthetic-access-new");
+  expect(await auth.models("chatgpt")).toMatchObject([{ id: "added" }]);
+  expect(fetcher).toHaveBeenCalledOnce();
+  auth.close();
+});
+
+it.each([false, true])("cancelled first discovery cannot commit login (failure=%s)", async (failure) => {
+  const dir = await mkdtemp(join(tmpdir(), "zpi-auth-cancel-"));
+  directories.push(dir);
+  const settings = new SettingsStore(dir, codec);
   const entered = deferred<void>();
   const response = deferred<Response>();
   login.wait.mockResolvedValue(credential("new"));
@@ -60,7 +72,7 @@ it.each([
     entered.resolve();
     return response.promise;
   });
-  const attempt = await auth.begin(returning ? "chatgpt" : null);
+  const attempt = await auth.begin(null);
   const completing = auth.complete(attempt.loginId);
   await entered.promise;
   auth.cancel(attempt.loginId);
@@ -72,14 +84,7 @@ it.each([
   );
   await rejection;
   const reopened = new SettingsStore(dir, codec);
-  if (returning) {
-    expect(reopened.getChatGPTCredential("chatgpt")).toMatchObject({
-      access: "synthetic-access-old",
-      refresh: "synthetic-refresh-old",
-    });
-    expect(await readFile(join(dir, "credentials.enc"))).toEqual(previous);
-    expect(reopened.get().providers[0].models[0].id).toBe("original");
-  } else expect(reopened.get().providers).toEqual([]);
+  expect(reopened.get().providers).toEqual([]);
   auth.close();
 });
 

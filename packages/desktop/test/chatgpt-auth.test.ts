@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fetchProviderModels } from "@zpi-dev/ai";
+import { fetchChatGPTModels } from "@zpi-dev/ai";
 import {
   beginChatGPTLogin,
   type ChatGPTCredential,
@@ -135,18 +135,19 @@ it("uses dynamic registration, validates state and OIDC identity, discovers acco
   // Real loopback callback, with the same path and dynamically selected port used in exchange.
   expect((await fetch(callback)).status).toBe(200);
   const result = await completing;
-  expect(result.warning).toContain("账号可用性待验证");
+  expect(result.warning).toBeUndefined();
   expect(result.settings.providers[0]).toMatchObject({
     chatgptAccount: { connected: true },
     hasApiKey: false,
   });
   expect(result.settings.providers[0].models.find((model) => model.id === "fake")).toMatchObject({
     id: "fake",
-    name: "Test model",
     input: ["text", "image"],
-    thinkingLevelMap: { off: "none", xhigh: "xhigh", max: null },
+    contextWindow: 500000,
+    maxTokens: 128000,
+    reasoningConfig: { levels: ["low", "medium", "high", "xhigh", "max"] },
   });
-  expect(result.settings.providers[0].models).toHaveLength(5);
+  expect(result.settings.providers[0].models).toHaveLength(1);
   expect(JSON.stringify(result.settings)).not.toContain("private-");
   expect(JSON.stringify(settings.state.getSetting("app"))).not.toContain("private-");
   expect(settings.getProviderCredentials(result.providerId)).toEqual({ apiKey: "" });
@@ -291,11 +292,8 @@ it.each([429, 503])(
 
 it("does not fall back to a static catalog on account discovery failures; rejects API-key substitution", async () => {
   await expect(
-    fetchProviderModels(
-      { preset: "openai-chatgpt", apiKey: "private" },
-      (async () => new Response("private", { status: 401 })) as typeof fetch,
-    ),
-  ).rejects.toThrow("无法获取模型");
+    fetchChatGPTModels("private", async () => new Response("private", { status: 401 })),
+  ).rejects.toThrow("无法获取 ChatGPT 模型列表");
   const { settings } = await store();
   add(settings);
   expect(() => settings.saveProvider({ ...settings.snapshot("chatgpt"), apiKey: "replacement" })).toThrow(
@@ -472,38 +470,20 @@ it("does not publish a rotated identity that belongs to another account", async 
   await expect(settings.getRequestApiKey("chatgpt", fetcher)).rejects.toThrow("请先登录");
 });
 
-it("upgrades saved recommendations in place without signing in or overwriting custom models", async () => {
+it("preserves account models and selection across restart", async () => {
   const { dir, settings } = await store();
   add(settings);
   const { apiKey: _, ...provider } = settings.snapshot("chatgpt");
-  const manual = { id: "gpt-6-astra", useRecommendedConfig: false, contextWindow: 180000 };
-  const sol = { id: "gpt-6.2-sol", useRecommendedConfig: false, enabled: false };
-  settings.saveProvider({
-    ...provider,
-    models: [
-      { id: "gpt-6.2-astra", useRecommendedConfig: true, displayName: "主力", reasoning: true },
-      manual,
-      { id: "gpt-6.1-sol", useRecommendedConfig: true },
-      sol,
-      { id: "gpt-5.6-luna", useRecommendedConfig: true, enabled: false },
-    ],
-  });
-  settings.rememberSelection({ provider: "chatgpt", modelId: "gpt-6.2-astra", reasoning: "high" });
+  const models = [{ id: "manual", displayName: "主力", contextWindow: 180000 }];
+  const selection = { provider: "chatgpt", modelId: "manual", reasoning: "high" };
+  settings.saveProvider({ ...provider, models });
+  settings.rememberSelection(selection);
   settings.close();
-  for (let i = 0; i < 2; i++) {
-    const reopened = new SettingsStore(dir, codec);
-    try {
-      const { providers, lastSelection } = reopened.get();
-      expect(providers[0].chatgptAccount?.connected).toBe(true);
-      expect(providers[0].models).toEqual([
-        expect.objectContaining({ id: "gpt-6.3-astra", displayName: "主力", contextWindow: 500000 }),
-        manual,
-        sol,
-        expect.objectContaining({ id: "gpt-6-luna", enabled: false }),
-      ]);
-      expect(lastSelection).toEqual({ provider: "chatgpt", modelId: "gpt-6.3-astra", reasoning: "high" });
-    } finally {
-      reopened.close();
-    }
+  const reopened = new SettingsStore(dir, codec);
+  try {
+    expect(reopened.get().providers[0].models).toEqual(models);
+    expect(reopened.get().lastSelection).toEqual(selection);
+  } finally {
+    reopened.close();
   }
 });

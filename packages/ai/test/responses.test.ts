@@ -1,4 +1,4 @@
-import { emptyAssistant, normalizeContext, presetModels, streamSimple } from "@zpi-dev/ai";
+import { emptyAssistant, modelProtocolDefaults, normalizeContext, streamSimple } from "@zpi-dev/ai";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { fakeModel } from "../../../tests/fake-server.ts";
@@ -203,8 +203,8 @@ describe("Responses protocol and portable transcripts", () => {
     const saved = { ...responsesModel(), id: "gpt-6.3-astra" };
     const api = { ...saved, auth: undefined };
     const cases: [Model, string | undefined][] = [
-      [saved, "low"],
-      [api, "low"],
+      [saved, undefined],
+      [api, undefined],
       [{ ...api, baseUrl: "https://other.example/v1" }, undefined],
       [responsesModel(), undefined],
       [{ ...saved, compat: { supportsVerbosity: false } }, undefined],
@@ -423,38 +423,27 @@ describe("Responses protocol and portable transcripts", () => {
     });
   });
   it.each(["openai-chatgpt", "openai-api"])("sends each %s GPT effort through Responses", async (preset) => {
-    for (const metadata of presetModels(preset)) {
-      const model: Model = {
-        ...responsesModel(),
-        ...metadata,
-        auth: preset === "openai-chatgpt" ? "chatgpt" : undefined,
-        input: ["text", "image"],
-        reasoning: true,
-      };
-      for (const effort of [
-        undefined,
-        ...(metadata.thinkingLevelMap?.off === "none" ? ["off" as const] : []),
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-      ] as const) {
-        let request: Record<string, unknown> = {};
-        const result = await streamSimple(model, normalizeContext({ messages: [] }), {
-          apiKey: "fake",
-          reasoning: effort,
-          fetch: (async (_url, options) => {
-            request = JSON.parse(String(options?.body));
-            return sse([terminal([textItem])]);
-          }) as typeof fetch,
-        }).result();
-        expect(result.stopReason).toBe("stop");
-        expect(request.reasoning).toMatchObject({ effort: effort === "off" ? "none" : (effort ?? "medium") });
-        expect(request.max_output_tokens).toBe(preset === "openai-api" ? model.maxTokens : undefined);
-        expect(request.max_tokens).toBeUndefined();
-        expect(request.max_completion_tokens).toBeUndefined();
-      }
+    const model: Model = {
+      ...responsesModel(),
+      ...modelProtocolDefaults("openai-responses"),
+      auth: preset === "openai-chatgpt" ? "chatgpt" : undefined,
+      reasoning: true,
+    };
+    for (const effort of [undefined, "low", "medium", "high", "xhigh", "max"] as const) {
+      let request: Record<string, unknown> = {};
+      const result = await streamSimple(model, normalizeContext({ messages: [] }), {
+        apiKey: "fake",
+        reasoning: effort,
+        fetch: (async (_url, options) => {
+          request = JSON.parse(String(options?.body));
+          return sse([terminal([textItem])]);
+        }) as typeof fetch,
+      }).result();
+      expect(result.stopReason).toBe("stop");
+      expect(request.reasoning).toMatchObject({ effort: effort ?? "medium" });
+      expect(request.max_output_tokens).toBe(preset === "openai-api" ? model.maxTokens : undefined);
+      expect(request.max_tokens).toBeUndefined();
+      expect(request.max_completion_tokens).toBeUndefined();
     }
   });
   it("streams text, reasoning, tools and usage; replays encrypted reasoning only to its originating model", async () => {
@@ -570,7 +559,7 @@ describe("Responses protocol and portable transcripts", () => {
     const openai = { ...responsesModel(), provider: "openai" };
     const deepseek: Model = {
       ...fakeModel("https://api.deepseek.com"),
-      ...presetModels("deepseek")[0],
+      ...modelProtocolDefaults("openai-completions", "deepseek"),
       provider: "deepseek",
       input: ["text", "image"],
     };

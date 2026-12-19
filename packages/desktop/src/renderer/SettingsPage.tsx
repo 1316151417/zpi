@@ -2,9 +2,9 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   getProviderPreset,
+  modelProtocolDefaults,
   type ProviderApi,
   type ProviderPresetId,
-  presetModels,
   providerApi,
   providerApis,
   providerBaseUrl,
@@ -33,7 +33,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { InterfacePreferences, ModelSettings, ProviderRecord } from "../shared/bridge.ts";
+import type { InterfacePreferences, ModelRename, ModelSettings, ProviderRecord } from "../shared/bridge.ts";
 import { ArchivedTasks } from "./ArchivedTasks.tsx";
 import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
 import { HooksSettings } from "./HooksSettings.tsx";
@@ -83,23 +83,13 @@ import {
   uiFontSizeLimits,
 } from "../shared/config.ts";
 
-const recommendedModels = (provider?: ProviderRecord) =>
-  new Map<string, ModelSettings>([
-    ...presetModels(provider?.preset ?? "", provider?.api ?? "openai-completions").map(
-      (model) => [model.id, model] as const,
-    ),
-    ...(provider?.models ?? [])
-      .filter((model) => model.useRecommendedConfig && model.metadataSource)
-      .map((model) => [model.id, model] as const),
-  ]);
 const contextLabel = (value: number) =>
   new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
-const newModel = (api: ProviderApi) => ({
+const newModel = (api: ProviderApi, preset?: ProviderPresetId): ModelSettings => ({
   id: "",
   ...modelDefaults,
-  ...(api === "anthropic-messages" ? { compat: { supportsEagerToolInputStreaming: true } } : {}),
-  input: ["text"] as ModelSettings["input"],
-  useRecommendedConfig: false,
+  ...modelProtocolDefaults(api, preset),
+  input: ["text"],
 });
 function FontSizeInput({
   value,
@@ -163,7 +153,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
   const [name, setName] = useState(original?.name ?? "");
   const [enabled, setEnabled] = useState(original?.enabled !== false);
   const [url, setUrl] = useState(original?.baseUrl ?? "");
-  const [models, setModels] = useState<ModelDraft[]>((original?.models ?? []).map(draftModel));
+  const [models, setModels] = useState<ModelSettings[]>(original?.models ?? []);
   const [editing, setEditing] = useState<{ index: number; draft: ModelDraft }>();
   const [preset, setPreset] = useState<ProviderPresetId | undefined>(original?.preset);
   const chatgpt = usesChatGPTAuth(preset);
@@ -173,7 +163,6 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
   const [picker, setPicker] = useState(!settings?.providers.length);
   const [discovering, setDiscovering] = useState(false);
   const discoveryRevision = useRef(0);
-  const recommended = useRef(recommendedModels(original));
   const [key, setKey] = useState("");
   const [keyVisible, setKeyVisible] = useState(false);
   const [credentialRequest, setCredentialRequest] = useState(0);
@@ -209,7 +198,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
       name: p?.name ?? "",
       enabled: p?.enabled !== false,
       url: p?.baseUrl ?? "",
-      models: (p?.models ?? []).map(draftModel),
+      models: p?.models ?? [],
       preset: p?.preset,
       api: p ? providerApi(p.preset, p.api ?? "openai-completions") : "anthropic-messages",
       key: "",
@@ -222,7 +211,6 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
     setApi(draft.api);
     setPicker(false);
     setEditing(undefined);
-    recommended.current = recommendedModels(p);
     setName(draft.name);
     setEnabled(draft.enabled);
     setUrl(draft.url);
@@ -266,32 +254,21 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
     };
   }, [selected, credentialRequest, chatgpt]);
   const loadModels = async () => {
-    if (!keyReady) return;
+    if (!chatgpt || !selected) return;
     const revision = ++discoveryRevision.current;
+    setNotice("");
     setDiscovering(true);
     setError("");
     try {
-      const result = unwrap(
-        await window.zpi.discoverModels({
-          api,
-          ...(preset ? { preset } : { baseUrl: url }),
-          ...(selected ? { providerId: selected } : {}),
-          ...(!chatgpt ? { apiKey: key } : {}),
-        }),
-      );
+      const result = unwrap(await window.zpi.fetchChatGPTModels(selected));
       if (revision !== discoveryRevision.current) return;
-      if (selected && result.source === "catalog") {
-        setNotice("在线模型列表暂不可用，已保留当前配置。");
-        return;
-      }
-      const next = mergeDiscoveredModels(models, result.models.map(draftModel));
-      if (selected && !hasDraftChanges()) {
-        if (await save(next)) setNotice(result.warning ?? `已同步 ${result.models.length} 个模型。`);
-        return;
-      }
-      recommended.current = new Map(result.models.map((model) => [model.id, model]));
-      setModels(next);
-      setNotice(result.warning ?? `已获取 ${result.models.length} 个模型，保存提供商后生效。`);
+      const next = mergeDiscoveredModels(models, result);
+      const count = next.length - models.length;
+      if (!count) setNotice("未发现新模型。");
+      else if (hasDraftChanges()) {
+        setModels(next);
+        setNotice(`已新增 ${count} 个模型，保存提供商后生效。`);
+      } else if (await save(next)) setNotice(`已新增 ${count} 个模型。`);
     } catch (error) {
       if (revision === discoveryRevision.current) setError(userErrorMessage(error));
     } finally {
@@ -307,35 +284,23 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
     const nextApi = providerApi(id);
     setApi(nextApi);
     setUrl(providerBaseUrl(id, nextApi));
-    const catalog = presetModels(id, nextApi);
-    recommended.current = new Map(catalog.map((model) => [model.id, model]));
-    setModels(
-      catalog.map((model) => draftModel({ ...model, useRecommendedConfig: true, metadataSource: "catalog" })),
-    );
   };
   const changeApi = (nextApi: ProviderApi) => {
     discoveryRevision.current++;
     setDiscovering(false);
     setApi(nextApi);
     if (preset) setUrl(providerBaseUrl(preset, nextApi));
-    const defaults = new Map(presetModels(preset ?? "", nextApi).map((model) => [model.id, model]));
-    recommended.current = defaults;
     setModels((current) =>
-      current.map((model) => {
-        const known = defaults.get(model.id);
-        const next = {
-          ...model,
-          ...(known && model.useRecommendedConfig !== false ? known : {}),
-          compat: known?.compat ?? newModel(nextApi).compat,
-        };
-        delete (next as ModelSettings).reasoningConfig;
-        if (nextApi === "anthropic-messages" && model.useRecommendedConfig !== false)
-          delete next.samplingParams;
-        delete next.defaultThinkingLevel;
-        if (known?.defaultThinkingLevel) next.defaultThinkingLevel = known.defaultThinkingLevel;
-        if (known?.thinkingLevelMap) next.thinkingLevelMap = known.thinkingLevelMap;
-        else delete next.thinkingLevelMap;
-        return draftModel(next);
+      current.map(({ thinkingLevelMap: _map, defaultThinkingLevel: _level, ...model }) => {
+        const defaults = modelProtocolDefaults(nextApi, preset);
+        const next = { ...model, ...defaults };
+        if (defaults.samplingParams)
+          next.samplingParams = { ...defaults.samplingParams, ...model.samplingParams };
+        if (nextApi === "anthropic-messages" && next.samplingParams?.reasoning_split) {
+          const { reasoning_split: _split, ...rest } = next.samplingParams;
+          next.samplingParams = rest;
+        }
+        return next;
       }),
     );
     setEditing(undefined);
@@ -348,24 +313,11 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
       .then(unwrap)
       .catch((error) => setError(userErrorMessage(error)));
   };
-  const save = async (nextModels = models, nextEnabled = enabled, nextName = name) => {
+  const save = async (nextModels = models, nextEnabled = enabled, nextName = name, rename?: ModelRename) => {
     if (!keyReady) return false;
     setSaving(true);
     setError("");
     try {
-      let discoveryNotice = "";
-      if (!selected && preset && !chatgpt && key.trim()) {
-        const result = unwrap(
-          await window.zpi.discoverModels({
-            preset,
-            api,
-            apiKey: key,
-          }),
-        );
-        nextModels = mergeDiscoveredModels(nextModels, result.models.map(draftModel));
-        recommended.current = new Map(result.models.map((model) => [model.id, model]));
-        discoveryNotice = result.warning ?? "";
-      }
       const value = unwrap(
         await window.zpi.saveProvider({
           ...(selected ? { id: selected } : {}),
@@ -374,7 +326,8 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
           name: nextName,
           enabled: nextEnabled,
           baseUrl: url,
-          models: nextModels.map(serializeModel),
+          models: nextModels,
+          ...(rename ? { rename } : {}),
           ...(!chatgpt ? { apiKey: key } : {}),
         }),
       );
@@ -382,7 +335,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
       const saved = value.providers.find((provider) => provider.id === selected) ?? value.providers.at(-1);
       select(saved);
       await refresh();
-      setNotice(discoveryNotice || "提供商已保存。");
+      setNotice("提供商已保存。");
       return true;
     } catch (error) {
       setError(userErrorMessage(error));
@@ -672,22 +625,17 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                   <div className="model-provider-section">
                     <div className="resource-section-heading model-settings-toolbar">
                       <div className="model-section-actions">
-                        <button
-                          className="model-refresh"
-                          aria-label="获取模型"
-                          title="刷新模型列表"
-                          disabled={
-                            saving ||
-                            discovering ||
-                            picker ||
-                            !keyReady ||
-                            !url.trim() ||
-                            (chatgpt && !original?.chatgptAccount?.connected)
-                          }
-                          onClick={() => void loadModels()}
-                        >
-                          <RefreshCcw size={16} className={discovering ? "spin" : undefined} />
-                        </button>
+                        {chatgpt && selected && !picker && (
+                          <button
+                            className="model-refresh"
+                            aria-label="获取模型"
+                            title="获取模型"
+                            disabled={saving || discovering || !original?.chatgptAccount?.connected}
+                            onClick={() => void loadModels()}
+                          >
+                            <RefreshCcw size={16} className={discovering ? "spin" : undefined} />
+                          </button>
+                        )}
                         <button
                           className="primary"
                           disabled={saving || discovering}
@@ -931,9 +879,12 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                                 <div className="model-list-actions">
                                   <button
                                     className="secondary"
-                                    disabled={saving || discovering}
+                                    disabled={saving || discovering || (chatgpt && !selected)}
                                     onClick={() =>
-                                      setEditing({ index: models.length, draft: draftModel(newModel(api)) })
+                                      setEditing({
+                                        index: models.length,
+                                        draft: draftModel(newModel(api, preset)),
+                                      })
                                     }
                                   >
                                     <Plus size={14} />
@@ -958,7 +909,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                                       { setNodeRef, style, attributes, listeners, isDragging },
                                     ) => {
                                       const index = models.indexOf(model);
-                                      const displayName = modelDisplayName(model, preset);
+                                      const displayName = modelDisplayName(model);
                                       return (
                                         // biome-ignore lint/a11y/useSemanticElements: The sortable row contains independent edit, delete and switch controls.
                                         <div
@@ -992,7 +943,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                                             disabled={saving || discovering}
                                             aria-label={`编辑模型 ${model.id}`}
                                             title="编辑模型配置"
-                                            onClick={() => setEditing({ index, draft: model })}
+                                            onClick={() => setEditing({ index, draft: draftModel(model) })}
                                           >
                                             <Pencil size={14} />
                                           </button>
@@ -1028,7 +979,9 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                               ) : (
                                 <div className="provider-model-empty">
                                   <Info size={16} aria-hidden="true" />
-                                  暂无模型，点击“新增模型”添加。
+                                  {chatgpt && !selected
+                                    ? "登录后将获取可用模型。"
+                                    : "暂无模型，点击“新增模型”添加。"}
                                 </div>
                               )}
                             </section>
@@ -1136,15 +1089,16 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                         initial={editing.draft}
                         chatgpt={chatgpt}
                         api={api}
-                        preset={preset}
-                        recommended={recommended.current.get(editing.draft.id)}
                         onClose={() => setEditing(undefined)}
                         onSave={async (model) => {
                           if (models.some((item, index) => index !== editing.index && item.id === model.id))
                             throw new Error("此提供商已配置相同标识的模型。");
                           const next = models.slice();
-                          next[editing.index] = model;
-                          if (selected && !(await save(next))) throw new Error("模型保存失败，请检查配置。");
+                          const from = editing.draft.id;
+                          const rename = from && from !== model.id ? { from, to: model.id } : undefined;
+                          next[editing.index] = serializeModel(model, models[editing.index], editing.draft);
+                          if (selected && !(await save(next, enabled, name, rename)))
+                            throw new Error("模型保存失败，请检查配置。");
                           if (!selected) setModels(next);
                         }}
                       />

@@ -8,7 +8,7 @@ import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
-test("preset discovery, model configuration and custom provider persist without exposing credentials", async () => {
+test("manual models persist for presets and custom providers without discovery or exposed credentials", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-provider-ui-"));
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "ok" }));
@@ -26,19 +26,7 @@ test("preset discovery, model configuration and custom provider persist without 
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (url === "https://api.deepseek.com/models") {
           counter.calls++;
-          return Response.json({
-            data: [
-              {
-                id: "deepseek-flash",
-                name: "DeepSeek Flash",
-                context_window: 1000000,
-                max_output_tokens: 384000,
-                input_modalities: ["text", "image"],
-                effort: { supported_levels: ["low", "high", "max"] },
-              },
-              { id: "deepseek-v4-pro", context_window: 1000000, max_output_tokens: 384000 },
-            ],
-          });
+          throw new Error("Unexpected model discovery request");
         }
         return original(input, init);
       };
@@ -72,12 +60,19 @@ test("preset discovery, model configuration and custom provider persist without 
     await expect(page.getByLabel("API key", { exact: true })).toHaveValue("isolated-key");
     await page.getByRole("button", { name: "保存提供商", exact: true }).click();
     await expect(page.getByRole("alert")).toHaveCount(0);
-    await expect(page.locator(".provider-model-row")).toHaveCount(2);
-    expect(await catalogCalls()).toBe(1);
+    await expect(page.locator(".provider-model-row")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "获取模型", exact: true })).toHaveCount(0);
+    expect(await catalogCalls()).toBe(0);
+    for (const id of ["deepseek-flash", "deepseek-v4-pro"]) {
+      await page.getByRole("button", { name: "新增模型", exact: true }).click();
+      await page.getByLabel("Model ID", { exact: true }).fill(id);
+      await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
+      await expect(page.locator(`[data-model-id="${id}"]`)).toBeVisible();
+    }
     await expect(page.locator(".provider-nav-group h3")).toHaveText("供应商");
-    await expect(page.locator(".model-row-name").first()).toHaveText("DeepSeek-V4.1-Flash");
-    await expect(page.locator(".provider-model-row").first()).toContainText("1M");
-    await expect(page.locator(".provider-model-row").first()).toContainText("视觉");
+    await expect(page.locator(".model-row-name").first()).toHaveText("deepseek-flash");
+    await expect(page.locator(".provider-model-row").first()).toContainText("500K");
+    await expect(page.locator(".provider-model-row").first()).not.toContainText("视觉");
     await page.screenshot({ path: "test-results/desktop-model-settings-light.png" });
     await page.emulateMedia({ colorScheme: "dark" });
     await expect
@@ -110,16 +105,15 @@ test("preset discovery, model configuration and custom provider persist without 
         return value.ok ? value.value.providers.find((p) => p.preset === "deepseek")?.models[0]?.id : "";
       })
       .toBe("deepseek-v4-pro");
-    expect(await catalogCalls()).toBe(1);
+    expect(await catalogCalls()).toBe(0);
     await page.screenshot({ path: "test-results/desktop-model-order.png" });
     await page.getByLabel("编辑模型 deepseek-flash", { exact: true }).click();
     const dialog = page.getByRole("dialog");
     const modelId = dialog.getByLabel("Model ID", { exact: true });
     const displayName = dialog.getByLabel("模型显示名称", { exact: true });
-    const smartConfig = dialog.getByRole("checkbox", { name: "智能配置", exact: true });
     const saveModel = dialog.getByRole("button", { name: "保存", exact: true });
     await expect(modelId).toHaveValue("deepseek-flash");
-    await expect(displayName).toHaveValue("DeepSeek-V4.1-Flash");
+    await expect(displayName).toHaveValue("");
     await modelId.fill("deepseek-v4-pro");
     await saveModel.click();
     await expect(dialog.getByRole("alert")).toContainText("已配置相同标识的模型");
@@ -127,34 +121,27 @@ test("preset discovery, model configuration and custom provider persist without 
     await saveModel.click();
     await expect(dialog.getByRole("alert")).toContainText("请填写模型标识");
     await modelId.fill("deepseek-flash");
-    await smartConfig.check();
     await displayName.fill("快版");
-    await expect(smartConfig).toBeChecked();
     await saveModel.click();
     await expect(dialog).toHaveCount(0);
-    await page.getByRole("button", { name: "获取模型", exact: true }).click();
-    await expect(page.locator(".provider-editor .run-notice[role=status]")).toContainText("已同步");
     await expect(firstModel.locator(".model-row-name")).toHaveText("快版");
     await page.getByLabel("编辑模型 deepseek-flash", { exact: true }).click();
     await expect(displayName).toHaveValue("快版");
-    await expect(dialog.getByLabel("上下文容量")).toHaveValue("1000000");
-    await expect(dialog.getByLabel("输出上限", { exact: true })).toHaveValue("384000");
     await dialog.getByText("高级配置", { exact: true }).click();
+    await expect(dialog.getByLabel("上下文容量")).toHaveValue("500000");
+    await expect(dialog.getByLabel("输出上限", { exact: true })).toHaveValue("128000");
     await expect(dialog.getByRole("button", { name: "文本", exact: true })).toBeDisabled();
     await expect(dialog.getByRole("button", { name: "图片", exact: true })).toHaveAttribute(
       "aria-pressed",
-      "true",
+      "false",
     );
     await dialog.getByLabel("上下文容量").fill("900000");
-    await expect(smartConfig).not.toBeChecked();
     await page.screenshot({ path: "test-results/desktop-model-config-light.png" });
     await page.emulateMedia({ colorScheme: "dark" });
     await page.screenshot({ path: "test-results/desktop-model-config-dark.png" });
     await page.emulateMedia({ colorScheme: "light" });
     await saveModel.click();
     await expect(dialog).toHaveCount(0);
-    await page.getByRole("button", { name: "获取模型", exact: true }).click();
-    await expect(page.locator(".provider-editor .run-notice[role=status]")).toContainText("已同步");
     await page.getByRole("button", { name: "保存提供商", exact: true }).click();
     const saved = await page.evaluate(() => window.zpi.getSettings());
     expect(JSON.stringify(saved)).not.toContain("isolated-key");
@@ -163,13 +150,11 @@ test("preset discovery, model configuration and custom provider persist without 
       saved.value.providers
         .find((provider) => provider.preset === "deepseek")
         ?.models.find((model) => model.id === "deepseek-flash"),
-    ).toMatchObject({ contextWindow: 900000, displayName: "快版", useRecommendedConfig: false });
+    ).toMatchObject({ contextWindow: 900000, displayName: "快版" });
     await page.getByRole("switch", { name: "启用模型 deepseek-flash", exact: true }).uncheck();
     await expect(
       page.getByRole("switch", { name: "启用模型 deepseek-flash", exact: true }),
     ).not.toBeChecked();
-    await page.getByRole("button", { name: "获取模型", exact: true }).click();
-    await expect(page.locator(".provider-editor .run-notice[role=status]")).toContainText("已同步");
     await page.getByRole("button", { name: "保存提供商", exact: true }).click();
     await expect(
       page.getByRole("switch", { name: "启用模型 deepseek-flash", exact: true }),
@@ -196,23 +181,16 @@ test("preset discovery, model configuration and custom provider persist without 
     await page.getByRole("button", { name: "保存提供商", exact: true }).click();
     await expect(page.locator(".provider-editor .run-notice[role=status]")).toContainText("已保存");
     expect(await catalogCalls()).toBe(beforeSave);
-    // Reopen and restart keep deletions; explicit refresh alone queries the catalog again.
+    // Reopen and restart keep deletions.
     await page.getByLabel("关闭设置", { exact: true }).click();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "模型", exact: true }).click();
     await page.locator(".provider-list").getByRole("button", { name: "DeepSeek", exact: true }).click();
     await expect(page.locator(".provider-model-row")).toHaveCount(1);
-    await page.getByRole("button", { name: "获取模型", exact: true }).click();
-    await expect(page.locator(".provider-editor .run-notice[role=status]")).toContainText("已同步");
-    expect(await catalogCalls()).toBe(beforeSave + 1);
-    await expect(page.locator(".provider-model-row")).toHaveCount(2);
-    await page.getByLabel("删除模型 deepseek-v4-pro", { exact: true }).click();
-    await page.getByRole("button", { name: "保存提供商", exact: true }).click();
-    await expect(page.locator(".provider-editor .run-notice[role=status]")).toContainText("已保存");
+    expect(await catalogCalls()).toBe(0);
     await page.getByLabel("编辑模型 deepseek-flash", { exact: true }).click();
     await modelId.fill(" deepseek-flash-next ");
     await displayName.fill("");
-    await expect(smartConfig).toBeDisabled();
     await saveModel.click();
     await expect(dialog).toHaveCount(0);
     await expect(page.locator(".model-row-name")).toHaveText("deepseek-flash-next");

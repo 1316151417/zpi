@@ -1,16 +1,17 @@
 import type { ThinkingLevel } from "@zpi-dev/agent";
-import { anthropicMessagesCompatKeys, defaultModelName, thinkingChoices } from "@zpi-dev/ai";
+import {
+  anthropicMessagesCompatKeys,
+  modelDefaults,
+  modelProtocolDefaults,
+  type ProviderApi,
+  thinkingChoices,
+} from "@zpi-dev/ai";
 import { toThinking } from "@zpi-dev/builtin-plugins/models";
 import { defaultCodePreview } from "@zpi-dev/ui/code-preview";
-import type { InterfacePreferences, ModelSettings, ProviderInput, ReasoningPreset } from "./bridge.ts";
+import type { InterfacePreferences, ModelSettings, ReasoningPreset } from "./bridge.ts";
 
 export { toThinking } from "@zpi-dev/builtin-plugins/models";
-export const modelDefaults = {
-  contextWindow: 1000000,
-  maxTokens: 128000,
-  reasoning: true,
-  compat: { supportsReasoningEffort: true },
-} as const;
+export { modelDefaults };
 export const sidebarLimits = {
   default: 260,
   min: 200,
@@ -21,31 +22,21 @@ export const sidebarLimits = {
 } as const;
 export const uiFontSizeLimits = { min: 12, max: 20 } as const;
 export const taskPinLimit = 5;
-export function modelDisplayName(model: ModelSettings, preset?: ProviderInput["preset"]): string {
-  return model.displayName?.trim() || defaultModelName(model, preset);
+export function modelDisplayName(model: ModelSettings): string {
+  return model.displayName?.trim() || model.id;
 }
 export function mergeDiscoveredModels<T extends ModelSettings>(
   current: readonly T[],
   discovered: readonly T[],
 ): T[] {
-  const previous = new Map(current.map((model) => [model.id, model]));
-  const discoveredIds = new Set(discovered.map((model) => model.id));
-  return [
-    ...discovered.map((model) => {
-      const old = previous.get(model.id);
-      if (old?.useRecommendedConfig === false)
-        return model.serviceTiers !== undefined ? { ...old, serviceTiers: model.serviceTiers } : old;
-      return {
-        ...model,
-        useRecommendedConfig: true,
-        ...(old?.enabled !== undefined ? { enabled: old.enabled } : {}),
-        ...(old?.displayName !== undefined ? { displayName: old.displayName } : {}),
-      };
-    }),
-    ...current.filter(
-      (model) => model.id && model.useRecommendedConfig === false && !discoveredIds.has(model.id),
-    ),
-  ];
+  const ids = new Set(current.map((model) => model.id));
+  const merged = [...current];
+  for (const model of discovered) {
+    if (ids.has(model.id)) continue;
+    ids.add(model.id);
+    merged.push(model);
+  }
+  return merged;
 }
 export const reasoningPresets = ["none", "low", "medium", "high", "xhigh", "max"] as const;
 export const reasoningLabels: Record<string, string> = {
@@ -91,24 +82,32 @@ export function availablePresets(model: ModelSettings): ReasoningPreset[] {
   if (model.reasoningConfig) return choices.map((level) => toPreset(level, model));
   return reasoningPresets.filter((preset) => choices.includes(toThinking(preset)));
 }
-export function reasoningModel(model: ModelSettings, api?: import("@zpi-dev/ai").ProviderApi) {
+export function reasoningModel(model: ModelSettings, api?: ProviderApi, preset?: string) {
   const protocol =
     api ??
-    (model as Partial<import("@zpi-dev/ai").Model>).api ??
+    (model as ModelSettings & { api?: ProviderApi }).api ??
     (anthropicMessagesCompatKeys.some((key) => model.compat?.[key] !== undefined)
       ? "anthropic-messages"
       : "openai-completions");
+  const defaults =
+    !model.reasoningConfig && !model.thinkingLevelMap && !model.compat
+      ? modelProtocolDefaults(protocol, preset)
+      : undefined;
   return {
     api: protocol,
     reasoning: model.reasoning ?? modelDefaults.reasoning,
-    compat: { ...modelDefaults.compat, ...model.compat },
+    compat: { supportsReasoningEffort: true, ...defaults?.compat, ...model.compat },
     thinkingLevelMap: model.thinkingLevelMap,
     defaultThinkingLevel: model.defaultThinkingLevel,
-    reasoningConfig: model.reasoningConfig,
+    reasoningConfig: model.reasoningConfig ?? defaults?.reasoningConfig,
   };
 }
 export function defaultPreset(model: ModelSettings): ReasoningPreset {
   const choices = availablePresets(model);
+  if (model.defaultThinkingLevel) {
+    const selected = toPreset(model.defaultThinkingLevel, model);
+    if (choices.includes(selected)) return selected;
+  }
   const medium = choices.find((level) => level === "medium" || level === "中");
   return medium ?? choices[Math.floor((choices.length - 1) / 2)] ?? "none";
 }

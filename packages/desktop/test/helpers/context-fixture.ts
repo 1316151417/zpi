@@ -35,8 +35,8 @@ export async function fixture(
     baseUrl: server.url,
     apiKey: "",
     models: [
-      { id: "vision", input: ["text", "image"] },
-      { id: "plain", input: ["text"] },
+      { id: "vision", input: ["text", "image"], reasoning: false },
+      { id: "plain", input: ["text"], reasoning: false },
     ],
   });
   settings.rememberSelection({ provider: "p", modelId: "vision", reasoning: "none" });

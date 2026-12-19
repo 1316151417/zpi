@@ -342,7 +342,7 @@ test("reasoning submenu keeps the native browser visible with long model names a
         models: [
           {
             id: "model",
-            name: "测试模型名称较长时思考级别菜单仍应保持浏览器可见",
+            displayName: "测试模型名称较长时思考级别菜单仍应保持浏览器可见",
             reasoning: true,
             input: ["text"],
           },

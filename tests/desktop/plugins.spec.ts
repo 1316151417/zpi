@@ -7,7 +7,7 @@ import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
-test("plugin settings list only switchable capabilities", async () => {
+test("plugin settings show only user-installed plugins", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-plugins-"));
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "ready" }));
@@ -19,20 +19,8 @@ test("plugin settings list only switchable capabilities", async () => {
     const page = await app.firstWindow();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "插件", exact: true }).click();
-    await expect(page.locator(".capability-settings .settings-row strong")).toHaveText([
-      "交互方式",
-      "多工具调用",
-      "文件链接格式",
-      "文件内容复用",
-      "主动推进",
-      "向用户提问",
-      "子智能体协作",
-      "后台命令",
-      "会话标题",
-      "任务通知",
-    ]);
-    await expect(page.getByRole("checkbox", { name: "向用户提问", exact: true })).toBeChecked();
-    await expect(page.getByRole("checkbox", { name: "后台命令", exact: true })).toBeChecked();
+    await expect(page.getByText("尚未安装插件", { exact: true })).toBeVisible();
+    await expect(page.locator(".capability-settings .settings-row")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "扩展能力", exact: true })).toHaveCount(0);
   } finally {
     await runCleanup([
@@ -43,7 +31,7 @@ test("plugin settings list only switchable capabilities", async () => {
   }
 });
 
-test("plugin settings and feature tabs share notification and collaboration state", async () => {
+test("notification and collaboration switches appear only on their feature tabs and persist", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-plugin-settings-sync-"));
   let app: ElectronApplication | undefined;
   try {
@@ -53,32 +41,26 @@ test("plugin settings and feature tabs share notification and collaboration stat
     const plugin = (name: string) => page.getByRole("checkbox", { name, exact: true });
     await tab("设置");
     await tab("插件");
-    await plugin("任务通知").uncheck();
-    await expect(plugin("任务通知")).toBeEnabled();
+    await expect(plugin("任务通知")).toHaveCount(0);
+    await expect(plugin("子智能体协作")).toHaveCount(0);
     await tab("常规");
     const notifications = page.getByRole("switch", { name: "任务通知", exact: true });
-    await expect(notifications).not.toBeChecked();
+    await expect(notifications).toBeChecked();
+    await notifications.uncheck();
     await expect(page.getByRole("switch", { name: "通知声音", exact: true })).toBeDisabled();
-    await notifications.check();
-    await tab("插件");
-    await expect(plugin("任务通知")).toBeChecked();
-
-    await plugin("子智能体协作").uncheck();
-    await expect(plugin("子智能体协作")).toBeEnabled();
+    await expect(notifications).not.toBeChecked();
     await tab("子智能体");
     const collaboration = page.getByRole("switch", { name: "启用子智能体", exact: true });
-    await expect(collaboration).not.toBeChecked();
-    await collaboration.check();
+    await expect(collaboration).toBeChecked();
+    await collaboration.uncheck();
+    await expect(collaboration).toBeEnabled();
     await expect(page.getByRole("switch", { name: "Codex 子智能体提示", exact: true })).toHaveCount(0);
-    await tab("插件");
-    await expect(plugin("子智能体协作")).toBeChecked();
     await expect(page.getByRole("combobox", { name: "协作提示预设", exact: true })).toHaveCount(0);
-
     await page.reload();
     await tab("设置");
-    await tab("插件");
-    await expect(plugin("任务通知")).toBeChecked();
-    await expect(plugin("子智能体协作")).toBeChecked();
+    await expect(notifications).not.toBeChecked();
+    await tab("子智能体");
+    await expect(collaboration).not.toBeChecked();
   } finally {
     await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
   }
@@ -108,10 +90,6 @@ for (const colorScheme of ["light", "dark"] as const) {
       const installed = page.getByRole("region", { name: "已安装插件", exact: true });
       await expect(installed.getByRole("heading")).toHaveText("已安装 0");
       await expect(installed).toHaveCSS("row-gap", "16px");
-      await expect(page.locator(".capability-settings .settings-row").first()).toHaveCSS(
-        "padding-top",
-        "12px",
-      );
       await expect(installed.getByText("尚未安装插件", { exact: true })).toBeVisible();
       await expect(page.getByText("插件市场", { exact: false })).toHaveCount(0);
       for (const width of [1280, 800, 640]) {
@@ -153,6 +131,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       });
       await page.getByRole("menuitem", { name: "从本地文件夹添加", exact: true }).click();
       await expect(installed.getByRole("heading")).toHaveText("已安装 1");
+      await expect(installed.locator(".settings-row").first()).toHaveCSS("padding-top", "12px");
       await expect(installed.getByRole("checkbox", { name: "sample-plugin", exact: true })).toBeChecked();
       await expect(installed.locator(".plugin-empty")).toHaveCount(0);
       await installed.getByRole("button", { name: "刷新插件", exact: true }).click();

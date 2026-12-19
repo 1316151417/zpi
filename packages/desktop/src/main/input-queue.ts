@@ -32,6 +32,17 @@ export class SessionInputQueue {
   get(id: string): InputQueue {
     return this.states.get(id) ?? { items: [], autoDrain: true };
   }
+  renameModel(provider: string, from: string, to: string): void {
+    for (const [id, queue] of this.states) {
+      let changed = false;
+      for (const item of queue.items) {
+        if (item.selection.provider !== provider || item.selection.modelId !== from) continue;
+        item.selection = { ...item.selection, modelId: to };
+        changed = true;
+      }
+      if (changed) this.publish(id, queue);
+    }
+  }
   restore(id: string, state: InputQueue, acceptedIds: ReadonlySet<string> = new Set()): void {
     const items = state.items
       .filter((item) => !acceptedIds.has(item.id))

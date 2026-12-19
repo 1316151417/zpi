@@ -1,7 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { presetModels, providerApi, providerApis, providerBaseUrl, providerPresets } from "@zpi-dev/ai";
+import {
+  modelProtocolDefaults,
+  providerApi,
+  providerApis,
+  providerBaseUrl,
+  providerPresets,
+} from "@zpi-dev/ai";
 import { expect, it } from "vitest";
 import { SettingsStore } from "../src/main/storage.ts";
 import { draftModel, serializeModel } from "../src/renderer/ModelConfigDialog.tsx";
@@ -29,7 +35,7 @@ it("persists each preset's supported connections without losing its credentials 
           api,
           baseUrl: providerBaseUrl(preset.id, api),
           apiKey: "test-secret",
-          models: presetModels(preset.id, api).map((model) => serializeModel(draftModel(model))),
+          models: [serializeModel(draftModel({ id: "manual", ...modelProtocolDefaults(api, preset.id) }))],
         });
         settings = new SettingsStore(dir, codec);
         const saved = settings.snapshot(preset.id);
@@ -40,7 +46,7 @@ it("persists each preset's supported connections without losing its credentials 
         expect(model?.baseUrl).toBe(providerBaseUrl(preset.id, api));
         expect(model).toBeDefined();
         expect(model?.auth).toBeUndefined();
-        if (model) expect(availablePresets(model)).not.toHaveLength(0);
+        if (model) expect(availablePresets(model)).toEqual(["low", "medium", "high", "xhigh", "max"]);
       }
     }
     expect(() =>
@@ -54,23 +60,29 @@ it("persists each preset's supported connections without losing its credentials 
   }
 });
 
-it("imports OpenAI API keys with Responses and the same four models as ChatGPT", async () => {
+it("uses Responses without prepopulating models for OpenAI API keys", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-openai-api-"));
   const settings = new SettingsStore(dir, codec);
   try {
     expect(providerApis("openai-api")).toEqual(["openai-responses"]);
-    expect(settings.discoverEnvironment({ OPENAI_API_KEY: "fake-api-key" })).toEqual(["env-openai-api"]);
-    expect(settings.snapshot("env-openai-api")).toMatchObject({
+    settings.saveProvider({
+      id: "openai-api",
+      name: "OpenAI",
+      preset: "openai-api",
+      api: providerApi("openai-api"),
+      apiKey: "fake-api-key",
+      baseUrl: providerBaseUrl("openai-api"),
+      models: [],
+    });
+    expect(settings.snapshot("openai-api")).toMatchObject({
       preset: "openai-api",
       api: "openai-responses",
       apiKey: "fake-api-key",
       baseUrl: "https://api.openai.com/v1",
-      models: presetModels("openai-chatgpt"),
+      models: [],
     });
-    expect(settings.discoverEnvironment({ OPENAI_API_KEY: "replacement" })).toEqual([]);
-    expect(settings.snapshot("env-openai-api").apiKey).toBe("fake-api-key");
     expect(() =>
-      settings.saveProvider({ ...settings.snapshot("env-openai-api"), api: "openai-completions" }),
+      settings.saveProvider({ ...settings.snapshot("openai-api"), api: "openai-completions" }),
     ).toThrow("不支持的 API 格式");
   } finally {
     settings.close();
@@ -78,7 +90,7 @@ it("imports OpenAI API keys with Responses and the same four models as ChatGPT",
   }
 });
 
-it("keeps existing protocol-less records on Chat Completions and imports new environment connections as Anthropic", async () => {
+it("keeps existing protocol-less records on Chat Completions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-legacy-protocol-"));
   try {
     let settings = new SettingsStore(dir, codec);
@@ -94,12 +106,6 @@ it("keeps existing protocol-less records on Chat Completions and imports new env
     expect(settings.getModel({ provider: "legacy", modelId: "deepseek-flash" })?.api).toBe(
       "openai-completions",
     );
-    settings.discoverEnvironment({ MIMO_API_KEY: "env-secret" });
-    expect(settings.snapshot("env-mimo-coding")).toMatchObject({
-      api: "anthropic-messages",
-      baseUrl: "https://token-plan-cn.xiaomimimo.com/anthropic",
-      apiKey: "env-secret",
-    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

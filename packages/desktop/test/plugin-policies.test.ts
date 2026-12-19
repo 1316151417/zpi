@@ -5,21 +5,21 @@ import { expect, test, vi } from "vitest";
 import { SessionHost } from "../src/main/session-host.ts";
 import { cleanup, fixture, run } from "./helpers/context-fixture.ts";
 
-test("title and notification policies follow frozen plugin enablement across restart", async () => {
+test("titles stay enabled and notifications follow the frozen general preference across restart", async () => {
   const f = await fixture();
   const notify = vi.fn();
   f.host.setNotificationSink(notify);
   await run(f, "Freeze policy plugins");
   expect(notify).toHaveBeenCalledTimes(1);
   const originalTitles = f.server.titleRequests.length;
-  for (const id of [desktopPluginIds.title, desktopPluginIds.notifications])
-    f.settings.setPluginEnabled(id, false);
+  expect(() => f.settings.setPluginEnabled(desktopPluginIds.title, false)).toThrow("无效插件");
+  f.settings.updatePreferences({ notificationEnabled: false });
   const next = await f.host.createSession(null);
   notify.mockClear();
   await f.host.startRun({ sessionId: next.id, text: "Disabled policy plugins" });
   await f.host.activeRuns.get(next.id)?.done;
   expect(notify).not.toHaveBeenCalled();
-  expect(f.server.titleRequests).toHaveLength(originalTitles);
+  await expect.poll(() => f.server.titleRequests.length).toBeGreaterThan(originalTitles);
   await f.host.close();
   const restored = new SessionHost(f.dir, f.settings, f.resources, f.workspace);
   cleanup.push(() => restored.close());

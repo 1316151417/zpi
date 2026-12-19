@@ -7,9 +7,9 @@ import { mergeDiscoveredModels } from "../src/shared/config.ts";
 import { supportsFastMode, withFastMode } from "../src/shared/fast-mode.ts";
 import { cleanup, fixture } from "./helpers/host-fixture.ts";
 
-it("uses preset capabilities for existing configurations and respects explicit account restrictions", () => {
+it("uses only configured processing tiers", () => {
   for (const preset of ["openai-api", "openai-chatgpt"] as const) {
-    expect(supportsFastMode({ preset }, { id: "gpt-6.2-sol" })).toBe(true);
+    expect(supportsFastMode({ preset }, { id: "gpt-6.2-sol" })).toBe(false);
     expect(supportsFastMode({ preset }, { id: "gpt-6.2-sol", serviceTiers: [] })).toBe(false);
   }
   expect(supportsFastMode({}, { id: "gpt-6.2-sol" })).toBe(false);
@@ -18,10 +18,10 @@ it("uses preset capabilities for existing configurations and respects explicit a
   );
   expect(
     mergeDiscoveredModels(
-      [{ id: "custom", useRecommendedConfig: false, serviceTiers: ["priority"], maxTokens: 3000 }],
+      [{ id: "custom", serviceTiers: ["priority"], maxTokens: 3000 }],
       [{ id: "custom", serviceTiers: [] }],
     )[0],
-  ).toMatchObject({ serviceTiers: [], maxTokens: 3000 });
+  ).toMatchObject({ serviceTiers: ["priority"], maxTokens: 3000 });
 });
 
 it("applies standard explicitly, preserves other request parameters, and never mutates provider models", () => {

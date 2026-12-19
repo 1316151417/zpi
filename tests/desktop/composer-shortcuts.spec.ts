@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "@playwright/test";
-import { presetModels } from "@zpi-dev/ai";
+import { modelProtocolDefaults } from "@zpi-dev/ai";
 import { availablePresets, modelReasoningLabel } from "../../packages/desktop/src/shared/config.ts";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
@@ -75,9 +75,11 @@ test("send-next sends the draft immediately, preserves the queue, and sends the 
 test("model shortcut navigates models and supported reasoning levels, confirms explicitly, and restores the composer on cancel", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-model-shortcut-"));
   const server = await fakeServer((_, response) => done(response));
-  const models = presetModels("openai-chatgpt")
-    .filter((model) => model.name === "GPT-6.2-Sol" || model.name === "GPT-6.3-Astra")
-    .map((model) => ({ ...model, defaultThinkingLevel: "low" }));
+  const models = ["first", "second"].map((id) => ({
+    id,
+    name: id,
+    ...modelProtocolDefaults("openai-completions"),
+  }));
   expect(models).toHaveLength(2);
   let app: ElectronApplication | undefined;
   try {

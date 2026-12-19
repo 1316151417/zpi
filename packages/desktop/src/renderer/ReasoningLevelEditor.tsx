@@ -5,13 +5,11 @@ import { type DragEvent, type KeyboardEvent, useEffect, useRef, useState } from 
 
 export function ReasoningLevelEditor({
   values,
-  overridden,
   addLabel,
   deleteLabel,
   onChange,
 }: {
   values: readonly string[];
-  overridden: boolean;
   addLabel: string;
   deleteLabel: string;
   onChange: (values: readonly string[]) => void;
@@ -39,7 +37,6 @@ export function ReasoningLevelEditor({
     if (!nextValue || values.some((value, index) => index !== editingIndex && value === nextValue)) {
       return;
     }
-    // 打开后原样失焦不是用户覆盖；否则仅查看档位就会把整组写成个人配置。
     if (editingIndex < values.length && nextValue === values[editingIndex]) {
       cancelEdit();
       return;
@@ -97,17 +94,12 @@ export function ReasoningLevelEditor({
   // 档位外层是普通 div；若沿用 content-box，h-8 会再叠加 2px 边框，
   // 导致静态档位、编辑框和新增按钮的实际高度不一致。
   return (
-    <div
-      className="model-reasoning-editor"
-      data-personal-override={overridden}
-      data-model-reasoning-level-editor="true"
-    >
+    <div className="model-reasoning-editor" data-model-reasoning-level-editor="true">
       {values.map((value, index) => (
         <fieldset
           aria-label={`推理等级 ${value}`}
           key={`${value}-${index}`}
           data-model-reasoning-chip="true"
-          data-personal-override={overridden}
           draggable={editingIndex !== index}
           onDragStart={(event) => {
             setDraggingIndex(index);

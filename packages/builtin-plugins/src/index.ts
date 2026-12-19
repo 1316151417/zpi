@@ -149,6 +149,9 @@ export function validateBuiltinPluginOptions(id: string, options: JsonObject): v
 }
 export function enabledBuiltinPlugins(settings: typeof defaultPluginSettings): PluginSnapshot[] {
   return builtinPluginCatalog
-    .filter((plugin) => !Object.hasOwn(defaultPluginSettings.enabled, plugin.id) || settings.enabled[plugin.id] !== false)
+    .filter(
+      (plugin) =>
+        !Object.hasOwn(defaultPluginSettings.enabled, plugin.id) || settings.enabled[plugin.id] !== false,
+    )
     .map((plugin) => ({ ...plugin, options: { ...plugin.options, ...settings.options[plugin.id] } }));
 }

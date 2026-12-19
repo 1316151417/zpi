@@ -116,10 +116,8 @@ test("skill settings, file changes and compaction use the live runtime", async (
       "true",
     );
     await page.getByRole("button", { name: "插件", exact: true }).click();
-    const capabilitySwitches = page.locator(".capability-settings input[type=checkbox]");
-    await expect(capabilitySwitches).toHaveCount(10);
-    await expect(page.getByRole("checkbox", { name: "工具-提问自动继续", exact: true })).toHaveCount(0);
-    for (const toggle of await capabilitySwitches.all()) await expect(toggle).toBeChecked();
+    await expect(page.getByText("尚未安装插件", { exact: true })).toBeVisible();
+    await expect(page.locator(".capability-settings input[type=checkbox]")).toHaveCount(0);
     await page.screenshot({ path: "test-results/desktop-settings-capabilities.png" });
     await page.getByRole("button", { name: "技能", exact: true }).click();
     await expect(page.locator(".resource-group-heading h2").first()).toHaveText("已安装 1");

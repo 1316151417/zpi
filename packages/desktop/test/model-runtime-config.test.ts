@@ -23,7 +23,7 @@ const snapshot = (): Snapshot => ({
   models: [
     {
       id: "advanced",
-      name: " Advanced model ",
+      displayName: " Advanced model ",
       input: ["text", "image", "video", "pdf"],
       reasoning: true,
       contextWindow: 64000,
@@ -48,12 +48,9 @@ const snapshot = (): Snapshot => ({
       defaultThinkingLevel: "high",
       samplingParams: { temperature: 0.4, top_p: 0.8, stream_options: { include_usage: false } },
       enabled: true,
-      useRecommendedConfig: false,
-      metadataSource: "remote",
-      availability: "unverified",
     },
     { id: "disabled", enabled: false },
-    { id: "defaults" },
+    { id: "defaults", compat: { supportsReasoningEffort: true } },
   ],
 });
 const expectedModels = (): NonNullable<ProviderConfigInput["models"]> => [
@@ -82,7 +79,7 @@ const expectedModels = (): NonNullable<ProviderConfigInput["models"]> => [
       map: '{"reasoning_effort": reasoningLevel, "thinking_budget": 2048}',
     },
     thinkingLevelMap: { off: "none", high: { thinking_budget: 2048, reasoning_budget: 1024 }, max: null },
-    defaultThinkingLevel: "off",
+    defaultThinkingLevel: "high",
     samplingParams: { temperature: 0.4, top_p: 0.8, stream_options: { include_usage: false } },
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   },
@@ -92,7 +89,7 @@ const expectedModels = (): NonNullable<ProviderConfigInput["models"]> => [
     api: "openai-completions",
     input: ["text"],
     reasoning: true,
-    contextWindow: 1000000,
+    contextWindow: 500000,
     maxTokens: 128000,
     compat: { supportsReasoningEffort: true },
     defaultThinkingLevel: "medium",

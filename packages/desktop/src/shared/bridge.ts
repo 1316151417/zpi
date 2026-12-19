@@ -1,4 +1,4 @@
-import type { Model, ModelCompat, ModelDiscoveryResult, ProviderApi, ProviderPresetId } from "@zpi-dev/ai";
+import type { Model, ModelCompat, ProviderApi, ProviderPresetId } from "@zpi-dev/ai";
 import type { SaveSubagentInput, SubagentCatalog } from "@zpi-dev/builtin-plugins/collaboration/types";
 import type { CombinedSelection } from "@zpi-dev/builtin-plugins/types";
 import type { Attachment, DiscoveredSkill, SkillList } from "@zpi-dev/coding-agent";
@@ -78,8 +78,6 @@ export interface GitEnvironment {
 }
 export interface ModelSettings {
   enabled?: boolean;
-  useRecommendedConfig?: boolean;
-  metadataSource?: "remote" | "catalog" | "defaults";
   id: string;
   name?: string;
   displayName?: string;
@@ -91,9 +89,12 @@ export interface ModelSettings {
   thinkingLevelMap?: Model["thinkingLevelMap"];
   reasoningConfig?: Model["reasoningConfig"];
   defaultThinkingLevel?: Model["defaultThinkingLevel"];
-  availability?: "listed" | "unverified";
   samplingParams?: Model["samplingParams"];
   serviceTiers?: Model["serviceTiers"];
+}
+export interface ModelRename {
+  from: string;
+  to: string;
 }
 export interface ProviderInput {
   api?: ProviderApi;
@@ -427,14 +428,8 @@ export interface DesktopBridge {
   cancelChatGPTLogin(loginId: string): Promise<Result<void>>;
   disconnectChatGPT(providerId: string): Promise<Result<{ settings: PublicSettings; warning?: string }>>;
   onSettings(listener: (settings: PublicSettings, refreshLists?: boolean) => void): () => void;
-  discoverModels(input: {
-    api?: ProviderApi;
-    preset?: ProviderPresetId;
-    providerId?: string;
-    baseUrl?: string;
-    apiKey?: string;
-  }): Promise<Result<ModelDiscoveryResult>>;
-  saveProvider(input: ProviderInput): Promise<Result<PublicSettings>>;
+  fetchChatGPTModels(providerId: string): Promise<Result<ModelSettings[]>>;
+  saveProvider(input: ProviderInput & { rename?: ModelRename }): Promise<Result<PublicSettings>>;
   reorderProviders(ids: string[]): Promise<Result<PublicSettings>>;
   deleteProvider(id: string): Promise<Result<PublicSettings>>;
   getProviderCredentials(id: string): Promise<Result<{ apiKey: string }>>;
@@ -553,7 +548,7 @@ export const methods = [
   "getSettings",
   "updateShortcuts",
   "setShortcutCapture",
-  "discoverModels",
+  "fetchChatGPTModels",
   "saveProvider",
   "reorderProviders",
   "deleteProvider",

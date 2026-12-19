@@ -226,7 +226,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.on("zpi:settings", handler);
     return () => ipcRenderer.removeListener("zpi:settings", handler);
   },
-  discoverModels: (input) => call("discoverModels", input),
+  fetchChatGPTModels: (providerId) => call("fetchChatGPTModels", providerId),
   beginChatGPTLogin: (providerId) => call("beginChatGPTLogin", providerId),
   completeChatGPTLogin: (loginId) => call("completeChatGPTLogin", loginId),
   submitChatGPTCallback: (loginId, url) => call("submitChatGPTCallback", loginId, url),

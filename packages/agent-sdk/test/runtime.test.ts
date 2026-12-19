@@ -26,6 +26,7 @@ test("qualified names and provider aliases take precedence over another provider
 test("environment discovery skips blank or control-bearing credentials and tries the next alias", async () => {
   let headers: Headers | undefined;
   const runtime = await runtimeFor({
+    model: "zhipu-coding/manual-model",
     zpi: {
       fetch: async (input, init) => {
         headers = new Request(input, init).headers;
@@ -47,6 +48,7 @@ test("environment discovery skips blank or control-bearing credentials and tries
   const models = await runtime.getAvailable();
   expect(models.some((model) => model.provider === "deepseek")).toBe(false);
   const model = await selectModel(runtime, "zhipu-coding");
+  expect(model.id).toBe("manual-model");
   for await (const _event of runtime.streamSimple(
     model,
     { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },

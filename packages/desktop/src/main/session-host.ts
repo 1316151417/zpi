@@ -64,7 +64,9 @@ import type {
   DiffItem,
   EditUserInput,
   EditUserResult,
+  ModelRename,
   ProjectRecord,
+  ProviderInput,
   RunInput,
   SessionControls,
   SessionRecord,
@@ -330,7 +332,7 @@ export class SessionHost {
         valid: (selection) => settings.isSelectionValid(selection),
         selection: (id) => {
           const session = id ? this.sessions.get(id) : undefined;
-          return session
+          return session && settings.getModel({ provider: session.model.provider, modelId: session.model.id })
             ? {
                 provider: session.model.provider,
                 modelId: session.model.id,
@@ -1798,6 +1800,9 @@ export class SessionHost {
         },
         setModel: (provider, modelId) => {
           const current = this.settings.state.getTask(id)?.currentSelection;
+          // An already admitted request may still apply its pre-rename snapshot.
+          if (current && !this.settings.getModel({ provider, modelId }) && this.settings.getModel(current))
+            return;
           this.saveTask(id, {
             currentSelection: {
               provider,
@@ -2232,6 +2237,24 @@ export class SessionHost {
     const change = (await this.turnChanges(id, writes)).find((entry) => entry.id === key);
     if (!change) throw new Error("not_found: 修改记录不存在");
     return change.patch ?? change.reason ?? "";
+  }
+  saveProvider(input: ProviderInput & { rename?: ModelRename }) {
+    const settings = this.settings.saveProvider(input);
+    const { id: provider, rename } = input;
+    if (!provider || !rename) return settings;
+    this.inputQueue.renameModel(provider, rename.from, rename.to);
+    for (const config of this.configurations.values()) {
+      const selection = config.subagentProfile?.modelSelection;
+      if (selection?.provider === provider && selection.modelId === rename.from)
+        selection.modelId = rename.to;
+    }
+    for (const id of this.views.keys()) {
+      const task = this.settings.state.getTask(id);
+      const selection = task?.currentSelection;
+      if (selection?.provider === provider && selection.modelId === rename.to && this.indexes.has(id))
+        this.emit(id, "controls", { type: "controls_changed", controls: this.getControls(id, task) });
+    }
+    return settings;
   }
   async setSessionSelection(id: string, selection: CombinedSelection): Promise<SessionSnapshot> {
     this.record(id);

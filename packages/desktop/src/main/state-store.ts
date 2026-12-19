@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import type { SubagentProfileState } from "@zpi-dev/builtin-plugins/collaboration/profiles";
 import { toThinking } from "@zpi-dev/builtin-plugins/models";
+import type { PluginConfiguration } from "@zpi-dev/builtin-plugins/ports";
 import { type ModelPerformanceTotals, SqliteTranscriptStore } from "@zpi-dev/coding-agent";
 import type { InputQueue, SessionControls } from "@zpi-dev/ui";
-import type { CombinedSelection, ProjectRecord, SessionRecord } from "../shared/bridge.ts";
+import type { CombinedSelection, ModelRename, ProjectRecord, SessionRecord } from "../shared/bridge.ts";
 import type { HistoryIndex } from "./history-index.ts";
 import { initializeStateDatabase, validateStateDatabase } from "./state-schema.ts";
 import type { SettingsData } from "./storage.ts";
@@ -559,6 +561,37 @@ export class StateStore {
       },
       summary,
     );
+  }
+  saveModelRename(data: SettingsData, { provider, from, to }: ModelRename & { provider: string }): void {
+    this.transaction("model.rename", provider, () => {
+      this.setSetting("app", data);
+      const rows = this.db
+        .prepare(`SELECT * FROM tasks WHERE deleted_at IS NULL AND (
+          (data->>'$.currentSelection.provider'=? AND data->>'$.currentSelection.modelId'=?) OR
+          (data->>'$.frozenConfiguration.subagentProfile.modelSelection.provider'=? AND
+           data->>'$.frozenConfiguration.subagentProfile.modelSelection.modelId'=?))`)
+        .all(provider, from, provider, from);
+      for (const row of rows) {
+        const task = taskFromRow(row);
+        const profile = (task.frozenConfiguration as PluginConfiguration | undefined)?.subagentProfile;
+        for (const selection of [task.currentSelection, profile?.modelSelection]) {
+          if (selection?.provider === provider && selection.modelId === from) selection.modelId = to;
+        }
+        // Keep the task index and the runtime selection in sync without rewriting transcript entries.
+        this.upsertTask(task);
+      }
+      this.db
+        .prepare(`UPDATE queue_items SET data=json_set(data,'$.selection.modelId',?)
+          WHERE data->>'$.selection.provider'=? AND data->>'$.selection.modelId'=?`)
+        .run(to, provider, from);
+      const profiles = this.getSetting<SubagentProfileState>("subagentProfiles");
+      if (profiles) {
+        for (const selection of Object.values(profiles.overrides)) {
+          if (selection?.provider === provider && selection.modelId === from) selection.modelId = to;
+        }
+        this.setSetting("subagentProfiles", profiles);
+      }
+    });
   }
   getDraft<T>(taskId: string): T | undefined {
     const row = this.db.prepare("SELECT data FROM drafts WHERE task_id=?").get(taskId);

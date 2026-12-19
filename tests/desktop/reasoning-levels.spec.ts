@@ -1,13 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { presetModels } from "@zpi-dev/ai";
+import { modelProtocolDefaults } from "@zpi-dev/ai";
 import { chunk, done, fakeServer, send } from "../fake-server.ts";
 import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
-test("GPT models offer five or six efforts with medium default; Chinese models show only their controls", async () => {
+test("manual models offer five efforts with medium default and optional none", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-efforts-"));
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "ok" }));
@@ -31,9 +31,15 @@ test("GPT models offer five or six efforts with medium default; Chinese models s
       {
         url: server.url,
         modelsJson: JSON.stringify([
-          ...presetModels("openai-chatgpt"),
-          ...presetModels("deepseek"),
-          ...presetModels("mimo-api"),
+          { id: "gpt-6.2-sol", displayName: "GPT-6.2-Sol" },
+          { id: "gpt-6.3-astra", displayName: "GPT-6.3-Astra" },
+          {
+            id: "GPT-6-Luna",
+            reasoningConfig: {
+              ...modelProtocolDefaults("openai-completions").reasoningConfig,
+              levels: ["none", "low", "medium", "high", "xhigh", "max"],
+            },
+          },
         ]),
       },
     );
@@ -96,13 +102,6 @@ test("GPT models offer five or six efforts with medium default; Chinese models s
     expect(server.requests.at(-1)?.reasoning_effort).toBe("max");
     await page.reload();
     await expect(page.getByLabel("模型选择", { exact: true })).toContainText("最高");
-    await openModel(presetModels("deepseek")[0].name ?? "deepseek-flash");
-    await expect(efforts()).toHaveText(["关闭", "低", "高", "最高"]);
-    await page.getByRole("menuitem", { name: "高", exact: true }).click();
-    await openModel(presetModels("mimo-api")[0].name ?? "mimo-v2.5");
-    await expect(page.getByRole("menuitem", { name: "关闭", exact: true })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "默认", exact: true })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: /^(中|极高|最高)$/ })).toHaveCount(0);
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),

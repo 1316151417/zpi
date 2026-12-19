@@ -65,6 +65,7 @@ interface HistoryProps {
   runs: RunView[];
   root: RefObject<HTMLDivElement | null>;
   initialRunId?: string;
+  onBeforeUnmount?: () => void;
   pinnedRunIds?: ReadonlySet<string>;
   renderRun(run: RunView): ReactNode;
 }
@@ -488,7 +489,9 @@ const HistoryChunk = memo(function HistoryChunk({
 });
 
 export const ConversationHistory = memo(function ConversationHistory(props: HistoryProps) {
-  const { runs } = props;
+  const { runs, onBeforeUnmount } = props;
+  // The parent layout cleanup runs after a keyed history's rows have already been removed.
+  useLayoutEffect(() => onBeforeUnmount, [onBeforeUnmount]);
   const [layoutLocked, setLayoutLocked] = useState(false);
   const chunked = useRef(false);
   const jumpChecks = useRef(new Set<JumpCheck>()).current;

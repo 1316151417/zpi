@@ -130,14 +130,8 @@ test("ChatGPT OAuth settings hide API keys, accept callbacks, auto-discover and 
     );
     expect(loginButtons).toHaveLength(2);
     expect(loginButtons[0]).toEqual(loginButtons[1]);
-    await expect(page.locator(".provider-model-row")).toHaveCount(5);
-    expect(
-      await page
-        .locator(".provider-model-row")
-        .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-model-id"))),
-    ).toEqual(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra", "account-model"]);
-    await expect(page.locator('[data-model-id="gpt-6.1-terra"] .model-row-name')).toHaveText("GPT-6.1-Terra");
-    await expect(page.locator('[data-model-id="gpt-6.2-sol"] .model-row-name')).toHaveText("GPT-6.2-Sol");
+    await expect(page.locator(".provider-model-row")).toHaveCount(1);
+    await expect(page.locator(".model-row-name")).toHaveText("account-model");
     await expect(page.locator(".provider-model-row").filter({ hasText: "待验证" })).toHaveCount(0);
     await expect(page.locator(".chatgpt-connection")).toContainText("test@example.com");
     await expect(page.getByLabel("API key", { exact: true })).toHaveCount(0);
@@ -166,7 +160,7 @@ test("ChatGPT OAuth settings hide API keys, accept callbacks, auto-discover and 
     await expect(page.getByLabel("输出上限字段", { exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "取消", exact: true }).click();
     await page.getByRole("button", { name: "获取模型", exact: true }).click();
-    await expect(page.locator(".run-notice")).toContainText("账号可用性待验证");
+    await expect(page.locator(".run-notice")).toContainText("未发现新模型");
     await page.getByRole("button", { name: "保存提供商", exact: true }).click();
     await expect(page.getByRole("alert")).toHaveCount(0);
     await page.getByRole("button", { name: "重新登录", exact: true }).click();

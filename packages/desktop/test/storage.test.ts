@@ -118,14 +118,15 @@ it("rejects a malformed persisted auto archive policy", async () => {
   expect(() => f.open()).toThrow("Invalid auto archive settings");
 });
 
-it("notification preferences and plugin settings share one persisted switch", async () => {
+it("notification preferences own the persisted switch", async () => {
   const f = await fixture();
   const store = f.open();
   const id = desktopPluginIds.notifications;
   expect(store.get().interface.notificationEnabled).toBe(true);
   expect(store.updatePreferences({ notificationEnabled: false }).plugins.enabled[id]).toBe(false);
   expect(f.open().get().interface.notificationEnabled).toBe(false);
-  expect(store.setPluginEnabled(id, true).interface.notificationEnabled).toBe(true);
+  expect(() => store.setPluginEnabled(id, true)).toThrow("无效插件");
+  expect(store.updatePreferences({ notificationEnabled: true }).interface.notificationEnabled).toBe(true);
   expect(f.open().get().plugins.enabled[id]).toBe(true);
   expect(f.state.getSetting<{ interface: object }>("app")?.interface).not.toHaveProperty(
     "notificationEnabled",
@@ -145,13 +146,13 @@ it("uses SQLite exclusively and never imports or rewrites legacy settings", asyn
   expect(await readFile(file, "utf8")).toBe("{broken old settings");
 });
 
-it("locked credential discovery preserves public state and encrypted bytes", async () => {
+it("opening locked credentials preserves public state and encrypted bytes", async () => {
   const f = await fixture();
   f.open().saveProvider(provider);
   const settings = f.state.getSetting("app");
   const credentials = await readFile(join(f.dir, "credentials.enc"));
   f.lock();
-  expect(f.open().discoverEnvironment({ DEEPSEEK_API_KEY: "environment-key" })).toEqual([]);
+  expect(() => f.open().getProviderCredentials("saved")).toThrow("尚未解锁");
   expect(f.state.getSetting("app")).toEqual(settings);
   expect(await readFile(join(f.dir, "credentials.enc"))).toEqual(credentials);
   f.unlock();

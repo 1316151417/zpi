@@ -2221,15 +2221,6 @@
   border-radius: 6px;
   color: var(--color-text-subtle);
 }
-.model-smart-switch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 16px;
-}
-.model-smart-switch strong {
-  font-weight: 500;
-}
 .model-help {
   display: inline-flex;
   align-items: center;
@@ -2305,9 +2296,6 @@
   padding: 8px 12px;
   resize: none;
   overflow-y: auto;
-}
-.model-config-body [data-inherited="true"] {
-  color: var(--color-text-subtlest);
 }
 .model-advanced-trigger {
   display: flex;
@@ -2420,9 +2408,6 @@
   border: 1px solid var(--color-border);
   border-radius: 8px;
   user-select: none;
-}
-.model-reasoning-chip[data-personal-override="true"] {
-  border-color: color-mix(in oklab, var(--color-primary) 35%, transparent);
 }
 .model-reasoning-chip[data-dragging="true"] {
   opacity: 0.6;

@@ -4,8 +4,9 @@ import {
   canControlThinking,
   defaultThinkingLevel,
   editableReasoningConfig,
+  modelProtocolDefaults,
   normalizeContext,
-  presetModels,
+  providerApi,
   reasoningParameters,
   streamSimple,
   thinkingChoices,
@@ -36,20 +37,14 @@ it("custom levels preserve their order and map independently of provider effort 
   expect(defaultThinkingLevel({ ...model, defaultThinkingLevel: "balanced" })).toBe("balanced");
 });
 
-it("domestic and GPT recommendations seed complete editable configurations", () => {
+it("seeds the same editable levels across protocols and preserves custom mappings", () => {
   for (const preset of ["deepseek", "mimo-api", "zhipu-coding", "openai-chatgpt"]) {
-    const models = presetModels(preset);
-    expect(models.length).toBeGreaterThan(0);
-    for (const model of models) {
-      const resolved = { reasoning: model.reasoning ?? true, compat: model.compat, ...model };
-      const editable = editableReasoningConfig(resolved);
-      validateReasoningConfig(editable);
-      for (const level of thinkingChoices(resolved).filter((level) => level !== "minimal")) {
-        expect(
-          reasoningParameters({ ...resolved, reasoningConfig: editable }, level === "off" ? "none" : level),
-        ).toEqual(reasoningParameters(resolved, level));
-      }
-    }
+    const api = providerApi(preset);
+    const model = { api, reasoning: true, ...modelProtocolDefaults(api, preset) };
+    const editable = editableReasoningConfig(model);
+    validateReasoningConfig(editable);
+    expect(editable.levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(defaultThinkingLevel(model)).toBe("medium");
   }
   const binary = {
     ...fakeModel(""),
