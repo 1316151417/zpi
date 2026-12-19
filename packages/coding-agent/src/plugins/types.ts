@@ -3,12 +3,6 @@ import type { TSchema } from "typebox";
 import type { ToolDefinition } from "../core/types.ts";
 import type { HookRegistration } from "./hooks.ts";
 
-export interface PluginCommand {
-  name: string;
-  description: string;
-  /** Literal prompt template; only {{cwd}} and {{arguments}} are expanded once. */
-  prompt: string;
-}
 export interface PluginSkill {
   name: string;
   description: string;
@@ -24,7 +18,6 @@ export interface PluginSnapshot {
   name?: string;
   description?: string;
   instructions?: readonly string[];
-  commands?: readonly PluginCommand[];
   skills?: readonly PluginSkill[];
   /** Host-resolved runtime identity, never an import path. */
   runtime?: string;

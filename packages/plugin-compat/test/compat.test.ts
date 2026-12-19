@@ -223,24 +223,14 @@ test("output budgets stop noisy commands without injecting partial output", asyn
   ).toMatchObject({ block: true, additionalContexts: [] });
 });
 
-test("commands and skills receive namespaces, literal arguments and stable plugin asset paths", async () => {
+test("skills receive namespaces and stable plugin asset paths", async () => {
   const f = await fixture("", "SessionStart");
-  await mkdir(join(f.source, "commands"));
   await mkdir(join(f.source, "skills", "review"), { recursive: true });
-  await writeFile(
-    join(f.source, "commands", "review.md"),
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: The fixture tests literal plugin variables.
-    "---\ndescription: Review code\n---\nReview $ARGUMENTS in ${CLAUDE_PLUGIN_ROOT}",
-  );
   await writeFile(
     join(f.source, "skills", "review", "SKILL.md"),
     "---\ndescription: Review a project\n---\nRead assets beside this skill.",
   );
   const snapshot = await f.import();
-  expect(snapshot.commands?.[0]).toMatchObject({
-    name: "sample:review",
-    prompt: `Review {{arguments}} in ${snapshot.options?.root}`,
-  });
   expect(snapshot.skills?.[0]).toMatchObject({
     name: "sample:review",
     body: "Read assets beside this skill.",

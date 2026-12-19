@@ -56,14 +56,6 @@ beforeEach(() => {
     plugins: structuredClone(defaultPluginSettings),
     credentialsPersisted: false,
     disabledSkillPaths: [],
-    webSearch: {
-      provider: "deepseek",
-      enabled: false,
-      hasApiKey: false,
-      apiKeyLength: 0,
-      credentialsPersisted: false,
-      credentialsLocked: false,
-    },
   };
   useStore.setState({
     settings,

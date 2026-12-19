@@ -4,7 +4,7 @@ import type { TSchema } from "typebox";
 import { wrapToolDefinition } from "../core/tools/pi/tool-definition-wrapper.ts";
 import type { ToolContext, ToolDefinition } from "../core/types.ts";
 import { validateHookRegistration } from "./hooks.ts";
-import type { PluginCommand, PluginSnapshot, SessionPlugin } from "./types.ts";
+import type { PluginSnapshot, SessionPlugin } from "./types.ts";
 
 export interface SessionContributions {
   plugins?: readonly SessionPlugin[];
@@ -16,8 +16,7 @@ export interface SessionContributions {
 }
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_.:@/-]*$/;
-const commandName = /^[a-zA-Z0-9][a-zA-Z0-9_:-]*$/;
-const reservedCommands = new Set(["compact"]);
+const skillName = /^[a-zA-Z0-9][a-zA-Z0-9_:-]*$/;
 
 export function validatePluginSnapshot(value: unknown): asserts value is PluginSnapshot {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid plugin snapshot");
@@ -44,27 +43,13 @@ export function validatePluginSnapshot(value: unknown): asserts value is PluginS
   )
     throw new Error("Invalid plugin instructions");
   if (
-    plugin.commands !== undefined &&
-    (!Array.isArray(plugin.commands) ||
-      plugin.commands.some(
-        (command) =>
-          !command ||
-          typeof command.name !== "string" ||
-          !commandName.test(command.name) ||
-          reservedCommands.has(command.name) ||
-          typeof command.description !== "string" ||
-          typeof command.prompt !== "string",
-      ))
-  )
-    throw new Error("Invalid plugin command");
-  if (
     plugin.skills !== undefined &&
     (!Array.isArray(plugin.skills) ||
       plugin.skills.some(
         (skill) =>
           !skill ||
           typeof skill.name !== "string" ||
-          !commandName.test(skill.name) ||
+          !skillName.test(skill.name) ||
           [skill.description, skill.path, skill.baseDir, skill.body].some((part) => typeof part !== "string"),
       ))
   )
@@ -73,14 +58,13 @@ export function validatePluginSnapshot(value: unknown): asserts value is PluginS
 
 /** Serializable field projection; snapshotPlugins also validates and copies the data. */
 export function pluginSnapshotData(plugin: PluginSnapshot): PluginSnapshot {
-  const { id, version, name, description, instructions, commands, skills, runtime, options } = plugin;
+  const { id, version, name, description, instructions, skills, runtime, options } = plugin;
   return {
     id,
     version,
     name,
     description,
     instructions,
-    commands,
     skills,
     runtime,
     options,
@@ -105,8 +89,6 @@ export function assembleSession(
     throw new Error("Invalid noTools");
   const plugins = [...(options.plugins ?? [])];
   const identities = new Set<string>();
-  const commands: PluginCommand[] = [];
-  const names = new Set<string>();
   for (const plugin of plugins) {
     validatePluginSnapshot(plugin);
     assertSupportedOptions(
@@ -117,7 +99,6 @@ export function assembleSession(
         "name",
         "description",
         "instructions",
-        "commands",
         "skills",
         "runtime",
         "options",
@@ -132,11 +113,6 @@ export function assembleSession(
     identities.add(plugin.id);
     if (plugin.contextInstructions !== undefined && typeof plugin.contextInstructions !== "function")
       throw new Error("Invalid plugin context instructions");
-    for (const command of plugin.commands ?? []) {
-      if (names.has(command.name)) throw new Error(`Duplicate plugin command: ${command.name}`);
-      names.add(command.name);
-      commands.push(structuredClone(command));
-    }
     for (const hook of plugin.hooks ?? []) validateHookRegistration(hook);
   }
   const skills = plugins.flatMap((plugin) => [...(plugin.skills ?? [])]);
@@ -181,7 +157,6 @@ export function assembleSession(
   return {
     allTools,
     activeTools,
-    commands,
     skills,
     getContextSections: (): Record<string, string> =>
       Object.fromEntries(
@@ -208,8 +183,4 @@ export function assembleSession(
       (plugin.hooks ?? []).map((hook) => ({ ...hook, pluginId: plugin.id })),
     ),
   };
-}
-
-export function expandPluginCommand(command: PluginCommand, args: string, cwd: string): string {
-  return command.prompt.replace(/{{\s*(cwd|arguments)\s*}}/g, (_, key) => (key === "cwd" ? cwd : args));
 }

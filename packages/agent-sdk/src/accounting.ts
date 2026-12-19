@@ -64,7 +64,6 @@ export class Accounting {
       outputTokens: 0,
       cacheReadInputTokens: 0,
       cacheCreationInputTokens: 0,
-      webSearchRequests: 0,
       costUSD: 0,
       contextWindow: model?.contextWindow ?? 0,
       maxOutputTokens: model?.maxTokens ?? 0,
@@ -89,7 +88,6 @@ export class Accounting {
             "outputTokens",
             "cacheReadInputTokens",
             "cacheCreationInputTokens",
-            "webSearchRequests",
             "costUSD",
             "contextWindow",
             "maxOutputTokens",
@@ -112,7 +110,6 @@ export class Accounting {
           "outputTokens",
           "cacheReadInputTokens",
           "cacheCreationInputTokens",
-          "webSearchRequests",
           "costUSD",
         ] as const)
           row[key] += value[key];

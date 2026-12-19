@@ -327,7 +327,7 @@ test("settings categories keep shared page titles and their own list and control
           left: title.left,
           height: title.height,
         });
-        const resourcePage = ["技能", "命令", "插件", "钩子"].includes(category);
+        const resourcePage = ["技能", "插件", "钩子"].includes(category);
         for (const section of await content.locator("h2:visible, .settings-section-title:visible").all()) {
           if (resourcePage) {
             await expect(section).toHaveCSS("font-size", `${size}px`);

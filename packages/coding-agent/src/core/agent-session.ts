@@ -27,12 +27,10 @@ import {
   retryAssistantCall,
 } from "@zpi-dev/ai";
 import { ResponsesSession } from "@zpi-dev/ai/api/responses-session";
-import { expandPluginCommand } from "../plugins/assembly.ts";
 import type { HookExecution, HookRegistration } from "../plugins/hooks.ts";
 import { SessionHooks } from "../plugins/session-hooks.ts";
-import type { PluginCommand } from "../plugins/types.ts";
 import type { ParsedInput } from "./commands.ts";
-import { listCommands, parseInput } from "./commands.ts";
+import { initPrompt, listCommands, parseInput } from "./commands.ts";
 import {
   type CompactTrigger,
   compactGroups,
@@ -50,7 +48,7 @@ import {
   SessionPerformance,
 } from "./model-performance.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
-import type { LoadedSkill, SkillList } from "./resources.ts";
+import { instructionRoot, type LoadedSkill, type SkillList } from "./resources.ts";
 import type { SessionEntry, SessionManager } from "./session-manager.ts";
 import { compactSummaryContent, systemSnapshot } from "./session-manager.ts";
 import type { ContextUsage } from "./session-state.ts";
@@ -112,7 +110,6 @@ export class AgentSession {
     signal?: AbortSignal,
   ) => Promise<void>;
   private agent: Agent;
-  private pluginCommands: readonly PluginCommand[];
   private hooks: SessionHooks;
   private manager: SessionManager;
   private steering: UserMessage[] = [];
@@ -183,7 +180,6 @@ export class AgentSession {
         signal?: AbortSignal,
       ) => Promise<void>;
       beforeModelRequest?: (model: Model, context: import("@zpi-dev/ai").Context) => void;
-      commands?: readonly PluginCommand[];
       hooks?: readonly (HookRegistration & { pluginId?: string })[];
     } = {},
   ) {
@@ -191,7 +187,6 @@ export class AgentSession {
     this.compactReminders = extensions.compactReminders;
     this.fileReadState = extensions.fileReadState;
     this.onCompaction = extensions.onCompaction;
-    this.pluginCommands = structuredClone(extensions.commands ?? []);
     this.hooks = new SessionHooks(
       {
         sessionId: manager.getSessionId(),
@@ -464,21 +459,16 @@ export class AgentSession {
   }
   async prepareInput(text: string, context: InputContext = {}): Promise<ParsedInput> {
     this.idleCheck();
-    const parsed = parseInput(text);
+    const input = parseInput(text);
+    const parsed: ParsedInput =
+      input.kind === "init"
+        ? { kind: "prompt", text: initPrompt(await instructionRoot(this.manager.getCwd()), input.args) }
+        : input;
     validateInputContext(parsed, context);
-    if (parsed.kind === "prompt") {
-      const invocation = /^\s*\/(\S+)(?:\s+([\s\S]*))?$/.exec(text);
-      const command = invocation && this.pluginCommands.find((command) => command.name === invocation[1]);
-      if (command)
-        return {
-          kind: "prompt",
-          text: expandPluginCommand(command, invocation?.[2]?.trim() ?? "", this.manager.getCwd()),
-        };
-    }
     return parsed;
   }
-  listCommands(): { name: string; description: string }[] {
-    return listCommands(this.pluginCommands);
+  listCommands() {
+    return listCommands();
   }
   async submit(text: string): Promise<void> {
     return this.executeInput(await this.prepareInput(text));

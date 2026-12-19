@@ -119,8 +119,6 @@ const claudeCodeTools = [
   "Task",
   "TaskOutput",
   "TodoWrite",
-  "WebFetch",
-  "WebSearch",
 ];
 
 const ccToolLookup = new Map(claudeCodeTools.map((t) => [t.toLowerCase(), t]));

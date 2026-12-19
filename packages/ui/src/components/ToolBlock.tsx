@@ -18,7 +18,6 @@ import { ToolOutput } from "./ToolOutput.tsx";
 import { toolEditPreviewPatch, toolInputPreview } from "./tool-input-preview.ts";
 import { executionCommand, type ToolView, toolCommand, toolFile, toolLabel } from "./tool-presentation.ts";
 import { useSelectionStableValue } from "./use-selection-stable-value.ts";
-import { WebToolBlock } from "./WebToolBlock.tsx";
 
 export interface ToolBlockProps {
   block: ToolView;
@@ -173,7 +172,6 @@ export function ToolFilePreview({
 }
 
 export function ToolBlock(props: ToolBlockProps) {
-  if (["web_search", "web_fetch"].includes(props.block.name)) return <WebToolBlock {...props} />;
   if (["SendMessage", "RespondToCoordinator"].includes(props.block.name))
     return <SubagentMessageToolBlock {...props} />;
   if (["TaskOutput", "TaskStop"].includes(props.block.name)) return <SubagentTaskToolBlock {...props} />;

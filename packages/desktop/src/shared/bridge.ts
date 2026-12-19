@@ -17,16 +17,6 @@ import type {
 } from "@zpi-dev/ui";
 import type { FileLocation } from "@zpi-dev/ui/links";
 import type { AutoArchiveResult, AutoArchiveSettings } from "./auto-archive.ts";
-import type { CommandImportDiscovery, CommandImportRequest, CommandImportResult } from "./command-import.ts";
-import type {
-  CustomCommand,
-  CustomCommandDelete,
-  CustomCommandInput,
-  CustomCommandSetEnabled,
-  CustomCommandSummary,
-  CustomCommandsList,
-  CustomCommandUpdate,
-} from "./custom-commands.ts";
 import type { EditorInfo } from "./editors.ts";
 import type { HooksCatalog, HookTarget, SaveHookInput } from "./hooks.ts";
 import type { ShortcutCommand, ShortcutSettings } from "./shortcuts.ts";
@@ -139,22 +129,8 @@ export interface InterfacePreferences {
   projectsCollapsed: boolean;
   tasksCollapsed: boolean;
 }
-export interface WebSearchSettingsInput {
-  provider: "deepseek";
-  enabled?: boolean;
-  /** Omit to retain the saved key; an empty string removes it. */
-  apiKey?: string;
-}
 export interface PublicSettings {
   autoArchive: AutoArchiveSettings;
-  webSearch: {
-    provider: "deepseek";
-    enabled: boolean;
-    hasApiKey: boolean;
-    apiKeyLength: number;
-    credentialsPersisted: boolean;
-    credentialsLocked: boolean;
-  };
   shortcuts: ShortcutSettings;
   plugins: typeof import("@zpi-dev/builtin-plugins").defaultPluginSettings;
   providers: ProviderRecord[];
@@ -345,11 +321,6 @@ export interface DesktopBridge {
     query: string,
   ): Promise<Result<{ path: string; name: string; absolutePath: string; type: "file" | "directory" }[]>>;
   getWorkspaceInfo(sessionId: string | null): Promise<Result<WorkspaceInfo>>;
-  readWebSourceIcon(
-    sessionId: string,
-    runId: string,
-    sourceUrl: string,
-  ): Promise<Result<{ dataUrl?: string }>>;
   downloadImage(src: string): Promise<Result<void>>;
   checkPreviewFiles(
     sessionId: string,
@@ -464,24 +435,13 @@ export interface DesktopBridge {
     apiKey?: string;
   }): Promise<Result<ModelDiscoveryResult>>;
   saveProvider(input: ProviderInput): Promise<Result<PublicSettings>>;
-  saveWebSearch(input: WebSearchSettingsInput): Promise<Result<PublicSettings>>;
   reorderProviders(ids: string[]): Promise<Result<PublicSettings>>;
   deleteProvider(id: string): Promise<Result<PublicSettings>>;
   getProviderCredentials(id: string): Promise<Result<{ apiKey: string }>>;
-  /** Read only when the user explicitly reveals the key in web search settings. */
-  getWebSearchCredentials(): Promise<Result<{ apiKey: string }>>;
   updatePreferences(input: Partial<InterfacePreferences>): Promise<Result<PublicSettings>>;
   setSessionSelection(sessionId: string, selection: CombinedSelection): Promise<Result<SessionSnapshot>>;
   listSessionSkills(sessionId: string): Promise<Result<SkillList>>;
-  listCommands(sessionId?: string): Promise<Result<{ name: string; description: string }[]>>;
-  listSessionCustomCommands(sessionId: string): Promise<Result<CustomCommandsList<CustomCommandSummary>>>;
-  getCustomCommands(projectId?: string): Promise<Result<CustomCommandsList>>;
-  createCustomCommand(input: CustomCommandInput, projectId?: string): Promise<Result<CustomCommand>>;
-  updateCustomCommand(input: CustomCommandUpdate, projectId?: string): Promise<Result<CustomCommand>>;
-  deleteCustomCommand(input: CustomCommandDelete, projectId?: string): Promise<Result<void>>;
-  setCustomCommandEnabled(input: CustomCommandSetEnabled, projectId?: string): Promise<Result<CustomCommand>>;
-  discoverCommandImports(projectId?: string): Promise<Result<CommandImportDiscovery>>;
-  importCommands(input: CommandImportRequest, projectId?: string): Promise<Result<CommandImportResult>>;
+  listSessionSubagents(sessionId: string): Promise<Result<{ name: string; description: string }[]>>;
   openExternal(url: string): Promise<Result<void>>;
   onEvent(listener: (event: DesktopEventEnvelope) => void): () => void;
   onEvents(listener: (events: readonly DesktopEventEnvelope[]) => void): () => void;
@@ -550,7 +510,6 @@ export const methods = [
   "readPreviewRange",
   "checkPreviewFiles",
   "downloadImage",
-  "readWebSourceIcon",
   "pickAttachments",
   "importAttachment",
   "readAttachment",
@@ -596,22 +555,12 @@ export const methods = [
   "setShortcutCapture",
   "discoverModels",
   "saveProvider",
-  "saveWebSearch",
   "reorderProviders",
   "deleteProvider",
   "getProviderCredentials",
-  "getWebSearchCredentials",
   "updatePreferences",
   "setSessionSelection",
   "listSessionSkills",
-  "listCommands",
-  "getCustomCommands",
-  "listSessionCustomCommands",
-  "createCustomCommand",
-  "updateCustomCommand",
-  "deleteCustomCommand",
-  "setCustomCommandEnabled",
-  "discoverCommandImports",
-  "importCommands",
+  "listSessionSubagents",
   "openExternal",
 ] as const;

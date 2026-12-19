@@ -20,25 +20,15 @@ export interface DisplayReference {
 }
 
 // Commands keep their canonical slash text. Presentation never changes the Pi input protocol.
-export function displayReferences(
-  text: string,
-  commandNames: readonly string[] = [],
-  subagentNames: readonly string[] = [],
-): DisplayReference[] {
+export function displayReferences(text: string, subagentNames: readonly string[] = []): DisplayReference[] {
   const references: DisplayReference[] = parseMentions(text);
-  const names = new Set(commandNames.map((name) => name.toLowerCase()));
-  for (const match of text.matchAll(
-    /(^|\s)\/([a-z0-9_-][a-z0-9_:-]*(?:\/[a-z0-9_-][a-z0-9_:-]*)*)(?=\s|$)/gi,
-  )) {
-    const name = match[2].toLowerCase().replaceAll(":", "/");
-    if (name === "side" || name === "btw") continue;
-    if (match[2] !== "init" && match[2] !== "compact" && !names.has(name)) continue;
+  for (const match of text.matchAll(/(^|\s)\/(init|compact)(?=\s|$)/g)) {
     const start = match.index + match[1].length;
     if (references.some((reference) => start >= reference.start && start < reference.end)) continue;
     const markdown = `/${match[2]}`;
     references.push({
       kind: "command",
-      label: name === "init" ? "Init" : name === "compact" ? "Compact" : name,
+      label: match[2] === "init" ? "Init" : "Compact",
       path: "",
       start,
       end: start + markdown.length,
@@ -60,10 +50,9 @@ export function displayReferences(
 export function messageReferences(
   text: string,
   paths: readonly string[] = [],
-  commandNames: readonly string[] = [],
   agentNames: readonly string[] = [],
 ) {
-  const inline = displayReferences(text, commandNames, agentNames);
+  const inline = displayReferences(text, agentNames);
   const trailing = paths
     .filter((path) => !inline.some((reference) => reference.path === path))
     .map((path) => ({ path, label: path.split("/").at(-1) ?? path }));
@@ -76,12 +65,10 @@ export function referenceStyle(kind: DisplayReference["kind"], path: string): CS
       ? fileIconSource(path)
       : kind === "subagent"
         ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2m16 0h2m-7-1v2m-6-2v2"/></svg>')}`
-        : kind === "command" && !["init", "compact"].includes(path.toLowerCase())
-          ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 15 6-6"/></svg>')}`
-          : new URL(
-              `./mention-icons/${kind === "skill" || kind === "session" ? kind : path.toLowerCase()}.svg`,
-              document.baseURI,
-            ).href;
+        : new URL(
+            `./mention-icons/${kind === "skill" || kind === "session" ? kind : path.toLowerCase()}.svg`,
+            document.baseURI,
+          ).href;
   return {
     [kind === "file" ? "--mention-image" : "--mention-mask"]: `url(${JSON.stringify(source)})`,
     ...(kind === "file" ? {} : { "--mention-icon-color": "currentColor" }),

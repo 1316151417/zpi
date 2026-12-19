@@ -110,7 +110,6 @@ test("instruction and tool plugins persist through the same settings contract", 
   expect(f.settings.get().plugins.enabled).toMatchObject({
     "zpi.questions": true,
     "zpi.collaboration": true,
-    "zpi.web-search": true,
   });
   f.settings.setPluginEnabled("zpi.questions", false);
   f.settings.setPluginEnabled("zpi.communication-style", false);
@@ -145,35 +144,25 @@ test.each(["missing-runtime", "unknown-runtime", "different-version"])(
   },
 );
 
-test("frozen plugin versions, instructions and commands survive restart and global disabling", async () => {
+test("init is available in new and resumed sessions without plugin registration", async () => {
   const f = await fixture();
   await run(f, "freeze plugins");
   await f.host.close();
-  const task = f.settings.state.getTask(f.session.id);
-  if (!task) throw new Error("Missing task fixture");
-  const config = task.frozenConfiguration as { plugins: import("@zpi-dev/coding-agent").PluginSnapshot[] };
-  const init = config.plugins.find((plugin) => plugin.id === "zpi.project-init");
-  if (!init?.commands) throw new Error("Missing initialization plugin");
-  init.version = "frozen-version";
-  init.instructions = ["frozen plugin text"];
-  init.commands = [{ name: "init", description: "Frozen init", prompt: "FROZEN INIT {{arguments}}" }];
-  f.settings.state.upsertTask({ ...task, frozenConfiguration: config });
-  f.settings.setPluginEnabled("zpi.project-init", false);
-  const host = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace, undefined);
-  await host.init();
+  const host = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace);
   cleanup.push(() => host.close());
-  expect(host.listCommands(f.session.id).map((command) => command.name)).toContain("init");
-  expect(host.listCommands().map((command) => command.name)).not.toContain("init");
-  await host.startRun({ sessionId: f.session.id, text: "/init preserve" });
-  await host.activeRuns.get(f.session.id)?.done;
-  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("FROZEN INIT preserve");
-  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("frozen plugin text");
+  await host.init();
   const next = await host.createSession(null);
-  expect(host.listCommands(next.id).map((command) => command.name)).not.toContain("init");
-  await host.startRun({ sessionId: next.id, text: "/init plain input" });
-  await host.activeRuns.get(next.id)?.done;
-  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).not.toContain("FROZEN INIT");
-  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).not.toContain("Inspect this project");
+  for (const { id } of [f.session, next]) {
+    await host.startRun({ sessionId: id, text: "/init preserve" });
+    await host.activeRuns.get(id)?.done;
+    expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("Additional requirements: preserve");
+    expect(
+      host.sessions
+        .get(id)
+        ?.listCommands()
+        .map(({ name }) => name),
+    ).toEqual(["init", "compact"]);
+  }
 });
 
 test("session locators resolve to the SQLite transcript and reject missing session IDs", async () => {

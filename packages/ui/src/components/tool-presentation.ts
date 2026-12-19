@@ -194,8 +194,6 @@ export function toolLabel(block: Pick<ToolView, "name" | "status">): string {
     bash: ["正在执行", "终端"],
     write: ["正在写入", "写入"],
     edit: ["正在编辑", "编辑"],
-    web_search: ["正在搜索", "联网搜索"],
-    web_fetch: ["正在读取", "读取网页"],
   };
   return labels[block.name]?.[running ? 0 : 1] ?? block.name;
 }

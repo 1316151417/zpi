@@ -64,10 +64,6 @@ async function fixture() {
       valid: () => true,
       selection: () => null,
     },
-    credentials: () => "",
-    fetch: vi.fn(async () => {
-      throw new Error("Unexpected network call");
-    }),
     closing: () => false,
     publish: vi.fn(),
     titleChanged: vi.fn(),
@@ -89,28 +85,17 @@ test("all desktop runtimes assemble with generic ports and preview performs no e
     { validate: () => {}, bind: (snapshot) => snapshot, agents: () => [] },
   );
   const assembly = assembleSession({ ...contributions, builtinTools: createCodingTools(directory) });
-  expect(contributions.plugins?.slice(0, 6).map((plugin) => plugin.runtime)).toEqual([
+  expect(contributions.plugins?.slice(0, 5).map((plugin) => plugin.runtime)).toEqual([
     "desktop.questions",
-    "desktop.web-search",
     "desktop.collaboration",
     "desktop.background-tasks",
     "desktop.session-title",
     "desktop.notifications",
   ]);
   const tools = assembly.activeTools.map((tool) => tool.name);
-  expect(tools).toEqual(
-    expect.arrayContaining([
-      "AskUserQuestion",
-      "web_search",
-      "web_fetch",
-      "Agent",
-      "SendMessage",
-      "TaskStop",
-    ]),
-  );
+  expect(tools).toEqual(expect.arrayContaining(["AskUserQuestion", "Agent", "SendMessage", "TaskStop"]));
   expect(tools).not.toContain("TaskOutput");
   expect(Object.values(assembly.getContextSections()).join("\n")).toContain("Available agent types");
-  expect(ports.fetch).not.toHaveBeenCalled();
   expect(ports.sessions.run).not.toHaveBeenCalled();
   expect(ports.storage.setRuntime).not.toHaveBeenCalled();
   expect(await readdir(directory)).toEqual([]);
@@ -245,11 +230,11 @@ test.each(["disabled", "child"])(
         mode === "disabled" ? { ...original, plugins: [] } : { ...original, subagentProfile: profile },
       );
     const imported = vi.fn(() => []);
-    expect(await runtime.commandSubagents("owner", imported)).toEqual([]);
+    expect(await runtime.suggestedSubagents("owner", imported)).toEqual([]);
     expect(imported).not.toHaveBeenCalled();
 
     configuration.mockReturnValue(original);
-    expect(await runtime.commandSubagents("owner", imported)).toContainEqual(profile);
+    expect(await runtime.suggestedSubagents("owner", imported)).toContainEqual(profile);
     expect(imported).toHaveBeenCalledOnce();
   },
 );

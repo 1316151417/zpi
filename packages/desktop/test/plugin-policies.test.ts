@@ -30,20 +30,15 @@ test("title and notification policies follow frozen plugin enablement across res
   expect(notify).toHaveBeenCalledTimes(1);
 });
 
-test("local plugins share command and prompt assembly, keep imported versions, and contribute agents and skills", async () => {
+test("local plugins share prompt assembly, keep imported versions, and contribute agents and skills", async () => {
   const f = await fixture();
   const source = join(f.dir, "plugin-source");
   await mkdir(join(source, ".zcode-plugin"), { recursive: true });
-  await mkdir(join(source, "commands"));
   await mkdir(join(source, "skills", "guide"), { recursive: true });
   await mkdir(join(source, "agents"));
   await writeFile(
     join(source, ".zcode-plugin", "plugin.json"),
     JSON.stringify({ name: "example", version: "1", instructions: ["FROZEN_PLUGIN_INSTRUCTION"] }),
-  );
-  await writeFile(
-    join(source, "commands", "review.md"),
-    "---\ndescription: Review\n---\nFROZEN_REVIEW $ARGUMENTS",
   );
   await writeFile(
     join(source, "skills", "guide", "SKILL.md"),
@@ -64,20 +59,21 @@ test("local plugins share command and prompt assembly, keep imported versions, a
     "---\ndescription: Plugin skill guide\n---\nFROZEN_SKILL_BODY",
   );
   await expect(f.host.setSkillEnabled(guide.path, false)).rejects.toThrow("插件设置");
-  expect(f.host.listCommands().map((entry) => entry.name)).toContain("example:review");
   expect(f.host.listSubagents(null).agents.find((agent) => agent.name === "example:reviewer")?.tools).toEqual(
     ["read", "bash"],
   );
-  await run(f, "/example:review literal $1");
+  await run(f, "review");
   expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("example:guide");
-  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("FROZEN_REVIEW literal $1");
   expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("FROZEN_PLUGIN_INSTRUCTION");
   const skill = await f.host.sessions.get(f.session.id)?.loadSkill("example:guide");
   expect(skill?.body).toBe("FROZEN_SKILL_BODY");
   expect((await f.host.listSessionSkills(f.session.id)).skills.map((skill) => skill.name)).toContain(
     "example:guide",
   );
-  await writeFile(join(source, "commands", "review.md"), "NEW_REVIEW $ARGUMENTS");
+  await writeFile(
+    join(source, "skills", "guide", "SKILL.md"),
+    "---\ndescription: Updated guide\n---\nNEW_BODY",
+  );
   await f.host.localPlugins.import(source);
   await expect(f.host.readSkill(guide.path)).rejects.toThrow("invalid_input");
   f.settings.setPluginEnabled(plugin.id, false);
@@ -86,11 +82,10 @@ test("local plugins share command and prompt assembly, keep imported versions, a
   const restored = new SessionHost(f.dir, f.settings, f.resources, f.workspace);
   cleanup.push(() => restored.close());
   await restored.init();
-  expect(restored.listCommands().map((entry) => entry.name)).not.toContain("example:review");
-  await restored.startRun({ sessionId: f.session.id, text: "/example:review after restart" });
+  await restored.startRun({ sessionId: f.session.id, text: "after restart" });
   await restored.activeRuns.get(f.session.id)?.done;
-  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("FROZEN_REVIEW after restart");
-  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).not.toContain("NEW_REVIEW");
+  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).toContain("FROZEN_PLUGIN_INSTRUCTION");
+  expect(JSON.stringify(f.server.requests.at(-1)?.messages)).not.toContain("Updated guide");
 });
 
 test("a throwing notification sink cannot strand run settlement", async () => {
@@ -115,10 +110,8 @@ test("disabled local plugins remain manageable when their cached files are missi
   await writeFile(join(String(plugin.options?.root), ".claude-plugin", "plugin.json"), "{broken");
   f.settings.setPluginEnabled(plugin.id, false);
   expect(f.host.localPlugins.list().map((entry) => entry.id)).toContain(plugin.id);
-  expect(() => f.host.listCommands()).not.toThrow();
   f.settings.setPluginEnabled(plugin.id, true);
   // 候选只读声明；完整文件校验在实际执行前异步完成，避免预览阻塞主进程。
-  expect(() => f.host.listCommands()).not.toThrow();
   await expect(f.host.startRun({ sessionId: f.session.id, text: "verify before execution" })).rejects.toThrow(
     "缓存内容已改变",
   );

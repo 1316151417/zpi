@@ -118,7 +118,8 @@ test.each(["Explore", "general-purpose", "code-reviewer"])(
     });
     f.settings.setPluginEnabled("zpi.collaboration", true);
     await mkdir(f.workspace, { recursive: true });
-    await writeFile(join(f.workspace, "AGENTS.md"), "WORKSPACE POLICY");
+    await writeFile(join(f.workspace, "AGENTS.md"), "SHADOWED POLICY");
+    await writeFile(join(f.workspace, "AGENTS.override.md"), "WORKSPACE POLICY");
     await mkdir(join(f.resources, ".zpi"), { recursive: true });
     await writeFile(join(f.resources, ".zpi", "AGENTS.md"), "USER POLICY");
     if (name === "code-reviewer")
@@ -142,6 +143,7 @@ test.each(["Explore", "general-purpose", "code-reviewer"])(
           ? ["read", "RespondToCoordinator"]
           : ["read", "bash", "edit", "write", "TaskStop", "AskUserQuestion", "RespondToCoordinator"],
     );
+    expect(JSON.stringify(childRequest)).not.toContain("SHADOWED POLICY");
     expect(JSON.stringify(childRequest).includes("WORKSPACE POLICY")).toBe(name !== "Explore");
     expect(JSON.stringify(childRequest).includes("USER POLICY")).toBe(name !== "Explore");
     expect(childRequest?.model).toBe(name === "code-reviewer" ? "plain" : "vision");
@@ -1122,14 +1124,14 @@ test("cold parent suggestions and new launches use current definitions and switc
   const asyncScan = vi.spyOn(profiles, "listAsync");
   try {
     await restored.init();
-    const disabled = (await restored.listSessionCustomCommands(f.session.id)).subagents;
+    const disabled = await restored.listSessionSubagents(f.session.id);
     expect(disabled?.some((agent) => agent.name === custom.name)).toBe(false);
     launchNext = true;
     await run({ ...f, host: restored }, "Try starting the disabled agent");
     expect(restored.plugins.collaboration.list(f.session.id)).toHaveLength(0);
     expect(JSON.stringify(f.server.requests.at(-1))).toContain("not found");
     profiles.enable(profile.id, true);
-    const suggestions = (await restored.listSessionCustomCommands(f.session.id)).subagents;
+    const suggestions = await restored.listSessionSubagents(f.session.id);
     expect(suggestions).toContainEqual({ name: custom.name, description: "LATEST DESCRIPTION" });
     launchNext = true;
     await run({ ...f, host: restored }, "Start this agent now");
@@ -1142,9 +1144,7 @@ test("cold parent suggestions and new launches use current definitions and switc
     expect(JSON.stringify(parent)).not.toContain("LATEST DESCRIPTION");
     await rm(profile.path);
     expect(
-      (await restored.listSessionCustomCommands(f.session.id)).subagents?.some(
-        (agent) => agent.name === custom.name,
-      ),
+      (await restored.listSessionSubagents(f.session.id))?.some((agent) => agent.name === custom.name),
     ).toBe(false);
     launchNext = true;
     await run({ ...f, host: restored }, "Try starting the deleted definition");
@@ -1187,7 +1187,7 @@ test("new and renamed agents are available to existing sessions while injected t
     })
     .agents.find((agent) => agent.name === "late-reviewer");
   assert(profile);
-  expect((await f.host.listSessionCustomCommands(f.session.id)).subagents).toContainEqual({
+  expect(await f.host.listSessionSubagents(f.session.id)).toContainEqual({
     name: profile.name,
     description: "LATE DESCRIPTION",
   });
@@ -1211,7 +1211,7 @@ test("new and renamed agents are available to existing sessions while injected t
     scope: "user",
     sessionId: null,
   });
-  const suggestions = (await f.host.listSessionCustomCommands(f.session.id)).subagents;
+  const suggestions = await f.host.listSessionSubagents(f.session.id);
   expect(suggestions?.some((agent) => agent.name === profile.name)).toBe(false);
   expect(suggestions?.some((agent) => agent.name === "renamed-reviewer")).toBe(true);
   launchType = "renamed-reviewer";
@@ -1247,11 +1247,9 @@ test("legacy sessions without a resource snapshot can select and launch current 
   const restored = new SessionHost(f.dir, new SettingsStore(f.dir, codec), f.resources, f.workspace);
   cleanup.push(() => restored.close());
   await restored.init();
-  expect(
-    (await restored.listSessionCustomCommands(f.session.id)).subagents?.some(
-      (agent) => agent.name === "Explore",
-    ),
-  ).toBe(true);
+  expect((await restored.listSessionSubagents(f.session.id))?.some((agent) => agent.name === "Explore")).toBe(
+    true,
+  );
   launchNext = true;
   await run({ ...f, host: restored }, "@Explore inspect current files");
   expect(restored.plugins.collaboration.list(f.session.id)).toMatchObject([

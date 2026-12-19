@@ -67,24 +67,9 @@ export const builtinPlugins: readonly SessionPlugin[] = [
     description: "完成已授权工作，并遵守用户指定的确认要求。",
     instructions: [instructions(proactiveExecutionRules)],
   },
-  {
-    id: "zpi.project-init",
-    version: "1",
-    name: "项目初始化",
-    description: "通过 /init 检查项目并维护根目录 AGENTS.md。",
-    commands: [
-      {
-        name: "init",
-        description: "检查项目并创建或编辑 AGENTS.md",
-        prompt:
-          "Inspect this project ({{cwd}}) and create or edit ONLY its root AGENTS.md. If it exists, read it first and use precise edits to preserve existing rules; do not overwrite it wholesale. Derive concise instructions from the actual project. Never modify the user-level AGENTS.md. Additional requirements: {{arguments}}",
-      },
-    ],
-  },
 ];
 export const desktopPluginIds = {
   questions: "zpi.questions",
-  web: "zpi.web-search",
   collaboration: "zpi.collaboration",
   background: "zpi.background-tasks",
   coordinator: "zpi.coordinator",
@@ -98,13 +83,6 @@ export const desktopPluginManifests: readonly PluginSnapshot[] = [
     version: "1",
     name: "向用户提问",
     description: "使用结构化问题澄清用户的选择。",
-  },
-  {
-    id: desktopPluginIds.web,
-    runtime: "desktop.web-search",
-    version: "1",
-    name: "联网搜索",
-    description: "通过已配置的联网提供商搜索与读取网页。",
   },
   {
     id: desktopPluginIds.collaboration,

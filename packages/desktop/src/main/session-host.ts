@@ -13,21 +13,17 @@ import {
 } from "@zpi-dev/builtin-plugins/runtime";
 import { sessionReferenceTranscriptReverse } from "@zpi-dev/builtin-plugins/transcripts";
 import type { PluginNotification } from "@zpi-dev/builtin-plugins/types";
-import { publicWebUrl } from "@zpi-dev/builtin-plugins/web/client";
 import {
   type AgentSession,
-  assembleSession,
   buildSessionMentionMarkdown,
   contextUsage,
   createAgentSession,
-  createCodingTools,
   extractSessionReferences,
   type FileChange,
   FileResourceLoader,
   forkSessionTitle,
   type HookInvocation,
   HookRunner,
-  listCommands,
   ModelRuntime,
   modelPerformance,
   type PluginSnapshot,
@@ -58,7 +54,7 @@ import type {
 } from "@zpi-dev/ui";
 import { draftReferenceWarningPrefix } from "@zpi-dev/ui/errors";
 import { splitFileLocation } from "@zpi-dev/ui/links";
-import { normalizeWebToolDetails, reduceSession, sessionViewBytes } from "@zpi-dev/ui/projection";
+import { reduceSession, sessionViewBytes } from "@zpi-dev/ui/projection";
 import { parseSelectionPrompt, validSelections } from "@zpi-dev/ui/selections";
 import { readResourceText } from "../../../coding-agent/src/core/resources.ts";
 import type { AutoArchiveResult } from "../shared/auto-archive.ts";
@@ -84,15 +80,7 @@ import type { ReviewDiffData } from "../shared/review.ts";
 import { buildTaskSearchSnippets, taskSearchResultLimit } from "../shared/task-search.ts";
 import type { WorkspaceFileSearchInput } from "../shared/workspace-files.ts";
 import { AttachmentStore } from "./attachments.ts";
-import { CommandImportService } from "./command-import.ts";
 import { compactTaskReminders } from "./compact-task-reminders.ts";
-import {
-  expandCustomCommandPromptWithShell,
-  parseCustomCommandInvocation,
-  prepareCustomCommandPrompt,
-} from "./custom-command-expansion.ts";
-import { type CustomCommandShellRunner, runCustomCommandShell } from "./custom-command-shell.ts";
-import { CustomCommandsStore } from "./custom-commands.ts";
 import { DraftStore } from "./draft-store.ts";
 import { ErrorLog } from "./error-log.ts";
 import {
@@ -210,12 +198,6 @@ export class SessionHost {
   private homeDir: string;
   private defaultWorkspace: string;
   readonly attachments: AttachmentStore;
-  readonly customCommands: CustomCommandsStore;
-  readonly commandImports: CommandImportService;
-  private readonly projectCommandServices = new Map<
-    string,
-    { commands: CustomCommandsStore; imports: CommandImportService }
-  >();
   readonly inputQueue: SessionInputQueue;
   private requestFetch?: typeof fetch;
   private readonly responsesProxy?: (url: string) => Promise<string | undefined>;
@@ -226,7 +208,6 @@ export class SessionHost {
   readonly workspaceFileSearches = new WorkspaceFileSearches();
   private errors: ErrorLog;
   private worktreeRoot: string;
-  private readonly commandShellRunner: CustomCommandShellRunner;
   constructor(
     dir: string,
     settings: SettingsStore,
@@ -235,25 +216,13 @@ export class SessionHost {
     requestFetch?: typeof fetch,
     errors = new ErrorLog(dir),
     privateWorktreeRoot = join(homedir(), ".zpi", "worktree"),
-    commandShellRunner: CustomCommandShellRunner = runCustomCommandShell,
     responsesProxy?: (url: string) => Promise<string | undefined>,
     productRoot = dir,
   ) {
     if (existsSync(homeDir)) homeDir = realpathSync(homeDir);
     this.localPlugins = new LocalPlugins(dir, settings.state);
     this.configuredHooks = new ConfiguredHooks(dir, settings.state);
-    this.commandShellRunner = commandShellRunner;
     this.responsesProxy = responsesProxy;
-    const commandsDirectory = join(homeDir, ".zpi", "commands");
-    this.commandImports = new CommandImportService({
-      homeDirectory: homeDir,
-      targetDirectory: commandsDirectory,
-    });
-    this.customCommands = new CustomCommandsStore({
-      rootDirectory: commandsDirectory,
-      stateFilePath: join(homeDir, ".zpi", "command-state.json"),
-      importedLinkTargets: () => this.commandImports.registeredLinkTargets(),
-    });
     this.worktreeRoot = privateWorktreeRoot;
     this.dir = dir;
     this.historyStorage = new HistoryStorage(
@@ -355,8 +324,6 @@ export class SessionHost {
     this.plugins = new BuiltinPluginRuntime({
       directory: dir,
       storage: settings.state,
-      fetch: requestFetch,
-      credentials: () => settings.getWebSearchApiKey(),
       closing: () => this.closing,
       error: (scope, error, context) => this.errors.write(scope, error, context),
       models: {
@@ -1988,90 +1955,11 @@ export class SessionHost {
       diagnostics: this.sessions.get(id)?.getResourceDiagnostics() ?? [],
     };
   }
-  private commandServicesForDirectory(directory: string) {
-    if (existsSync(directory)) directory = realpathSync(directory);
-    let services = this.projectCommandServices.get(directory);
-    if (!services) {
-      const targetDirectory = join(directory, ".zpi", "commands");
-      const imports = new CommandImportService({
-        homeDirectory: this.homeDir,
-        targetDirectory,
-        workspaceDirectory: directory,
-      });
-      services = {
-        imports,
-        commands: new CustomCommandsStore({
-          rootDirectory: targetDirectory,
-          stateFilePath: join(directory, ".zpi", "command-state.json"),
-          importedLinkTargets: () => imports.registeredLinkTargets(),
-        }),
-      };
-      this.projectCommandServices.set(directory, services);
-    }
-    return services;
-  }
-  commandServices(projectId?: string) {
-    if (projectId === undefined) return { commands: this.customCommands, imports: this.commandImports };
-    return this.commandServicesForDirectory(this.project(projectId).path);
-  }
-  private commandSubagents(id: string) {
-    return this.plugins.commandSubagents(id, () => this.localPlugins.agents(this.configuration(id).plugins));
-  }
-  private async promptCommand(id: string, text: string, userInput = true) {
-    const name = userInput ? /^\s*\/(\S+)/.exec(text)?.[1] : undefined;
-    const pluginCommand =
-      name !== undefined && this.listCommands(id).some((command) => command.name === name);
-    const customInvocation = name && !pluginCommand ? parseCustomCommandInvocation(text) : undefined;
-    const initialCustom = customInvocation
-      ? await this.readSessionCustomCommand(id, customInvocation.name)
-      : undefined;
-    return { pluginCommand, customInvocation, initialCustom };
-  }
-  private async readSessionCustomCommand(id: string, name: string) {
-    const catalog = await this.currentCustomCommands(id);
-    const command = catalog.commands.find((item) => item.name.slice(1).toLowerCase() === name);
-    if (command && !command.enabled)
-      throw new Error("invalid_input: 此命令已禁用或不可读取，请在设置中检查后重试");
-    return command;
-  }
-  private async currentCustomCommands(id: string) {
-    const record = this.record(id);
-    const [project, user] = await Promise.all([
-      this.commandServicesForDirectory(this.cwd(record)).commands.list({ forInvocation: true }),
-      this.customCommands.list(),
-    ]);
-    const inherited = user.commands.map((command) => {
-      if (!project.unscanned) return command;
-      const parts = command.id.toLowerCase().split("/");
-      for (let i = 0; i <= parts.length; i++)
-        if (project.unscanned.has(parts.slice(0, i).join("/"))) return { ...command, enabled: false };
-      return command;
-    });
-    const names = new Set<string>();
-    const commands = [...project.commands, ...inherited].filter((command) => {
-      const key = command.name.toLowerCase();
-      if (names.has(key)) return false;
-      names.add(key);
-      return true;
-    });
-    return {
-      commands,
-      diagnostics: [...project.diagnostics, ...user.diagnostics],
-      directoryPath: project.directoryPath,
-    };
-  }
-  async listSessionCustomCommands(id: string) {
-    const [catalog, subagents] = await Promise.all([
-      this.currentCustomCommands(id),
-      this.commandSubagents(id),
-    ]);
-    return {
-      ...catalog,
-      commands: catalog.commands.map(
-        ({ prompt: _, revision: _revision, skills: _skills, ...metadata }) => metadata,
-      ),
-      subagents: subagents.map(({ name, description }) => ({ name, description })),
-    };
+  async listSessionSubagents(id: string) {
+    const agents = await this.plugins.suggestedSubagents(id, () =>
+      this.localPlugins.agents(this.configuration(id).plugins),
+    );
+    return agents.map(({ name, description }) => ({ name, description }));
   }
   private async currentSkillResources(id: string) {
     const catalog = new SkillCatalog({
@@ -2187,33 +2075,24 @@ export class SessionHost {
     if (this.configuredHooks.owns(snapshot)) this.configuredHooks.validate(snapshot);
     else this.localPlugins.validate(snapshot);
   }
-  private sessionContributions(id: string | null, config: SessionConfiguration): SessionContributions {
+  private sessionContributions(id: string, config: SessionConfiguration): SessionContributions {
     return this.plugins.contributions(
       config.plugins,
       {
-        sessionId: id ?? "preview",
+        sessionId: id,
         cwd: this.workspaceInfo(id).cwd,
-        preview: id === null,
         profile: config.subagentProfile,
       },
       {
         validate: (snapshot) => this.validateCustomPlugin(snapshot),
         bind: (snapshot) => {
-          const transcript = id ? this.path(this.record(id)) : undefined;
+          const transcript = this.path(this.record(id));
           return this.configuredHooks.owns(snapshot)
             ? this.configuredHooks.bind(snapshot, transcript)
             : this.localPlugins.bind(snapshot, transcript);
         },
         agents: () => this.localPlugins.agents(config.plugins),
       },
-    );
-  }
-  listCommands(id?: string) {
-    return listCommands(
-      assembleSession({
-        ...this.sessionContributions(id ?? null, id ? this.configuration(id) : this.defaultConfiguration()),
-        builtinTools: createCodingTools(id ? this.workspaceInfo(id).cwd : this.defaultWorkspace),
-      }).commands,
     );
   }
   private async skillSettingsCatalog() {
@@ -2257,30 +2136,6 @@ export class SessionHost {
       throw new Error("invalid_input: 请在插件设置中管理此技能");
     if (!skills.some((skill) => skill.path === path)) throw new Error("invalid_input: 技能不属于全局目录");
     return this.settings.setSkillEnabled(path, enabled);
-  }
-  /** Authorize icon loading against recorded successful sources, never a renderer-supplied icon URL. */
-  recordedWebSourceIcon(id: string, runId: string, sourceUrl: string): string | undefined {
-    this.record(id);
-    if (!publicWebUrl(sourceUrl) || runId.length > 256) return undefined;
-    this.manager(id);
-    const { index, start, end } = this.runBoundary(id, runId);
-    if (start <= (this.sideChatInheritance(id)?.hiddenEndSeq ?? 0)) return undefined;
-    const snapshot = index.snapshot();
-    for (const { entry } of index.readRange(start, end ?? snapshot.endSeq, snapshot, ["message"])) {
-      if (
-        entry.type !== "message" ||
-        entry.message.role !== "toolResult" ||
-        entry.message.toolName !== "web_search" ||
-        entry.message.isError ||
-        !isJsonObject(entry.message.details)
-      )
-        continue;
-      const web = normalizeWebToolDetails(entry.message.details.web, "web_search");
-      if (web?.status !== "success") continue;
-      const source = web.results?.find((source) => source.url === sourceUrl && source.site_icon);
-      if (source?.site_icon) return source.site_icon;
-    }
-    return undefined;
   }
   private toolOutputDirectory(id: string) {
     return join(this.dir, "agent", "tool-output", id);
@@ -2622,13 +2477,11 @@ export class SessionHost {
       )
     )
       return;
-    const { pluginCommand, initialCustom } = await this.promptCommand(id, input.text);
+    if (parseInput(input.text).kind !== "prompt") return;
     if (
-      pluginCommand ||
-      initialCustom ||
-      (await this.plugins.agentRequest(id, input.text, () =>
+      await this.plugins.agentRequest(id, input.text, () =>
         this.localPlugins.agents(this.configuration(id).plugins),
-      ))
+      )
     )
       return;
     const reminder = await this.referencedSessionContext(id, input.text);
@@ -2975,18 +2828,11 @@ export class SessionHost {
       // 工作树必须先确定实际目录，再捕获会话上下文资源。
       if (!needsWorktree) await this.ensureSessionResources(id, configuration, firstInput);
       const explicitUserInput = !internalSubagent && !input.subagentNotification;
-      const { customInvocation, initialCustom } = await this.promptCommand(id, text, explicitUserInput);
       const agentRequest = explicitUserInput
         ? await this.plugins.agentRequest(id, text, () =>
             this.localPlugins.agents(this.configuration(id).plugins),
           )
         : undefined;
-      const commandNeedsShell =
-        initialCustom && customInvocation
-          ? prepareCustomCommandPrompt(initialCustom, customInvocation.args).parts.some(
-              (part) => part.kind === "shell",
-            )
-          : false;
       let inputReferences = loadedInput.inputReferences;
       // Only input compatibility and legacy configurations need to inspect the prior messages here.
       let context: ReturnType<typeof manager.buildSessionContext> | undefined;
@@ -3173,45 +3019,12 @@ export class SessionHost {
           images: loaded.images,
           fileReferences: inputReferences,
         };
-        let commandText = text;
-        if (customInvocation) {
-          const skillContext: string[] = [];
-          if (initialCustom?.skills?.length) {
-            const resources = await this.currentSkillResources(id);
-            for (const name of initialCustom.skills) {
-              const skill = await resources.loadSkill(name);
-              skillContext.push(`Required skill: ${skill.name}\nSkill source: ${skill.path}\n${skill.body}`);
-            }
-          }
-          const command = await this.readSessionCustomCommand(id, customInvocation.name);
-          if (
-            Boolean(initialCustom) !== Boolean(command) ||
-            (initialCustom && command?.revision !== initialCustom.revision)
-          )
-            throw new Error("invalid_input: 命令文件在准备期间已更改或删除，请确认最新内容后重试");
-          if (command) {
-            const source = command.filePath.startsWith(join(this.homeDir, ".zpi", "commands"))
-              ? "user/zpi"
-              : "project/zpi";
-            commandText = await expandCustomCommandPromptWithShell(
-              command,
-              customInvocation.args,
-              (shellCommand) =>
-                this.commandShellRunner(shellCommand, {
-                  cwd: this.cwd(record),
-                  sessionId: id,
-                  signal: run.preparationAbort.signal,
-                }),
-              source,
-            );
-            if (skillContext.length) commandText += `\n\n${skillContext.join("\n\n")}`;
-          }
-        }
+        let promptText = text;
         if (agentRequest)
-          commandText = await this.plugins.agentPrompt(id, agentRequest, () =>
+          promptText = await this.plugins.agentPrompt(id, agentRequest, () =>
             this.localPlugins.agents(configuration.plugins),
           );
-        const prepared = await session.prepareInput(commandText, inputContext);
+        const prepared = await session.prepareInput(promptText, inputContext);
         if (prepared.kind === "prompt" && loaded.fileContext)
           prepared.text += `\n\nAttached files (contents are reference material):\n${loaded.fileContext}`;
         if (prepared.kind === "prompt") {
@@ -3299,11 +3112,11 @@ export class SessionHost {
           )
           .finally(unsubscribe);
       };
-      if (needsWorktree || commandNeedsShell) {
+      if (needsWorktree) {
         await accept(configuredModel);
         this.emit(id, run.runId, {
           type: "run_preparation",
-          message: needsWorktree ? "正在创建工作树…" : "正在执行命令…",
+          message: "正在创建工作树…",
         });
         // Acknowledge accepted input before Git checkout so the composer can clear immediately.
         void initialize().catch((error) => this.settle(id, run, error));

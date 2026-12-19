@@ -11,14 +11,13 @@ const emptyTargets: readonly FindTarget[] = [];
 
 export function createConversationFindIndex(
   workspace: LinkContext | undefined,
-  commandNames: readonly string[],
   agentNames: readonly string[],
 ) {
   let markdown: ReturnType<typeof createMarkdownFindText> | undefined;
   const cache = new WeakMap<RunView, readonly FindTarget[]>();
   const userMessageText = (message: string, paths?: readonly string[]): string => {
     const user = parseSelectionPrompt(message).text;
-    const references = messageReferences(user, paths, commandNames, agentNames);
+    const references = messageReferences(user, paths, agentNames);
     let text = "",
       from = 0;
     for (const mention of references.inline) {
@@ -84,21 +83,18 @@ export function useConversationFindTargets({
   active,
   sessionId,
   workspace,
-  commandNames,
   agentNames,
 }: {
   runs: RunView[];
   active: boolean;
   sessionId: string;
   workspace?: LinkContext;
-  commandNames: readonly string[];
   agentNames: readonly string[];
 }) {
-  const commands = JSON.stringify(commandNames),
-    agents = JSON.stringify(agentNames);
+  const agents = JSON.stringify(agentNames);
   const index = useMemo(
-    () => createConversationFindIndex(workspace, JSON.parse(commands), JSON.parse(agents)),
-    [sessionId, workspace?.cwd, workspace?.home, workspace?.documentPath, commands, agents],
+    () => createConversationFindIndex(workspace, JSON.parse(agents)),
+    [sessionId, workspace?.cwd, workspace?.home, workspace?.documentPath, agents],
   );
   const [state, setState] = useState<{ sessionId: string; index: typeof index; targets: FindTarget[] }>();
   useEffect(() => {

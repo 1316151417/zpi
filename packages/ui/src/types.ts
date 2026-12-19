@@ -8,7 +8,6 @@ import type {
   SubagentTask,
   UserQuestionRequest,
   UserQuestionResponse,
-  WebToolDetails,
 } from "@zpi-dev/builtin-plugins/types";
 import type { Attachment, ContextUsage, ModelPerformance, ResourceDiagnostic } from "@zpi-dev/coding-agent";
 import type { FileLocation } from "./link-target.ts";
@@ -21,8 +20,6 @@ export type {
   UserQuestion,
   UserQuestionRequest,
   UserQuestionResponse,
-  WebSearchSource,
-  WebToolDetails,
 } from "@zpi-dev/builtin-plugins/types";
 export interface SessionControls {
   selection: CombinedSelection | null;
@@ -40,8 +37,6 @@ export interface InputSuggestion {
   description: string;
   insert: string;
   group: "命令" | "Skill" | "子智能体" | "对话";
-  customCommand?: boolean;
-  argumentHint?: string;
 }
 export interface SessionMentionSuggestion extends InputSuggestion {
   sessionId: string;
@@ -98,7 +93,6 @@ export type ViewBlock =
       hasFileChange?: boolean;
       fileChange?: FileChangeSummary;
       questionAnswers?: UserQuestionResponse;
-      web?: WebToolDetails;
     };
 export interface RunView {
   /** This page starts inside a run; its original input is on an older page. */
@@ -215,7 +209,6 @@ export type DesktopEvent =
       hasFileChange?: boolean;
       fileChange?: FileChangeSummary;
       questionAnswers?: UserQuestionResponse;
-      web?: WebToolDetails;
     };
 export interface DesktopEventEnvelope {
   /** Host event time for conversation activity; metadata envelopes omit it. */

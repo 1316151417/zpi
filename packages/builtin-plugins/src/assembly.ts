@@ -29,7 +29,6 @@ export interface BuiltinPluginBindings {
     send(sessionId: string, input: Extract<HookInput, { event: "Notification" }>): void;
   };
   questionTool(sessionId: string): ToolDefinition;
-  webTools(): ToolDefinition[];
   background: {
     tool(sessionId: string, cwd: string, child: boolean): ToolDefinition;
     taskBackend(): TaskBackend;
@@ -93,7 +92,6 @@ export function resolveBuiltinPlugins(
     "desktop.questions": (snapshot) => ({
       plugin: { ...snapshot, tools: [ports.questionTool(context.sessionId)] },
     }),
-    "desktop.web-search": (snapshot) => ({ plugin: { ...snapshot, tools: ports.webTools() } }),
     "desktop.background-tasks": (snapshot) => ({
       plugin: {
         ...snapshot,

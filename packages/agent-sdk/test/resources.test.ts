@@ -16,6 +16,26 @@ async function fixture() {
   return root;
 }
 
+test("SDK opt-in instructions follow the same ordered AGENTS files as the desktop", async () => {
+  const root = await fixture();
+  const cwd = join(root, "repo", "service");
+  await mkdir(join(root, ".zpi"));
+  await mkdir(cwd, { recursive: true });
+  await mkdir(join(root, "repo", ".git"));
+  await writeFile(join(root, ".zpi", "AGENTS.md"), "RULE 1");
+  await writeFile(join(root, "repo", "AGENTS.md"), "RULE 2");
+  await writeFile(join(cwd, "AGENTS.override.md"), "RULE 3");
+  await writeFile(join(cwd, "CLAUDE.md"), "RULE 4");
+  const sdk = new SdkResources({ settingSources: ["user", "project"], env: { HOME: root } }, cwd);
+  await sdk.reload();
+  expect(
+    sdk
+      .getInstructions()
+      .join("")
+      .match(/RULE \d/g),
+  ).toEqual(["RULE 1", "RULE 2", "RULE 3"]);
+});
+
 test("SDK and core skill discovery read the same BOM and spaced-frontmatter syntax", async () => {
   const root = await fixture();
   const markdown =
@@ -95,7 +115,7 @@ test("an imported plugin Agent retains BOM and spaced fences and loads through t
   });
 });
 
-test("plugin Agent still requires frontmatter even when plain plugin commands allow it", () => {
+test("plugin Agent requires frontmatter", () => {
   const snapshot: PluginSnapshot = {
     id: "sample",
     name: "sample",

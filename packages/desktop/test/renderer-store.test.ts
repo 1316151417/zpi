@@ -95,13 +95,9 @@ async function setup() {
       value: { ...session, id: "created", draft: true },
     })),
     getSessionSnapshot: vi.fn(async (_id?: string) => ({ ok: true, value: snapshot })),
-    listSessionCustomCommands: vi.fn(async () => ({
+    listSessionSubagents: vi.fn(async () => ({
       ok: true,
-      value: { commands: [], diagnostics: [], directoryPath: "/fixture/.zpi/commands", subagents: [] },
-    })),
-    listCommands: vi.fn(async () => ({
-      ok: true,
-      value: [] as ReturnType<typeof import("@zpi-dev/coding-agent").listCommands>,
+      value: [] as { name: string; description: string }[],
     })),
     listSessionSkills: vi.fn(async (_id?: string) => ({ ok: true, value: { skills: [], diagnostics: [] } })),
     onEvents: vi.fn((listener: typeof emit) => {
@@ -189,7 +185,7 @@ it.each([false, true])(
   async (fail) => {
     const f = await setup();
     const gate = deferred();
-    f.bridge.listCommands
+    f.bridge.listSessionSubagents
       .mockImplementationOnce(async () => {
         await gate.promise;
         if (fail) throw new Error("outdated lookup failed");
@@ -213,7 +209,7 @@ it.each([false, true])(
 it("suggestion refreshes are isolated by session and can retry after the latest failure", async () => {
   const f = await setup();
   const gate = deferred();
-  f.bridge.listCommands
+  f.bridge.listSessionSubagents
     .mockImplementationOnce(async () => {
       await gate.promise;
       return { ok: true, value: [{ name: "first", description: "First session" }] };
@@ -225,7 +221,7 @@ it("suggestion refreshes are isolated by session and can retry after the latest 
   await first;
   expect(f.store.useStore.getState().suggestions.get(f.session.id)?.[0].name).toBe("first");
   expect(f.store.useStore.getState().suggestions.get("another-session")?.[0].name).toBe("second");
-  f.bridge.listCommands.mockRejectedValueOnce(new Error("latest lookup failed"));
+  f.bridge.listSessionSubagents.mockRejectedValueOnce(new Error("latest lookup failed"));
   await expect(f.store.refreshSuggestions(f.session.id)).rejects.toThrow("latest lookup failed");
   await f.store.refreshSuggestions(f.session.id);
   expect(f.store.useStore.getState().suggestions.get(f.session.id)).toEqual([]);
@@ -253,26 +249,6 @@ it("keeps a late input-scoped failure off a draft changed after submit", async (
   expect(f.store.useStore.getState().error).toBe(
     "上一次发送失败：找不到文件“missing.md”，请确认文件是否已移动或删除。",
   );
-  f.unsubscribe();
-});
-
-it("lists built-in commands without auxiliary slash shortcuts", async () => {
-  const f = await setup();
-  const { listCommands } = await import("@zpi-dev/coding-agent");
-  const { builtinPlugins } = await import("@zpi-dev/builtin-plugins");
-  f.bridge.listCommands.mockResolvedValue({
-    ok: true,
-    value: listCommands(builtinPlugins.flatMap((plugin) => plugin.commands ?? [])),
-  });
-  await f.store.refreshSuggestions(f.session.id);
-  const names = f.store.useStore
-    .getState()
-    .suggestions.get(f.session.id)
-    ?.map((item) => item.name);
-  expect(names).toContain("init");
-  expect(names).toContain("compact");
-  expect(names).not.toContain("side");
-  expect(names).not.toContain("btw");
   f.unsubscribe();
 });
 
@@ -1418,7 +1394,7 @@ it.each(["eviction", "replacement"])(
     });
     const loading = f.store.loadEarlier(f.session.id);
     const suggestions = deferred();
-    f.bridge.listCommands.mockImplementationOnce(async () => {
+    f.bridge.listSessionSubagents.mockImplementationOnce(async () => {
       await suggestions.promise;
       return { ok: true, value: [{ name: "old", description: "Outdated" }] };
     });

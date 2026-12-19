@@ -99,7 +99,7 @@ it.each([
   );
   const user = container.querySelector('[data-find-key="run:user"]');
   if (!user) throw new Error("Missing user message");
-  expect(createConversationFindIndex(workspace, [], []).read(run)[0].text).toBe(
+  expect(createConversationFindIndex(workspace, []).read(run)[0].text).toBe(
     new FindDomIndex().target(user, "user").text,
   );
 });
@@ -162,7 +162,7 @@ it("indexes only user labels and assistant prose while preserving run navigation
     ],
     finalAnswerBlockIds: ["last"],
   };
-  const index = createConversationFindIndex(workspace, [], ["reviewer"]);
+  const index = createConversationFindIndex(workspace, ["reviewer"]);
   const targets = index.read(run);
   expect(targets.map(({ key, text, runId }) => ({ key, text, runId }))).toEqual([
     { key: "run-a:user", text: "请查看 notes Init reviewer", runId: "run-a" },
@@ -198,7 +198,7 @@ it("indexes a background result heading using the same rendered key", async () =
   );
   const heading = container.querySelector('[data-find-key="background:user"]');
   expect(heading).not.toBeNull();
-  expect(createConversationFindIndex(workspace, [], []).read(run)[0].text).toBe(
+  expect(createConversationFindIndex(workspace, []).read(run)[0].text).toBe(
     heading && new FindDomIndex().target(heading, "background:user").text,
   );
 });
@@ -230,7 +230,6 @@ it("yields between index batches, reuses stable history and cancels closed or re
         active,
         sessionId,
         workspace,
-        commandNames: [...names],
         agentNames: [...names],
       });
       return null;
@@ -278,7 +277,7 @@ it("yields between index batches, reuses stable history and cancels closed or re
 
 it("initializes the Markdown processor only for the first static prose target", () => {
   const create = vi.spyOn(markdownFind, "createMarkdownFindText");
-  const index = createConversationFindIndex(workspace, [], []);
+  const index = createConversationFindIndex(workspace, []);
   const run: RunView = {
     runId: "run",
     status: "completed",

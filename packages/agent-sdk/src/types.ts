@@ -37,14 +37,12 @@ export interface Usage {
   output_tokens: number;
   cache_creation_input_tokens: number;
   cache_read_input_tokens: number;
-  server_tool_use: { web_search_requests: number; web_fetch_requests: number };
 }
 export interface ModelUsage {
   inputTokens: number;
   outputTokens: number;
   cacheReadInputTokens: number;
   cacheCreationInputTokens: number;
-  webSearchRequests: number;
   costUSD: number;
   contextWindow: number;
   maxOutputTokens: number;

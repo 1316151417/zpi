@@ -13,26 +13,6 @@ export interface CombinedSelection extends ModelSelection {
   fastMode?: boolean;
 }
 
-export interface WebSearchSource {
-  title: string;
-  url: string;
-  snippet: string;
-  summary?: string;
-  site_name: string | null;
-  site_icon: string | null;
-  date: string | null;
-}
-export interface WebToolDetails {
-  kind: "web_search" | "web_fetch";
-  status: "pending" | "success" | "error" | "cancelled";
-  query?: string;
-  url?: string;
-  title?: string;
-  content?: string;
-  results?: WebSearchSource[];
-  truncated?: boolean;
-  message?: string;
-}
 export interface SubagentTask {
   prompt?: string;
   outputFile?: string;

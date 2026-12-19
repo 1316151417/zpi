@@ -58,7 +58,6 @@ test("listing and configuring hooks never execute commands; accepted input execu
     ],
   });
   expect(f.host.getHooks(null).hooks).toHaveLength(1);
-  f.host.listCommands();
   expect(existsSync(marker)).toBe(false);
   await run(f, "Execute the configured hook");
   expect(existsSync(marker)).toBe(true);
@@ -162,7 +161,7 @@ test("collaboration has no preparation hook; only live picker queries reparse Ag
   try {
     await run(f, "Ordinary follow-up");
     expect(agents).not.toHaveBeenCalled();
-    await f.host.listSessionCustomCommands(f.session.id);
+    await f.host.listSessionSubagents(f.session.id);
     expect(agents).toHaveBeenCalledTimes(1);
   } finally {
     agents.mockRestore();

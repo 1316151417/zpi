@@ -31,7 +31,6 @@ function ports(): BuiltinPluginBindings {
     titles: { fallback: () => {}, start: () => {} },
     notifications: { send: () => {} },
     questionTool: vi.fn(() => tool("AskUserQuestion")),
-    webTools: vi.fn(() => [tool("WebSearch"), tool("WebFetch")]),
     background: { tool: vi.fn(() => tool("bash")), taskBackend: () => backend("bash") },
     collaboration: {
       tools: vi.fn(() => [tool("Agent"), tool("SendMessage")]),
@@ -98,7 +97,6 @@ test.each([true, false])(
     );
     expect(contributions.plugins?.[0].hooks ?? []).toEqual([]);
     expect(builtinPluginHooks(snapshots[0])).toEqual([]);
-    expect(port.webTools).not.toHaveBeenCalled();
     expect(port.questionTool).not.toHaveBeenCalled();
   },
 );

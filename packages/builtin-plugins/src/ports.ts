@@ -90,8 +90,6 @@ export interface BuiltinPluginPorts {
     valid(selection: CombinedSelection): boolean;
     selection(id: string | null): CombinedSelection | null;
   };
-  credentials(name: "webSearch"): string;
-  fetch?: typeof fetch;
   closing(): boolean;
   publish(id: string, channel: string, event: PluginEvent): void;
   titleChanged(id: string, title: string, generated: boolean): void;

@@ -40,14 +40,6 @@ beforeEach(async () => {
     plugins: structuredClone(defaultPluginSettings),
     credentialsPersisted: false,
     disabledSkillPaths: [],
-    webSearch: {
-      provider: "deepseek",
-      enabled: false,
-      hasApiKey: false,
-      apiKeyLength: 0,
-      credentialsPersisted: false,
-      credentialsLocked: false,
-    },
   };
   discoverModels.mockReset();
   saveProvider.mockReset().mockImplementation(async ({ apiKey: _, ...provider }) => {

@@ -31,38 +31,85 @@ async function instructions(path: string, text: string) {
   await writeFile(join(path, "AGENTS.md"), text);
 }
 
-test("merges only the four fixed instruction files in user-to-project order", async () => {
+test.each(["user", "project"])(
+  "chooses the first nonblank %s file by directory then filename",
+  async (scope) => {
+    const f = await fixture();
+    const projectResources = scope === "project";
+    const dir = projectResources ? f.projectDir : f.homeDir;
+    const roots = [join(dir, ".zpi"), join(dir, ".agents")];
+    if (projectResources) roots.push(dir);
+    const paths = roots.flatMap((root) => [join(root, "AGENTS.override.md"), join(root, "AGENTS.md")]);
+    for (const root of roots) await mkdir(root, { recursive: true });
+    for (const [i, path] of paths.entries()) await writeFile(path, `RULE ${i}`);
+    await instructions(join(dir, ".codex"), "IGNORED");
+    await writeFile(join(dir, "CLAUDE.md"), "IGNORED");
+    if (!projectResources) {
+      await instructions(f.homeDir, "IGNORED");
+      await instructions(f.projectDir, "IGNORED");
+    }
+    const loader = new FileResourceLoader({ ...f, projectResources });
+    for (const [i, path] of paths.entries()) {
+      await loader.reload();
+      const prompt = loader.getInstructions().join("\n");
+      expect(prompt.match(/RULE \d/g)).toEqual([`RULE ${i}`]);
+      expect(prompt).toContain(`<project_instructions path="${path}">`);
+      await writeFile(path, i % 2 ? "" : " \n\t　");
+    }
+    await loader.reload();
+    expect(loader.getInstructions()).toEqual([]);
+    expect(loader.getDiagnostics()).toEqual([]);
+  },
+);
+
+test("layers user, nearest Git root, ancestors and cwd, without looking below cwd", async () => {
   const f = await fixture();
-  const roots = [
-    join(f.homeDir, ".agents"),
-    join(f.homeDir, ".zpi"),
-    f.projectDir,
-    join(f.projectDir, ".zpi"),
-  ];
-  for (const [index, root] of roots.entries()) await instructions(root, `RULE ${index}`);
-  for (const root of [
-    f.dir,
-    f.homeDir,
-    join(f.homeDir, ".zpi", "agent"),
-    join(f.projectDir, ".agents"),
-    join(f.projectDir, "nested"),
-  ]) {
-    await instructions(root, "IGNORED RULE");
-  }
+  const middle = join(f.projectDir, "a&b");
+  const cwd = join(middle, "service");
+  await mkdir(join(f.dir, ".git"));
+  await mkdir(join(f.projectDir, ".git"));
+  await instructions(join(f.homeDir, ".agents"), "RULE 0");
+  await instructions(f.dir, "RULE 9");
+  await instructions(f.projectDir, "RULE 1");
+  await instructions(join(middle, ".agents"), "RULE 2");
+  await instructions(join(cwd, ".zpi"), "RULE 3");
+  await instructions(join(cwd, "below"), "RULE 8");
+  const loader = new FileResourceLoader({ ...f, projectDir: cwd });
+  await loader.reload();
+  const prompt = loader.getInstructions().join("");
+  expect(prompt.match(/RULE \d/g)).toEqual(["RULE 0", "RULE 1", "RULE 2", "RULE 3"]);
+  expect(prompt).toContain("a&amp;b");
+});
+
+test("without a Git marker, only cwd supplies project instructions", async () => {
+  const f = await fixture();
+  await instructions(f.dir, "PARENT");
+  await instructions(f.projectDir, "CURRENT");
   const loader = new FileResourceLoader(f);
   await loader.reload();
-  const prompt = loader.getInstructions().join("\n");
-  expect(prompt.match(/RULE \d/g)).toEqual(["RULE 0", "RULE 1", "RULE 2", "RULE 3"]);
-  expect(prompt).not.toContain("IGNORED RULE");
-  expect(loader.getDiagnostics()).toEqual([]);
-  const global = new FileResourceLoader({ ...f, projectResources: false });
-  await global.reload();
-  expect(
-    global
-      .getInstructions()
-      .join("\n")
-      .match(/RULE \d/g),
-  ).toEqual(["RULE 0", "RULE 1"]);
+  expect(loader.getInstructions()[0]).toContain("CURRENT");
+  expect(loader.getInstructions()[0]).not.toContain("PARENT");
+});
+
+test("caps only project contents at 32 KiB across layers without splitting UTF-8", async () => {
+  const f = await fixture();
+  const cwd = join(f.projectDir, "a", "b");
+  await writeFile(join(f.projectDir, ".git"), "gitdir: ../repo/.git/worktrees/tree");
+  await instructions(join(f.homeDir, ".zpi"), "GLOBAL".repeat(6000));
+  await instructions(f.projectDir, "x".repeat(32768 - 5));
+  await instructions(join(f.projectDir, "a"), "中文剩余");
+  await instructions(cwd, "TOO LATE");
+  const loader = new FileResourceLoader({ ...f, projectDir: cwd });
+  await loader.reload();
+  const prompt = loader.getInstructions()[0];
+  expect(prompt).toContain("GLOBAL".repeat(6000));
+  expect(prompt).toContain("\n中\n");
+  expect(prompt).not.toMatch(/�|文|TOO LATE/);
+
+  await instructions(f.projectDir, "x".repeat(32768 - 1));
+  await instructions(cwd, "Z");
+  await loader.reload();
+  expect(loader.getInstructions()[0]).not.toMatch(/�|\nZ\n/);
 });
 
 test("same-name skills override in fixed priority order without recursive discovery", async () => {
@@ -134,7 +181,7 @@ test("short metadata reads preserve split UTF-8 and do not skip the end of the h
   expect(loader.listSkills().skills).toMatchObject([{ name: "review", description: "中文说明" }]);
 });
 
-test("oversized instruction and skill bodies are reported without truncating the metadata catalog", async () => {
+test("oversized project guidance is truncated while skill bodies retain their own limit", async () => {
   const f = await fixture();
   const root = join(f.projectDir, ".agents", "skills");
   const instruction = join(f.projectDir, "AGENTS.md");
@@ -144,10 +191,8 @@ test("oversized instruction and skill bodies are reported without truncating the
     await truncate(path, maxSessionEntryBytes + 1);
   const loader = new FileResourceLoader(f);
   await loader.reload();
-  expect(loader.getDiagnostics()).toContainEqual({
-    path: instruction,
-    message: expect.stringContaining(String(maxSessionEntryBytes)),
-  });
+  expect(loader.getDiagnostics()).toEqual([]);
+  expect(loader.getInstructions()[0]).toContain(`Initial${"\0".repeat(32768 - 7)}\n</project_instructions>`);
   expect(loader.listSkills().skills).toMatchObject([{ name: "review" }]);
   await expect(loader.loadSkill("review")).rejects.toThrow(String(maxSessionEntryBytes));
 });

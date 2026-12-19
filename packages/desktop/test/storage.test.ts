@@ -195,20 +195,18 @@ it("rejects invalid current settings instead of applying legacy migrations", asy
     expect(() => f.open()).toThrow();
   }
 });
-it.each([
-  { capabilities: { webSearch: true } },
-  { quickChat: {} },
-  { shortcutDefaultsVersion: 2 },
-  { webSearchEnabled: undefined },
-])("rejects retired configuration fields without rewriting saved data: %j", async (patch) => {
-  const f = await fixture();
-  f.open().updatePreferences({ theme: "dark" });
-  const data = { ...f.state.getSetting<object>("app"), ...patch };
-  f.state.setSetting("app", data);
-  const before = f.state.getSetting("app");
-  expect(() => f.open()).toThrow();
-  expect(f.state.getSetting("app")).toEqual(before);
-});
+it.each([{ quickChat: {} }, { shortcutDefaultsVersion: 2 }])(
+  "rejects retired configuration fields without rewriting saved data: %j",
+  async (patch) => {
+    const f = await fixture();
+    f.open().updatePreferences({ theme: "dark" });
+    const data = { ...f.state.getSetting<object>("app"), ...patch };
+    f.state.setSetting("app", data);
+    const before = f.state.getSetting("app");
+    expect(() => f.open()).toThrow();
+    expect(f.state.getSetting("app")).toEqual(before);
+  },
+);
 function denyAccess() {
   vi.mocked(existsSync).mockReturnValueOnce(false);
   vi.mocked(lstatSync).mockImplementationOnce(() => {
@@ -221,7 +219,7 @@ it.each([true, false])(
   async (available) => {
     const f = await fixture();
     const initial = f.open();
-    initial.saveWebSearch({ provider: "deepseek", apiKey: "synthetic", enabled: true });
+    initial.saveProvider(provider);
     const file = join(f.dir, "credentials.enc");
     const bytes = await readFile(file);
     const decrypt = vi.spyOn(f.encryption, "decryptString");
@@ -232,14 +230,11 @@ it.each([true, false])(
     vi.mocked(existsSync).mockReset();
     f.unlock();
     expect(decrypt).not.toHaveBeenCalled();
-    expect(store.get().webSearch).toMatchObject({ enabled: true, credentialsLocked: true });
     expect(() => store.saveProvider(provider)).toThrow("尚未解锁");
-    expect(() => store.saveWebSearch({ provider: "deepseek", apiKey: "" })).toThrow("尚未解锁");
     store.updateAutoArchive({ enabled: true, olderThanDays: 7 });
     expect(await readFile(file)).toEqual(bytes);
     const recovered = f.open();
-    expect(recovered.get().providers).toEqual([]);
-    expect(recovered.getWebSearchApiKey()).toBe("synthetic");
+    expect(recovered.snapshot("saved").apiKey).toBe("secret");
   },
 );
 
@@ -262,7 +257,7 @@ it.skipIf(process.platform === "win32")(
     await rename(file, saved);
     await symlink(saved, file);
     const decrypt = vi.spyOn(f.encryption, "decryptString");
-    expect(f.open().get().webSearch.credentialsLocked).toBe(true);
+    expect(() => f.open().getProviderCredentials("saved")).toThrow("尚未解锁");
     expect(decrypt).not.toHaveBeenCalled();
     expect(() => original.saveProvider({ ...provider, name: "Changed" })).toThrow();
     expect(lstatSync(file).isSymbolicLink()).toBe(true);
@@ -323,7 +318,6 @@ it.each(["credential access", "credential removal", "database commit"])(
     const f = await fixture();
     const store = f.open();
     store.saveProvider(provider);
-    store.saveWebSearch({ provider: "deepseek", apiKey: "web-secret", enabled: true });
     const previous = store.get();
     const data = f.state.getSetting("app");
     const path = join(f.dir, "credentials.enc");
@@ -363,7 +357,6 @@ it.each(["credential access", "credential removal", "database commit"])(
     const reopened = f.open();
     expect(reopened.get()).toEqual(previous);
     expect(reopened.snapshot("saved").apiKey).toBe("secret");
-    expect(reopened.getWebSearchApiKey()).toBe("web-secret");
   },
 );
 it("does not close an injected shared database", async () => {

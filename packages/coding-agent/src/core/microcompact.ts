@@ -11,8 +11,6 @@ export const DEFAULT_MICROCOMPACT_COMPACTABLE_TOOLS = [
   "Bash",
   "Grep",
   "Glob",
-  "WebFetch",
-  "WebSearch",
   "Edit",
   "Write",
   "ApplyPatch",

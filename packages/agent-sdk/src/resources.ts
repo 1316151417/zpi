@@ -1,6 +1,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  discoverInstructions,
   type LoadedSkill,
   parseMarkdownFrontmatter,
   type ResourceLoader,
@@ -69,18 +70,11 @@ export class SdkResources implements ResourceLoader {
         ? [{ path: join(this.cwd, ".claude"), source: "project" as const }]
         : []),
     ];
-    const files = [
-      ...roots.map((root) => join(root.path, "CLAUDE.md")),
-      ...(sources.includes("project") ? [join(this.cwd, "CLAUDE.md"), join(this.cwd, "AGENTS.md")] : []),
-      ...(sources.includes("local") ? [join(this.cwd, "CLAUDE.local.md")] : []),
-    ];
-    for (const path of files) {
-      const value = await boundedText(path);
-      if (value !== undefined)
-        this.instructions.push(
-          `<project_instructions path=${JSON.stringify(path)}>\n${value}\n</project_instructions>`,
-        );
-    }
+    const { instructions } = await discoverInstructions(
+      sources.includes("user") ? sdkHome(this.options) : undefined,
+      sources.includes("project") ? this.cwd : undefined,
+    );
+    this.instructions = instructions;
     for (const root of roots) {
       const directory = join(root.path, "skills");
       const entries = await readdir(directory, { withFileTypes: true }).catch(

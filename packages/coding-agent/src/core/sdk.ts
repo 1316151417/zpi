@@ -258,7 +258,6 @@ export async function createAgentSession(
     },
     options.modelPerformanceTotals,
     {
-      commands: assembly.commands,
       hooks: [...assembly.hooks, ...(options.hooks ?? [])],
       beforeModelRequest: options.beforeModelRequest,
       modelRequestOptions: options.modelRequestOptions,

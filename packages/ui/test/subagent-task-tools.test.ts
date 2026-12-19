@@ -136,8 +136,6 @@ test.each([
   ["read", "正在读取"],
   ["write", "正在写入"],
   ["edit", "正在编辑"],
-  ["web_search", "正在搜索"],
-  ["web_fetch", "正在读取"],
   ["custom_tool", "正在运行"],
 ])("Agent activity summaries display %s as %s and preserve command text", (name, label) => {
   const detail = "bash script.sh · read file.ts";

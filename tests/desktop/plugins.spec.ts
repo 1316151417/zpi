@@ -7,7 +7,7 @@ import { runCleanup } from "../helpers/cleanup.ts";
 import { launchDesktop } from "../helpers/desktop.ts";
 import { expect, test } from "../helpers/test.ts";
 
-test("plugin settings manage init while existing sessions retain frozen commands", async () => {
+test("plugin settings list only switchable capabilities", async () => {
   const dir = await mkdtemp(join(tmpdir(), "zpi-plugins-"));
   const server = await fakeServer((_, response) => {
     send(response, chunk({ content: "ready" }));
@@ -17,15 +17,6 @@ test("plugin settings manage init while existing sessions retain frozen commands
   try {
     app = await launchDesktop({ dir, url: server.url });
     const page = await app.firstWindow();
-    await page.getByLabel("消息", { exact: true }).fill("freeze plugin configuration");
-    await page.getByLabel("发送", { exact: true }).click();
-    await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
-    const oldId = await page.evaluate(async () => {
-      const result = await window.zpi.listRecentSessions();
-      if (!result.ok) throw new Error(result.error.message);
-      return result.value.find((session) => !session.draft)?.id;
-    });
-    expect(oldId).toBeTruthy();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "插件", exact: true }).click();
     await expect(page.locator(".capability-settings .settings-row strong")).toHaveText([
@@ -34,31 +25,15 @@ test("plugin settings manage init while existing sessions retain frozen commands
       "文件链接格式",
       "文件内容复用",
       "主动推进",
-      "项目初始化",
       "向用户提问",
-      "联网搜索",
       "子智能体协作",
       "后台命令",
       "会话标题",
       "任务通知",
     ]);
-    await page.getByRole("checkbox", { name: "项目初始化", exact: true }).uncheck();
-    await expect(page.getByRole("checkbox", { name: "项目初始化", exact: true })).toBeEnabled();
-    const commands = await page.evaluate(async (id) => {
-      const old = await window.zpi.listCommands(id);
-      const current = await window.zpi.listCommands();
-      if (!old.ok || !current.ok) throw new Error("Command catalog failed");
-      return { old: old.value.map((c) => c.name), current: current.value.map((c) => c.name) };
-    }, oldId);
-    expect(commands.old).toContain("init");
-    expect(commands.current).not.toContain("init");
     await expect(page.getByRole("checkbox", { name: "向用户提问", exact: true })).toBeChecked();
     await expect(page.getByRole("checkbox", { name: "后台命令", exact: true })).toBeChecked();
     await expect(page.getByRole("button", { name: "扩展能力", exact: true })).toHaveCount(0);
-    await page.reload();
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
-    await expect(page.getByRole("checkbox", { name: "项目初始化", exact: true })).not.toBeChecked();
   } finally {
     await runCleanup([
       () => rm(dir, { recursive: true, force: true }),
@@ -114,7 +89,6 @@ for (const colorScheme of ["light", "dark"] as const) {
     const dir = await mkdtemp(join(tmpdir(), "zpi-plugin-toolbar-"));
     const source = join(dir, "sample-plugin");
     await mkdir(join(source, ".claude-plugin"), { recursive: true });
-    await mkdir(join(source, "commands"));
     await mkdir(join(source, "skills", "guide"), { recursive: true });
     await writeFile(
       join(source, "skills", "guide", "SKILL.md"),
@@ -124,7 +98,6 @@ for (const colorScheme of ["light", "dark"] as const) {
       join(source, ".claude-plugin", "plugin.json"),
       JSON.stringify({ name: "sample-plugin", version: "1.0.0", description: "本地插件示例" }),
     );
-    await writeFile(join(source, "commands", "hello.md"), "Say hello to $ARGUMENTS.");
     let app: ElectronApplication | undefined;
     try {
       app = await launchDesktop({ dir, url: "" });
@@ -184,10 +157,6 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(installed.locator(".plugin-empty")).toHaveCount(0);
       await installed.getByRole("button", { name: "刷新插件", exact: true }).click();
       await expect(installed.getByRole("checkbox", { name: "sample-plugin", exact: true })).toBeChecked();
-      const commands = await page.evaluate(() => window.zpi.listCommands());
-      expect(commands.ok && commands.value.some((command) => command.name === "sample-plugin:hello")).toBe(
-        true,
-      );
       const skillsTab = page.getByRole("button", { name: "技能", exact: true });
       const local = page.getByRole("region", { name: "sample-plugin插件技能" });
       await skillsTab.click();

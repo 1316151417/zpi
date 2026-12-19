@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, realpath, rmdir } from "node:fs/promises";
+import { constants, copyFile, lstat, mkdir, realpath, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -57,6 +57,40 @@ export async function resolveWorktreeBase(cwd: string, ref: string): Promise<str
     throw new Error("configuration: 起始分支不存在或没有可用提交，请重新选择");
   }
 }
+async function inheritIgnoredOverrides(repository: string, checkout: string) {
+  const files = await gitOutput(repository, [
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ":(glob)**/AGENTS.override.md",
+  ]);
+  overrides: for (const file of files.split("\0")) {
+    const parts = file.split("/");
+    if (parts.pop() !== "AGENTS.override.md" || parts.includes(".codex")) continue;
+    const source = join(repository, file);
+    if (!(await lstat(source)).isFile()) continue;
+    // A different base branch may have checked out a symlink in place of a directory.
+    let parent = checkout;
+    for (const part of parts) {
+      parent = join(parent, part);
+      try {
+        await mkdir(parent);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (!(await lstat(parent)).isDirectory()) continue overrides;
+      }
+    }
+    try {
+      await copyFile(source, join(parent, "AGENTS.override.md"), constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+}
+
 export async function createWorktree(
   sourceCwd: string,
   root = join(homedir(), ".zpi", "worktree"),
@@ -83,6 +117,13 @@ export async function createWorktree(
     onProgress?.(`正在创建工作树 · ${id}…`);
     try {
       await git(repository, ["worktree", "add", "--detach", path, head]);
+      try {
+        await inheritIgnoredOverrides(repository, path);
+      } catch (error) {
+        // Git refuses removal if the new checkout has acquired local changes.
+        await git(repository, ["worktree", "remove", "--", path]);
+        throw error;
+      }
     } catch (error) {
       // Only remove our empty reservation; Git may have left a partial checkout.
       await rmdir(directory).catch(() => {});
@@ -404,6 +445,7 @@ export async function restoreWorktree(
     (await worktreeBranch(location.path)) !== branch
   )
     throw new Error("storage: 工作树恢复期间提交或分支已变化");
+  await inheritIgnoredOverrides(location.repository, location.path);
   await deleteArchiveRef(location.repository, location.archiveRef, head);
 }
 

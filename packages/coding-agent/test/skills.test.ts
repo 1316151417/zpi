@@ -126,9 +126,10 @@ it("instructions are ordered, skills are metadata-only, project overrides user, 
   const loader = new FileResourceLoader({ projectDir: f.cwd, homeDir });
   await loader.reload();
   const prompt = loader.getInstructions().join("\n");
-  expect(prompt.indexOf("SHARED USER RULE")).toBeLessThan(prompt.indexOf("ZPI USER RULE"));
-  expect(prompt.indexOf("ZPI USER RULE")).toBeLessThan(prompt.indexOf("PROJECT RULE"));
-  expect(prompt.indexOf("PROJECT RULE")).toBeLessThan(prompt.indexOf("ZPI PROJECT RULE"));
+  expect(prompt).toContain("ZPI USER RULE");
+  expect(prompt).toContain("ZPI PROJECT RULE");
+  expect(prompt).not.toContain("SHARED USER RULE");
+  expect(prompt).not.toContain("\nPROJECT RULE\n");
   expect(prompt).not.toContain("ANCESTOR RULE");
   expect(prompt).toContain("Project review");
   expect(prompt).not.toContain("SECRET BODY");

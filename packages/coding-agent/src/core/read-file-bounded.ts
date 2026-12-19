@@ -5,7 +5,7 @@ import { lstat, open } from "node:fs/promises";
 export async function readFileBounded(
   path: string,
   maxBytes: number,
-  options?: { noFollow?: boolean },
+  options?: { noFollow?: boolean; truncate?: boolean },
 ): Promise<Buffer> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes >= Number.MAX_SAFE_INTEGER)
     throw new Error("Invalid file byte limit");
@@ -18,18 +18,20 @@ export async function readFileBounded(
     // Reject known oversized inputs before allocating or reading their contents. The loop also guards growth.
     const info = await file.stat();
     if (!info.isFile()) throw new Error("Expected a regular file");
-    if (info.size > maxBytes) throw new Error(`File exceeds the ${maxBytes} byte size limit`);
+    if (!options?.truncate && info.size > maxBytes)
+      throw new Error(`File exceeds the ${maxBytes} byte size limit`);
+    const limit = options?.truncate ? maxBytes : maxBytes + 1;
     const chunks: Buffer[] = [];
     let length = 0;
-    while (length <= maxBytes) {
-      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - length));
+    while (length < limit) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, limit - length));
       const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
       if (!bytesRead) return Buffer.concat(chunks, length);
       length += bytesRead;
       if (length > maxBytes) throw new Error(`File exceeds the ${maxBytes} byte size limit`);
       chunks.push(chunk.subarray(0, bytesRead));
     }
-    throw new Error("File byte limit exceeded");
+    return Buffer.concat(chunks, length);
   } finally {
     await file.close();
   }

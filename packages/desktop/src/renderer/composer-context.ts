@@ -10,8 +10,6 @@ export const inputContext: ComposerContext = {
       failed: change.failed,
     })),
   readImage: readMarkdownImage,
-  readWebSourceIcon: async (sessionId, runId, sourceUrl) =>
-    unwrap(await window.zpi.readWebSourceIcon(sessionId, runId, sourceUrl)).dataUrl,
   downloadImage: (src) => window.zpi.downloadImage(src).then(unwrap),
   searchFiles: (id, q) => window.zpi.searchFiles(id, q).then(unwrap),
   listSessionMentions: (id) => window.zpi.listSessionMentions(id).then(unwrap),

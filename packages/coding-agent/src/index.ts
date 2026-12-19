@@ -46,7 +46,7 @@ export {
   parseSessionTranscript,
 } from "./core/record-validation.ts";
 export type { DiscoveredSkill, LoadedSkill, SkillList, SkillMetadata } from "./core/resources.ts";
-export { FileResourceLoader, loadSkillFile, SkillCatalog } from "./core/resources.ts";
+export { discoverInstructions, FileResourceLoader, loadSkillFile, SkillCatalog } from "./core/resources.ts";
 export type { CreateAgentSessionOptions, CreateAgentSessionResult } from "./core/sdk.ts";
 export { createAgentSession } from "./core/sdk.ts";
 export type { SessionContext, SessionEntry, SessionHeader } from "./core/session-manager.ts";
@@ -122,7 +122,6 @@ export { isUserGuide } from "./core/user-guidance.ts";
 export type { SessionContributions } from "./plugins/assembly.ts";
 export {
   assembleSession,
-  expandPluginCommand,
   pluginSnapshotData,
   snapshotPlugins,
   validatePluginSnapshot,
@@ -138,7 +137,6 @@ export type {
 export { HookRunner, hookEvents } from "./plugins/hooks.ts";
 export { withPluginResources } from "./plugins/resources.ts";
 export type {
-  PluginCommand,
   PluginMetadata,
   PluginSkill,
   PluginSnapshot,

@@ -42,10 +42,6 @@ The delegation instructions in `packages/builtin-plugins/src/collaboration/promp
 
 The image budgets, compression candidate sequence and WebP passthrough in `packages/coding-agent/src/core/tools/pi/utils`, request media projection and compact error predicates in `packages/ai/src/utils`, cache breakpoints and text-only microcompact follow ZCode commit `aac4755666d09fdcd70272fcf063c077a639015f`, `apps/zcode-cli/packages/{contracts/src/tools/read.ts,adapters/src/image,core/src/runtime/helpers/media-budget.ts,core/src/compact/microcompact.ts}`. Adapted to ZPI's transcript and provider interfaces under the Apache-2.0 license reproduced below. Historical media selection deliberately uses `break` instead of the upstream `continue`. Image processing uses Sharp with the existing guarded BMP decoder; compression candidate order and budgets are retained, but encoded bytes may differ from the upstream encoders. Read's WebP passthrough intentionally performs budget checks without decoding.
 
-# ZCode custom commands
-
-Custom-command settings, forms, explicit import dialog, slash grouping/search/keyboard/chips and template expansion in `packages/desktop/src/{main,renderer,shared}/*command*`, `packages/ui/src/components/{Conversation,MentionEditor,Reference,command-suggestions}.tsx/ts` and related styles adapt ZCode commit `aac4755666d09fdcd70272fcf063c077a639015f`: `packages/ui/src/settings/{CommandsSection,CommandCard,CommandForm,ExternalAgentImportDialog,SettingsResourceHeaderActions,SettingsResourceGroup}.tsx`, `SlashCommandPlugin.tsx`, `slashCommandPanelSections.tsx`, `mentions/components/MentionPanel.tsx`, `lib/{promptInputTriggers,slashApplyMentionPayload}.ts`, `packages/services/src/{commands,settings-sync}` and `apps/zcode-cli/packages/{bootstrap,contracts}/src/custom-command*`. Modified for ZPI's existing local IPC, user/project `.zpi/commands` roots, session ownership, enabled skill loader and Bash process backend. Explicitly registered import links preserve source-edit semantics with a displayed source confirmation; atomic publication, path validation, bounded scans and conflict checks harden the reference behavior. Apache-2.0 and the existing Lucide licenses reproduced below apply. No new artwork or dependency is bundled.
-
 # ZCode file and change previews
 
 Single-file change-summary preview scoping and tab source identity in `FileDiffPane.tsx` and `pane-store.ts` follow ZCode commit `aac4755666d09fdcd70272fcf063c077a639015f`, `MessageChangeSummaryPanel.tsx`, `messageChangeSummaryPreview.ts`, `previewPaneContent.tsx`, and `lib/workspaceSidePane.ts`. Adapted to ZPI's session/run/tool-operation identities and existing aggregate changes entry point; existing preview layout, Lucide icons and Material assets are reused. Apache-2.0 applies.
@@ -1176,16 +1172,6 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-
-# Source icon regression fixture provenance
-
-# DeepSeek source-icon regression fixtures
-
-These small public icons reproduce the user-reported missing source icons. Downloaded anonymously on 2026-10-17 from the exact `site_icon` URLs shown in the supplied screenshot; every request returned HTTP 200 without redirects. No DeepSeek API or credential was used.
-
-`sources.json` records the original URL, actual Content-Type, byte length and SHA-256. The first four are rejected by the former MIME/format gate; the JPEG was already shown correctly. Two additional screenshot samples cover a multi-frame ICO and WebP served as binary/octet-stream. Tests replay these response bytes through mock transport and the real bounded decoder, with no live requests.
-
-The logos and marks belong to their respective publishers. These files are regression test inputs only, not application UI assets.
 
 The default SQLite session store adapts ZCode commit a4b4445141eb7d3b3e99eada9292775383bfc44e,
 apps/zcode-cli/packages/adapters/src/storage/session-store and packages/shared/src/sqlite-migrations.

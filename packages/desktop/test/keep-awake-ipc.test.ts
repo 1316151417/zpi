@@ -1,7 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { Result } from "../src/shared/bridge.ts";
-import { methods } from "../src/shared/bridge.ts";
 
 type CallHandler = (event: unknown, method: unknown, args: unknown) => Promise<Result<unknown>>;
 const fake = vi.hoisted(() => {
@@ -18,7 +17,7 @@ const fake = vi.hoisted(() => {
     blocker: { start: vi.fn(() => 17), stop: vi.fn() },
     handle: vi.fn(),
     fetch: vi.fn(() => {
-      throw new Error("Network is forbidden in credential reveal tests");
+      throw new Error("Unexpected network request");
     }),
     writeError: vi.fn(),
     loadRenderer: vi.fn(),
@@ -28,7 +27,6 @@ const fake = vi.hoisted(() => {
         shortcuts: { enabled: false },
         providers: [],
       })),
-      getWebSearchCredentials: vi.fn(),
       getProviderCredentials: vi.fn(),
     },
   };
@@ -71,7 +69,6 @@ vi.mock("../src/main/storage.ts", () => ({
   SettingsStore: class {
     get = fake.settings.get;
     updatePreferences = fake.settings.get;
-    getWebSearchCredentials = fake.settings.getWebSearchCredentials;
     getProviderCredentials = fake.settings.getProviderCredentials;
   },
 }));
@@ -102,7 +99,6 @@ vi.mock("../src/main/chatgpt-auth.ts", () => ({ ChatGPTAuth: class {} }));
 vi.mock("../src/main/pane-services.ts", () => ({ PaneServices: class {} }));
 vi.mock("../src/main/preview-pdf-export.ts", () => ({ PreviewPdfExporter: class {}, previewPdfOptions: {} }));
 vi.mock("../src/main/task-notifications.ts", () => ({ TaskNotifications: class {} }));
-vi.mock("../src/main/web-source-icons.ts", () => ({ WebSourceIcons: class {} }));
 vi.mock("../src/main/shortcut-modifier.ts", () => ({
   ShortcutModifier: class {
     observe() {}
@@ -146,79 +142,6 @@ afterAll(() => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
-  fake.settings.getWebSearchCredentials.mockReset();
-});
-
-test.each(["web-ipc-fake-key", ""])(
-  "returns only explicit saved credentials without side effects: %s",
-  async (apiKey) => {
-    fake.settings.getWebSearchCredentials.mockReturnValueOnce({ apiKey });
-    await expect(call(authorized, "getWebSearchCredentials", [])).resolves.toEqual({
-      ok: true,
-      value: { apiKey },
-    });
-    expect(fake.settings.getWebSearchCredentials).toHaveBeenCalledExactlyOnceWith();
-    expect(fake.settings.getProviderCredentials).not.toHaveBeenCalled();
-    expect(fake.settings.get).not.toHaveBeenCalled();
-    expect(fake.window.webContents.send).not.toHaveBeenCalled();
-    expect(fake.writeError).not.toHaveBeenCalled();
-    expect(fake.fetch).not.toHaveBeenCalled();
-  },
-);
-
-test.each([
-  { sender: {}, senderFrame: fake.window.webContents.mainFrame },
-  { sender: fake.window.webContents, senderFrame: {} },
-  { sender: fake.window.webContents, senderFrame: null },
-])("rejects non-owner windows and child frames before accessing credentials", async (event) => {
-  await expect(call(event, "getWebSearchCredentials", [])).resolves.toEqual({
-    ok: false,
-    error: { code: "invalid_input", message: "invalid_input: 未授权的 IPC sender" },
-  });
-  expect(fake.settings.getWebSearchCredentials).not.toHaveBeenCalled();
-  expect(fake.fetch).not.toHaveBeenCalled();
-});
-
-test.each([
-  { args: ["unexpected-fake-key"], message: "invalid_input: 参数数量无效" },
-  { args: [{ apiKey: "unexpected-fake-key" }], message: "invalid_input: 参数数量无效" },
-  { args: null, message: "invalid_input: 未知 IPC 方法" },
-])("rejects arguments without logging their contents: %j", async ({ args, message }) => {
-  await expect(call(authorized, "getWebSearchCredentials", args)).resolves.toEqual({
-    ok: false,
-    error: { code: "invalid_input", message },
-  });
-  expect(fake.settings.getWebSearchCredentials).not.toHaveBeenCalled();
-  expect(JSON.stringify(fake.writeError.mock.calls)).not.toContain("unexpected-fake-key");
-  expect(fake.writeError.mock.calls.map((args) => args.map(String).join(" ")).join(" ")).not.toContain(
-    "unexpected-fake-key",
-  );
-  expect(fake.fetch).not.toHaveBeenCalled();
-});
-
-test("keeps the execution credential getter outside the public IPC allowlist", async () => {
-  expect(methods).not.toContain("getWebSearchApiKey");
-  await expect(call(authorized, "getWebSearchApiKey", [])).resolves.toEqual({
-    ok: false,
-    error: { code: "invalid_input", message: "invalid_input: 未知 IPC 方法" },
-  });
-  expect(fake.settings.getWebSearchCredentials).not.toHaveBeenCalled();
-});
-
-test("returns a controlled locked error without credentials, broadcasts or network access", async () => {
-  const message = "configuration: 保存的联网搜索凭据尚未解锁";
-  fake.settings.getWebSearchCredentials.mockImplementationOnce(() => {
-    throw new Error(message);
-  });
-  await expect(call(authorized, "getWebSearchCredentials", [])).resolves.toEqual({
-    ok: false,
-    error: { code: "configuration", message },
-  });
-  expect(fake.writeError).toHaveBeenCalledExactlyOnceWith("ipc", new Error(message), {
-    method: "getWebSearchCredentials",
-  });
-  expect(fake.window.webContents.send).not.toHaveBeenCalled();
-  expect(fake.fetch).not.toHaveBeenCalled();
 });
 
 test("the keep-awake setting acquires one desktop blocker and releases it when switched off", async () => {

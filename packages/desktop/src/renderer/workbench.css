@@ -1151,7 +1151,7 @@
   max-width: 896px;
   padding: 0 32px 40px;
 }
-.settings-content:has(.command-form, .hook-form) {
+.settings-content:has(.hook-form) {
   padding-top: 32px;
 }
 .settings-content h1 {
@@ -1263,15 +1263,15 @@
   background: var(--color-on-primary);
   transition: transform 150ms;
 }
-:where(.plugin-settings, .command-row, .skill-resource-row) .settings-switch {
+:where(.plugin-settings, .skill-resource-row) .settings-switch {
   width: 36px;
   height: 22px;
 }
-:where(.plugin-settings, .command-row, .skill-resource-row) .settings-switch > span {
+:where(.plugin-settings, .skill-resource-row) .settings-switch > span {
   border-radius: var(--radius-panel);
   background: var(--color-border);
 }
-:where(.plugin-settings, .command-row, .skill-resource-row) .settings-switch > span::after {
+:where(.plugin-settings, .skill-resource-row) .settings-switch > span::after {
   width: 18px;
   height: 18px;
   margin: 2px;
@@ -5094,7 +5094,6 @@
   white-space: nowrap;
 }
 .shortcut-settings > .settings-page-heading,
-.web-search-settings .settings-page-heading,
 .subagent-settings > .settings-page-heading {
   margin-bottom: 0;
 }

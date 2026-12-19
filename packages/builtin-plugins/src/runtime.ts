@@ -15,7 +15,7 @@ import { CollaborationInbox } from "./collaboration/inbox.ts";
 import { SubagentProfiles } from "./collaboration/profiles.ts";
 import { SubagentPlugin } from "./collaboration/runtime.ts";
 import { type SubagentProfile, type SubagentSummary, summarizeSubagent } from "./collaboration/types.ts";
-import { desktopPluginIds, enabledBuiltinPlugins } from "./index.ts";
+import { enabledBuiltinPlugins } from "./index.ts";
 import { NotificationsPlugin } from "./notifications.ts";
 import type {
   BuiltinPluginPorts,
@@ -28,7 +28,6 @@ import { UserQuestions } from "./questions.ts";
 import { SdkTaskControl } from "./tasks/sdk-control.ts";
 import { TitlePolicy } from "./title/policy.ts";
 import type { BackgroundTask, SubagentTask } from "./types.ts";
-import { WebTools } from "./web/tools.ts";
 
 export { InputPreemption } from "./collaboration/runtime.ts";
 export type { BuiltinPluginPorts, PluginConfiguration, PluginRun } from "./ports.ts";
@@ -54,7 +53,6 @@ export class BuiltinPluginRuntime {
   private readonly parentInstructions = new Map<string, string[]>();
   private readonly childHandoffs = new WeakMap<SubagentTask, Continuation>();
   private readonly childStarts = new Map<string, Promise<void>>();
-  private readonly web: WebTools;
   private readonly ports: BuiltinPluginPorts;
 
   constructor(ports: BuiltinPluginPorts) {
@@ -72,7 +70,6 @@ export class BuiltinPluginRuntime {
     this.questions = new UserQuestions((id, question) =>
       ports.publish(id, "questions", { type: "question_changed", question }),
     );
-    this.web = new WebTools({ getApiKey: () => ports.credentials("webSearch"), requestFetch: ports.fetch });
     this.inbox = new CollaborationInbox(ports, (id) => !!this.collaboration.taskForChild(id));
     const loadedTasks = new Set<string>();
     const loadedBackground = new Set<string>();
@@ -196,14 +193,7 @@ export class BuiltinPluginRuntime {
   }
 
   snapshots(settings: Parameters<typeof enabledBuiltinPlugins>[0]): PluginSnapshot[] {
-    return enabledBuiltinPlugins(settings).filter((plugin) => {
-      if (plugin.id !== desktopPluginIds.web) return true;
-      try {
-        return !!this.ports.credentials("webSearch");
-      } catch {
-        return false;
-      }
-    });
+    return enabledBuiltinPlugins(settings);
   }
   validate(snapshots: readonly PluginSnapshot[], external?: (snapshot: PluginSnapshot) => void): void {
     validateBuiltinPluginSnapshots(snapshots, external);
@@ -244,7 +234,6 @@ export class BuiltinPluginRuntime {
       },
       notifications: this.notifications,
       questionTool: (id) => (context.preview ? this.questions.tool(id) : this.questionTool(id)),
-      webTools: () => this.web.tools(),
       background: this.background,
       collaboration: {
         tools: (id) => this.collaboration.tools(id, external.agents),
@@ -505,7 +494,7 @@ export class BuiltinPluginRuntime {
     if (this.ports.sessions.active(id)) await this.ports.sessions.stop(id);
     if (child) await this.background.stopAll(id);
   }
-  async commandSubagents(id: string, imported: () => SubagentProfile[]) {
+  async suggestedSubagents(id: string, imported: () => SubagentProfile[]) {
     const config = this.ports.sessions.configuration(id);
     if (!collaborationEnabled(config.plugins) || config.subagentProfile) return [];
     return (await this.collaboration.currentProfiles(id, imported())).filter((agent) => agent.enabled);
@@ -541,7 +530,7 @@ export class BuiltinPluginRuntime {
     imported: () => SubagentProfile[],
   ): Promise<string> {
     if (
-      !(await this.commandSubagents(id, imported)).some(
+      !(await this.suggestedSubagents(id, imported)).some(
         (agent) => agent.name.toLowerCase() === request.agent.toLowerCase(),
       )
     )

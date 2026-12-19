@@ -4,14 +4,7 @@ import { builtinPlugins } from "@zpi-dev/builtin-plugins";
 import { Type } from "typebox";
 import { expect, test } from "vitest";
 import { chunk, done, send } from "../../../tests/fake-server.ts";
-import {
-  assembleSession,
-  type HookExecution,
-  type HookInput,
-  listCommands,
-  parseInput,
-  type SessionPlugin,
-} from "../src/index.ts";
+import { assembleSession, type HookExecution, type HookInput, type SessionPlugin } from "../src/index.ts";
 import { fixture } from "./helpers/resource-fixture.ts";
 
 const answer: Parameters<typeof fixture>[0] = (_, response) => {
@@ -44,7 +37,12 @@ const plugin = (extra: Partial<SessionPlugin>): SessionPlugin => ({
   ...extra,
 });
 
-test("assembly lists plugin commands and instructions without executing hooks and rejects conflicts", () => {
+test("a plugin cannot register or replace slash commands", () => {
+  const extension = { ...plugin({}), commands: [{ name: "init", description: "", prompt: "override" }] };
+  expect(() => assembleSession({ builtinTools: [], plugins: [extension] })).toThrow(/commands/);
+});
+
+test("assembly lists plugin instructions without executing hooks and rejects conflicts", () => {
   let calls = 0;
   const assembly = assembleSession({
     builtinTools: [],
@@ -64,24 +62,9 @@ test("assembly lists plugin commands and instructions without executing hooks an
   });
   expect(calls).toBe(0);
   expect(Object.values(assembly.getContextSections()).join("\n")).toContain("Before the first tool call");
-  expect(listCommands(assembly.commands).map((command) => command.name)).toEqual(["init", "compact"]);
-  expect(listCommands().map((command) => command.name)).toEqual(["compact"]);
-  expect(parseInput("/init")).toEqual({ kind: "prompt", text: "/init" });
   expect(() => assembleSession({ builtinTools: [], plugins: [plugin({}), plugin({})] })).toThrow(
     "Duplicate plugin",
   );
-  expect(() =>
-    assembleSession({
-      builtinTools: [],
-      plugins: [plugin({ commands: [{ name: "compact", description: "", prompt: "" }] })],
-    }),
-  ).toThrow("Invalid plugin command");
-  expect(() =>
-    assembleSession({
-      builtinTools: [],
-      plugins: [plugin({ commands: [{ name: "init", description: "", prompt: "" }] }), ...builtinPlugins],
-    }),
-  ).toThrow("Duplicate plugin command");
 });
 
 test("SDK hooks enrich context, replace tool input in order, and preserve a successful mutation after post hook failure", async () => {

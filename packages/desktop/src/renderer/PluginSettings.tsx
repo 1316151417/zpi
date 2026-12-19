@@ -127,7 +127,7 @@ export function PluginSettings() {
             ) : (
               <>
                 <strong>尚未安装插件</strong>
-                <p>从本地文件夹添加，复用命令、技能和自动化能力。</p>
+                <p>从本地文件夹添加，复用技能、子智能体和钩子。</p>
                 <button
                   type="button"
                   className="primary plugin-add"

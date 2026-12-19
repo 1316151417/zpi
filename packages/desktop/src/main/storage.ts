@@ -53,7 +53,6 @@ import type {
   ProviderInput,
   ProviderRecord,
   PublicSettings,
-  WebSearchSettingsInput,
 } from "../shared/bridge.ts";
 import {
   defaultPreferences,
@@ -64,7 +63,6 @@ import {
   toThinking,
   uiFontSizeLimits,
 } from "../shared/config.ts";
-import { normalizeWebSearchApiKey } from "../shared/plugins.ts";
 import {
   defaultShortcuts,
   normalizeShortcuts,
@@ -112,7 +110,6 @@ export interface SettingsData {
   autoArchive?: AutoArchiveSettings;
   shortcuts: ShortcutSettings;
   plugins: PublicSettings["plugins"];
-  webSearchEnabled: boolean;
   version: 5;
   templates: PromptTemplate[];
   selectedTemplateId: string;
@@ -153,7 +150,6 @@ export class SettingsStore {
     autoArchive: structuredClone(defaultAutoArchiveSettings),
     shortcuts: defaultShortcuts(process.platform),
     plugins: structuredClone(defaultPluginSettings),
-    webSearchEnabled: false,
     version: 5,
     templates: [],
     selectedTemplateId: "pi",
@@ -163,7 +159,6 @@ export class SettingsStore {
     interface: structuredClone(defaultStoredPreferences),
   };
   private credentials: Record<string, Credentials> = {};
-  private webApiKey = "";
   private refreshes = new Map<string, Promise<string>>();
   private persisted = false;
   private unreadCredentials = false;
@@ -230,11 +225,6 @@ export class SettingsStore {
               ...(isChatGPTCredential(value.chatgpt) ? { chatgpt: value.chatgpt } : {}),
             };
         }
-        if (raw.webSearch !== undefined) {
-          if (!isJsonObject(raw.webSearch) || typeof raw.webSearch.apiKey !== "string")
-            throw new Error("storage: Invalid web search credentials");
-          this.webApiKey = raw.webSearch.apiKey;
-        }
         this.persisted = true;
       }
     } catch (error) {
@@ -289,14 +279,6 @@ export class SettingsStore {
   get(): PublicSettings {
     return {
       autoArchive: structuredClone(this.data.autoArchive ?? defaultAutoArchiveSettings),
-      webSearch: {
-        provider: "deepseek",
-        enabled: this.data.webSearchEnabled,
-        hasApiKey: Boolean(normalizeWebSearchApiKey(this.webApiKey)),
-        apiKeyLength: this.unreadCredentials ? 0 : this.webApiKey.length,
-        credentialsPersisted: this.persisted,
-        credentialsLocked: this.unreadCredentials,
-      },
       shortcuts: structuredClone(this.data.shortcuts),
       plugins: structuredClone(this.data.plugins),
       providers: this.data.providers.map((p) => ({
@@ -321,38 +303,6 @@ export class SettingsStore {
       credentialsPersisted: this.persisted,
       disabledSkillPaths: [...this.data.disabledSkillPaths],
     };
-  }
-  // Main-process only. Web tools never use a chat provider's credentials or environment keys.
-  getWebSearchApiKey(): string {
-    if (this.unreadCredentials) throw new Error("configuration: 保存的联网搜索凭据尚未解锁");
-    if (!this.data.webSearchEnabled) throw new Error("configuration: DeepSeek 联网搜索服务已停用");
-    return normalizeWebSearchApiKey(this.webApiKey) ?? "";
-  }
-  // Explicit settings reveal may read a saved key even when the service is disabled.
-  getWebSearchCredentials(): { apiKey: string } {
-    if (this.unreadCredentials) throw new Error("configuration: 保存的联网搜索凭据尚未解锁");
-    return { apiKey: this.webApiKey };
-  }
-  saveWebSearch(input: WebSearchSettingsInput): PublicSettings {
-    if (!isJsonObject(input)) throw new Error("invalid_input: 联网搜索配置必须为对象");
-    assertSupportedOptions(input, ["provider", "apiKey", "enabled"], "web search settings");
-    if (input.provider !== "deepseek") throw new Error("invalid_input: 不支持的联网搜索提供商");
-    if (input.enabled !== undefined && typeof input.enabled !== "boolean")
-      throw new Error("invalid_input: 联网搜索服务状态无效");
-    const webApiKey = normalizeWebSearchApiKey(input.apiKey === undefined ? this.webApiKey : input.apiKey);
-    if (webApiKey === undefined && (input.apiKey !== undefined || input.enabled === true))
-      throw new Error("invalid_input: 联网搜索 API key 无效");
-    if (input.enabled === true) {
-      if (this.unreadCredentials) throw new Error("configuration: 保存的联网搜索凭据尚未解锁");
-      if (!webApiKey) throw new Error("configuration: 请先配置 DeepSeek 联网搜索 API Key");
-    }
-    const data = {
-      ...this.data,
-      ...(input.enabled !== undefined ? { webSearchEnabled: input.enabled } : {}),
-    };
-    if (input.apiKey === undefined) return this.savePublic(data);
-    this.persist(data, this.credentials, webApiKey);
-    return this.get();
   }
   getModel(selection: ModelSelection): Model | undefined {
     const p = this.data.providers.find((p) => p.id === selection.provider),
@@ -632,30 +582,18 @@ export class SettingsStore {
     this.data = data;
     return this.get();
   }
-  private persist(
-    data: SettingsData,
-    credentials: Record<string, Credentials>,
-    webApiKey = this.webApiKey,
-  ): void {
+  private persist(data: SettingsData, credentials: Record<string, Credentials>): void {
     this.validateData(data);
     if (this.unreadCredentials) throw new Error("configuration: 保存的凭据尚未解锁");
     const encrypted = this.encryption.isEncryptionAvailable();
-    this.writeConfiguration(data, encrypted ? credentials : undefined, webApiKey);
+    this.writeConfiguration(data, encrypted ? credentials : undefined);
     this.data = data;
     this.credentials = credentials;
-    this.webApiKey = webApiKey;
     this.persisted = encrypted;
   }
-  private writeConfiguration(
-    data: SettingsData,
-    credentials?: Record<string, Credentials>,
-    webApiKey = this.webApiKey,
-  ): void {
+  private writeConfiguration(data: SettingsData, credentials?: Record<string, Credentials>): void {
     const encrypted =
-      credentials &&
-      this.encryption.encryptString(
-        JSON.stringify({ version: 4, providers: credentials, webSearch: { apiKey: webApiKey } }),
-      );
+      credentials && this.encryption.encryptString(JSON.stringify({ version: 4, providers: credentials }));
     const creds = join(this.dir, "credentials.enc");
     const previous = readSettingsFile(creds);
     const replace = (bytes: Buffer | undefined) => {
@@ -692,7 +630,6 @@ export class SettingsStore {
         "selectedTemplateId",
         "disabledSkillPaths",
         "plugins",
-        "webSearchEnabled",
         "shortcuts",
         "autoArchive",
       ],
@@ -703,8 +640,6 @@ export class SettingsStore {
     const shortcutError = validateShortcuts(data.shortcuts, process.platform);
     if (shortcutError) throw new Error(`storage: ${shortcutError}`);
     if (data.version !== 5 || !Array.isArray(data.providers)) throw new Error("storage: Invalid settings");
-    if (typeof data.webSearchEnabled !== "boolean")
-      throw new Error("storage: Invalid web search provider state");
     validatePluginSettings(data.plugins);
     if (
       !Array.isArray(data.templates) ||

@@ -33,13 +33,13 @@ describe("shared provider credential input", () => {
     const onKeyDown = vi.fn();
     const tree = credential({
       ref,
-      id: "web-search-api-key",
+      id: "provider-api-key",
       type: "password",
       value: "",
       placeholder: "输入 API Key",
       autoComplete: "new-password",
       "aria-label": "联网 API key",
-      "aria-describedby": "web-search-key-note",
+      "aria-describedby": "provider-key-note",
       onChange,
       onBlur,
       onFocus,
@@ -52,13 +52,13 @@ describe("shared provider credential input", () => {
     if (!isValidElement<ComponentPropsWithRef<"input">>(input)) throw new Error("Missing input");
     expect(input.props).toMatchObject({
       ref,
-      id: "web-search-api-key",
+      id: "provider-api-key",
       type: "password",
       value: "",
       placeholder: "输入 API Key",
       autoComplete: "new-password",
       "aria-label": "联网 API key",
-      "aria-describedby": "web-search-key-note",
+      "aria-describedby": "provider-key-note",
       onChange,
       onBlur,
       onFocus,

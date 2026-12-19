@@ -1,20 +1,12 @@
+import { listCommands, parseInput } from "@zpi-dev/coding-agent/input";
 import { fuzzyScore } from "../fuzzy-search.ts";
 import type { InputSuggestion, QueuedInput } from "../types.ts";
 
-const unavailableNames = new Set(["side", "btw"]);
-const builtins = new Set(["init", "compact"]);
-
-export function isCommandSuggestion(suggestion: InputSuggestion): boolean {
-  return (
-    suggestion.group === "命令" &&
-    !unavailableNames.has(suggestion.name.toLowerCase()) &&
-    (builtins.has(suggestion.name) || suggestion.customCommand === true)
-  );
-}
-
-export function customCommandNames(suggestions: readonly InputSuggestion[]): string[] {
-  return suggestions.filter(isCommandSuggestion).map((suggestion) => suggestion.name);
-}
+const builtins: InputSuggestion[] = listCommands().map((command) => ({
+  ...command,
+  insert: `/${command.name} `,
+  group: "命令",
+}));
 
 export function subagentNames(suggestions: readonly InputSuggestion[]): string[] {
   return suggestions
@@ -27,22 +19,11 @@ export function canGuideMessage(
   suggestions: readonly InputSuggestion[],
 ): boolean {
   if (input.attachments.length || input.subagentNotification) return false;
-  const invocation = /^\s*([/@])(\S+)/.exec(input.text);
-  if (!invocation) return true;
-  const [, prefix, name] = invocation;
-  if (prefix === "@")
-    return !suggestions.some(
-      (item) => item.group === "子智能体" && item.name.toLowerCase() === name.toLowerCase(),
-    );
+  if (parseInput(input.text).kind !== "prompt") return false;
+  const name = /^\s*@(\S+)/.exec(input.text)?.[1];
   return (
-    name !== "compact" &&
-    !suggestions.some(
-      (item) =>
-        item.group === "命令" &&
-        (item.customCommand
-          ? item.name.toLowerCase() === name.toLowerCase().replaceAll(":", "/")
-          : item.name === name),
-    )
+    !name ||
+    !suggestions.some((item) => item.group === "子智能体" && item.name.toLowerCase() === name.toLowerCase())
   );
 }
 
@@ -55,9 +36,8 @@ function suggestionScore(suggestion: InputSuggestion, query: string): number {
   const label = slashSuggestionLabel(suggestion);
   return Math.min(
     fuzzyScore(suggestion.name, query),
-    fuzzyScore(label + (suggestion.argumentHint ? ` ${suggestion.argumentHint}` : ""), query) + 50,
+    fuzzyScore(label, query) + 50,
     fuzzyScore(suggestion.description, query) + 250,
-    fuzzyScore(suggestion.argumentHint ?? "", query) + 450,
     fuzzyScore(
       suggestion.group === "子智能体" ? "subagent agent" : suggestion.group === "Skill" ? "skill skills" : "",
       query,
@@ -66,7 +46,7 @@ function suggestionScore(suggestion: InputSuggestion, query: string): number {
 }
 
 export function slashSuggestions(suggestions: readonly InputSuggestion[], query: string) {
-  const normalized = query.trim().toLowerCase().replaceAll(":", "/");
+  const normalized = query.trim().toLowerCase();
   const rank = (items: InputSuggestion[]) =>
     normalized
       ? items
@@ -75,7 +55,7 @@ export function slashSuggestions(suggestions: readonly InputSuggestion[], query:
           .sort((a, b) => a.score - b.score || a.index - b.index)
           .map((item) => item.suggestion)
       : items;
-  const commands = rank(suggestions.filter(isCommandSuggestion));
+  const commands = rank(builtins);
   const skills = rank(suggestions.filter((suggestion) => suggestion.group === "Skill"));
   const subagents = rank(suggestions.filter((suggestion) => suggestion.group === "子智能体"));
   const sections = [
@@ -87,7 +67,7 @@ export function slashSuggestions(suggestions: readonly InputSuggestion[], query:
 }
 
 export function slashTokenEnd(text: string, end: number, query: string, name: string): number {
-  if (!query || !name.toLowerCase().startsWith(query.toLowerCase().replaceAll(":", "/"))) return end;
+  if (!query || !name.toLowerCase().startsWith(query.toLowerCase())) return end;
   const tail = /^[^\s@$#¥￥]*/.exec(text.slice(end))?.[0] ?? "";
   const expected = name.slice(query.length);
   const comparable = tail.slice(0, expected.length);

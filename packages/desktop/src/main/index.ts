@@ -73,7 +73,6 @@ import { SettingsStore } from "./storage.ts";
 import { openStorageGeneration } from "./storage-generation.ts";
 import { taskIndexDatabasePath } from "./task-index-store.ts";
 import { TaskNotifications } from "./task-notifications.ts";
-import { WebSourceIcons } from "./web-source-icons.ts";
 import {
   ignoredWorkspacePaths,
   readWorkspaceDirectory,
@@ -82,7 +81,6 @@ import {
 } from "./workspace-directory.ts";
 import { WorktreeChangesError } from "./worktrees.ts";
 
-const webSourceIcons = new WebSourceIcons();
 const dir = fileURLToPath(new URL(".", import.meta.url));
 const openFile = defaultFileOpener(
   (path) => shell.openPath(path),
@@ -240,7 +238,6 @@ async function launch(): Promise<void> {
     requestFetch,
     errors,
     testMode ? join(app.getPath("userData"), "worktree") : undefined,
-    undefined,
     responsesProxy,
     productRoot,
   );
@@ -602,7 +599,6 @@ async function launch(): Promise<void> {
         readPreviewRange: 5,
         checkPreviewFiles: 2,
         downloadImage: 1,
-        readWebSourceIcon: 3,
         pickAttachments: 1,
         importAttachment: 2,
         readAttachment: 2,
@@ -611,14 +607,7 @@ async function launch(): Promise<void> {
         readPatch: 3,
         getReview: 2,
         readReviewDiff: 4,
-        getCustomCommands: 1,
-        listSessionCustomCommands: 1,
-        createCustomCommand: 2,
-        updateCustomCommand: 2,
-        deleteCustomCommand: 2,
-        setCustomCommandEnabled: 2,
-        discoverCommandImports: 1,
-        importCommands: 2,
+        listSessionSubagents: 1,
         getSkillSettings: 0,
         readSkill: 1,
         setSkillEnabled: 2,
@@ -634,7 +623,6 @@ async function launch(): Promise<void> {
         listSessionMentions: 1,
         setSessionPinned: 2,
         getProviderCredentials: 1,
-        getWebSearchCredentials: 0,
         updatePreferences: 1,
         setSessionSelection: 2,
         listSessionSkills: 1,
@@ -663,11 +651,9 @@ async function launch(): Promise<void> {
         disconnectChatGPT: 1,
         openExternal: 1,
         saveProvider: 1,
-        saveWebSearch: 1,
         reorderProviders: 1,
         discoverModels: 1,
         deleteProvider: 1,
-        listCommands: 1,
       };
       if (args.length !== count[method as (typeof methods)[number]])
         throw new Error("invalid_input: 参数数量无效");
@@ -908,12 +894,6 @@ async function launch(): Promise<void> {
             args[3],
           );
           break;
-        case "readWebSourceIcon": {
-          const icon = host.recordedWebSourceIcon(string(0), string(1), string(2));
-          const dataUrl = icon ? await webSourceIcons.load(icon) : undefined;
-          value = dataUrl ? { dataUrl } : {};
-          break;
-        }
         case "downloadImage": {
           const src = string(0);
           if (!downloadableImageUrl(src)) throw new Error("invalid_input: 图片下载地址无效");
@@ -1035,75 +1015,8 @@ async function launch(): Promise<void> {
         case "readPatch":
           value = await host.readPatch(string(0), string(1), string(2));
           break;
-        case "getCustomCommands":
-          value = await host.commandServices(args[0] === undefined ? undefined : string(0)).commands.list();
-          break;
-        case "listSessionCustomCommands":
-          value = await host.listSessionCustomCommands(string(0));
-          break;
-        case "createCustomCommand":
-          value = await host
-            .commandServices(args[1] === undefined ? undefined : string(1))
-            .commands.create(
-              object(0, [
-                "name",
-                "prompt",
-                "description",
-                "argumentHint",
-              ]) as unknown as import("../shared/custom-commands.ts").CustomCommandInput,
-            );
-          break;
-        case "updateCustomCommand":
-          value = await host
-            .commandServices(args[1] === undefined ? undefined : string(1))
-            .commands.update(
-              object(0, [
-                "id",
-                "expectedRevision",
-                "name",
-                "prompt",
-                "description",
-                "argumentHint",
-                "confirmLinkedSource",
-                "expectedSourcePath",
-              ]) as unknown as import("../shared/custom-commands.ts").CustomCommandUpdate,
-            );
-          break;
-        case "deleteCustomCommand":
-          value = await host
-            .commandServices(args[1] === undefined ? undefined : string(1))
-            .commands.delete(
-              object(0, [
-                "id",
-                "expectedRevision",
-              ]) as unknown as import("../shared/custom-commands.ts").CustomCommandDelete,
-            );
-          break;
-        case "setCustomCommandEnabled":
-          value = await host
-            .commandServices(args[1] === undefined ? undefined : string(1))
-            .commands.setEnabled(
-              object(0, [
-                "id",
-                "enabled",
-              ]) as unknown as import("../shared/custom-commands.ts").CustomCommandSetEnabled,
-            );
-          break;
-        case "discoverCommandImports":
-          value = await host
-            .commandServices(args[0] === undefined ? undefined : string(0))
-            .imports.discover();
-          break;
-        case "importCommands":
-          value = await host
-            .commandServices(args[1] === undefined ? undefined : string(1))
-            .imports.importSelected(
-              object(0, [
-                "scanId",
-                "mode",
-                "selections",
-              ]) as unknown as import("../shared/command-import.ts").CommandImportRequest,
-            );
+        case "listSessionSubagents":
+          value = await host.listSessionSubagents(string(0));
           break;
         case "getSkillSettings":
           value = await host.getSkillSettings();
@@ -1191,9 +1104,6 @@ async function launch(): Promise<void> {
           break;
         case "getProviderCredentials":
           value = settings.getProviderCredentials(string(0));
-          break;
-        case "getWebSearchCredentials":
-          value = settings.getWebSearchCredentials();
           break;
         case "updateShortcuts": {
           const updated = shortcuts.update(
@@ -1398,15 +1308,6 @@ async function launch(): Promise<void> {
           );
           break;
         }
-        case "saveWebSearch":
-          value = settings.saveWebSearch(
-            object(0, [
-              "provider",
-              "apiKey",
-              "enabled",
-            ]) as unknown as import("../shared/bridge.ts").WebSearchSettingsInput,
-          );
-          break;
         case "saveProvider": {
           const input = object(0, ["id", "name", "baseUrl", "models", "apiKey", "preset", "enabled", "api"]);
           if (!usesChatGPTAuth(input.preset as string | undefined) && typeof input.apiKey !== "string")
@@ -1419,9 +1320,6 @@ async function launch(): Promise<void> {
           break;
         case "reorderProviders":
           value = settings.reorderProviders(args[0] as string[]);
-          break;
-        case "listCommands":
-          value = host.listCommands(args[0] === null ? undefined : string(0));
           break;
         case "openExternal": {
           const url = new URL(browserUrl(string(0)));
@@ -1436,7 +1334,6 @@ async function launch(): Promise<void> {
         [
           "updateShortcuts",
           "updateAutoArchive",
-          "saveWebSearch",
           "saveProvider",
           "deleteProvider",
           "reorderProviders",

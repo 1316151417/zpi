@@ -153,11 +153,7 @@ export class ConfiguredHooks {
     )
       throw new Error("configuration: 钩子快照无效");
     assertSupportedOptions(snapshot.options ?? {}, ["hooks"], "configured hook snapshot");
-    if (
-      snapshot.instructions !== undefined ||
-      snapshot.commands !== undefined ||
-      snapshot.skills !== undefined
-    )
+    if (snapshot.instructions !== undefined || snapshot.skills !== undefined)
       throw new Error("configuration: 钩子快照包含非钩子组件");
     for (const hook of hooks) {
       if (!isJsonObject(hook)) throw new Error("configuration: 钩子快照无效");

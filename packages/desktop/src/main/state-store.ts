@@ -107,7 +107,6 @@ const taskAuditFields = [
   "sideChatInheritance",
 ] as const;
 const settingsAuditFields = [
-  "webSearchEnabled",
   "shortcuts",
   "plugins",
   "version",

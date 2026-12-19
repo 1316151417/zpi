@@ -19,7 +19,6 @@ import {
   Bot,
   Braces,
   ChevronRight,
-  Globe,
   Info,
   Keyboard,
   Monitor,
@@ -31,14 +30,12 @@ import {
   RefreshCcw,
   Settings2,
   Sun,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { InterfacePreferences, ModelSettings, ProviderRecord } from "../shared/bridge.ts";
 import { ArchivedTasks } from "./ArchivedTasks.tsx";
 import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
-import { CommandSettings } from "./CommandSettings.tsx";
 import { HooksSettings } from "./HooksSettings.tsx";
 import { draftModel, ModelConfigDialog, type ModelDraft, serializeModel } from "./ModelConfigDialog.tsx";
 import { PluginSettings } from "./PluginSettings.tsx";
@@ -56,18 +53,15 @@ import { SubagentSettings } from "./SubagentSettings.tsx";
 import { refresh, useStore } from "./store.ts";
 import { unwrap } from "./unwrap.ts";
 import { userErrorMessage } from "./user-error.ts";
-import { WebSearchSettings } from "./WebSearchSettings.tsx";
 
 const sections = [
   ["general", "常规", Settings2],
   ["interface", "界面设置", Monitor],
   ["shortcuts", "快捷键", Keyboard],
   ["models", "模型", Braces],
-  ["webSearch", "联网搜索", Globe],
   ["subagents", "子智能体", Bot],
   ["plugins", "插件", Package],
   ["skills", "技能", Puzzle],
-  ["commands", "命令", Terminal],
   ["hooks", "钩子", Anchor],
   ["archived", "已归档任务", Archive],
 ] as const;
@@ -79,7 +73,6 @@ const pageHelp: Partial<Record<SettingsTab, string>> = {
   plugins: "插件在新对话首次发送时生效，已有对话保留冻结的版本、工具和选项。",
   hooks:
     "钩子在任务生命周期事件中运行本机命令。用户和项目配置保存在本机应用数据中，对新会话生效。插件自带的钩子在所属插件中管理。",
-  commands: "在输入框键入 / 调用命令。可配置个人或项目命令，也可导入外部 Agent 的命令。",
 };
 
 import {
@@ -447,7 +440,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
         </div>
         <div className="settings-scroll">
           <div className="settings-content">
-            {!["archived", "shortcuts", "webSearch", "subagents"].includes(tab) && !detail && (
+            {!["archived", "shortcuts", "subagents"].includes(tab) && !detail && (
               <div className="settings-page-heading">
                 <div className="settings-heading-title">
                   <h1>{tab === "models" ? "模型设置" : tab === "interface" ? "外观" : title}</h1>
@@ -457,9 +450,7 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
             )}
             <SettingsBreadcrumbProvider container={breadcrumbContainer} onDetailChange={setDetail}>
               <div className="settings-page">
-                {tab === "commands" ? (
-                  <CommandSettings />
-                ) : tab === "hooks" ? (
+                {tab === "hooks" ? (
                   <HooksSettings onOpenPlugins={() => setTab("plugins")} />
                 ) : tab === "archived" ? (
                   <ArchivedTasks />
@@ -535,8 +526,6 @@ export function SettingsPage({ onClose, initialTab }: { onClose: () => void; ini
                     </div>
                     {error && <div role="alert">{error}</div>}
                   </div>
-                ) : tab === "webSearch" ? (
-                  <WebSearchSettings />
                 ) : tab === "subagents" ? (
                   <SubagentSettings />
                 ) : tab === "plugins" ? (

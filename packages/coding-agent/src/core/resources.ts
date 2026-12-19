@@ -153,6 +153,77 @@ export async function loadSkillFile(skill: SkillMetadata): Promise<LoadedSkill> 
   const current = parseMetadata(skill.path, skill.source, parsed.fields);
   return { ...current, name: skill.name, body: parsed.body };
 }
+
+const userCandidates = [
+  ".zpi/AGENTS.override.md",
+  ".zpi/AGENTS.md",
+  ".agents/AGENTS.override.md",
+  ".agents/AGENTS.md",
+];
+const projectCandidates = [...userCandidates, "AGENTS.override.md", "AGENTS.md"];
+
+export async function instructionRoot(cwd: string): Promise<string> {
+  const start = resolve(cwd);
+  for (let dir = start; ; dir = dirname(dir)) {
+    try {
+      // Linked worktrees have a .git file rather than a directory.
+      const marker = await stat(join(dir, ".git"));
+      if (marker.isDirectory() || marker.isFile()) return dir;
+    } catch (error) {
+      if (!missing(error)) return start;
+    }
+    if (dir === dirname(dir)) return start;
+  }
+}
+
+export async function discoverInstructions(homeDir?: string, projectDir?: string) {
+  const diagnostics: ResourceDiagnostic[] = [];
+  const blocks: string[] = [];
+  let remaining = 32 * 1024;
+  let userPath: string | undefined;
+  const load = async (dir: string, project: boolean) => {
+    for (const candidate of project ? projectCandidates : userCandidates) {
+      const path = join(dir, candidate);
+      if (path === userPath) return;
+      try {
+        if (!(await stat(path)).isFile()) throw new Error(`${basename(path)} must be a regular file`);
+        const bytes = await readFileBounded(path, project ? remaining : maxSessionEntryBytes, {
+          truncate: project,
+        });
+        let text = bytes.toString("utf8");
+        if (!text.trim()) continue;
+        if (project) remaining -= bytes.length;
+        else userPath = path;
+        // A cut-off first character exhausts the budget; it must not select a fallback file.
+        if (!remaining) {
+          text = new TextDecoder().decode(bytes, { stream: true });
+          if (!text.trim()) return;
+        }
+        blocks.push(`<project_instructions path="${xml(path)}">\n${text}\n</project_instructions>`);
+        return;
+      } catch (error) {
+        if (!missing(error)) diagnostics.push({ path, message: String(error) });
+      }
+    }
+  };
+  if (homeDir) await load(resolve(homeDir), false);
+  if (projectDir) {
+    const root = await instructionRoot(projectDir);
+    const dirs = [resolve(projectDir)];
+    while (dirs[0] !== root) dirs.unshift(dirname(dirs[0]));
+    for (const dir of dirs) {
+      if (!remaining) break;
+      await load(dir, true);
+    }
+  }
+  const instructions = blocks.length
+    ? [
+        `<project_context>\nProject-specific instructions and guidelines. Later instructions override earlier ones when they conflict:\n\n${blocks.join("\n\n")}\n</project_context>`,
+      ]
+    : [];
+  return { instructions, diagnostics };
+}
+
 export class FileResourceLoader implements ResourceLoader {
   private options: SkillPolicyOptions;
   private catalog: SkillCatalog;
@@ -170,43 +241,17 @@ export class FileResourceLoader implements ResourceLoader {
   }
 
   async reload(): Promise<void> {
-    const home = this.options.homeDir ?? homedir();
-    const project = resolve(this.options.projectDir);
-    const files = [
-      join(home, ".agents", "AGENTS.md"),
-      join(home, ".zpi", "AGENTS.md"),
-      ...(this.options.projectResources === false
-        ? []
-        : [join(project, "AGENTS.md"), join(project, ".zpi", "AGENTS.md")]),
-    ];
-    // At most four instruction files; keep their precedence and diagnostics in source order.
-    const [instructions] = await Promise.all([
-      Promise.allSettled(
-        files.map(
-          async (file) =>
-            `<project_instructions path="${xml(file)}">\n${await readResourceText(file)}\n</project_instructions>`,
-        ),
+    const [{ instructions, diagnostics }] = await Promise.all([
+      discoverInstructions(
+        this.options.homeDir ?? homedir(),
+        this.options.projectResources === false ? undefined : this.options.projectDir,
       ),
       this.catalog.reload(),
     ]);
-    const append: string[] = [];
-    const diagnostics: ResourceDiagnostic[] = [];
-    for (const [index, result] of instructions.entries()) {
-      if (result.status === "fulfilled") append.push(result.value);
-      else if (!missing(result.reason))
-        diagnostics.push({ path: files[index], message: String(result.reason) });
-    }
     const skills = this.catalog.listSkills();
-    diagnostics.push(...skills.diagnostics);
-    if (append.length)
-      append.splice(
-        0,
-        append.length,
-        `<project_context>\nProject-specific instructions and guidelines:\n\n${append.join("\n\n")}\n</project_context>`,
-      );
-    if (skills.skills.length) append.push(formatSkillsForPrompt(skills.skills));
-    this.instructions = append;
-    this.diagnostics = diagnostics;
+    if (skills.skills.length) instructions.push(formatSkillsForPrompt(skills.skills));
+    this.instructions = instructions;
+    this.diagnostics = [...diagnostics, ...skills.diagnostics];
   }
   listSkills(): SkillList {
     return this.catalog.listSkills();

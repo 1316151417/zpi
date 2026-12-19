@@ -77,9 +77,7 @@ import type {
   ViewBlock,
 } from "../types.ts";
 import { attachmentLimitMessage, userErrorMessage } from "../user-error.ts";
-import { AnswerSources } from "./AnswerSources.tsx";
 import { AssistantTurnPreviews, usePreviewAutoOpen } from "./AssistantPreviewCards.tsx";
-import { collectAnswerSources } from "./answer-sources.ts";
 import { droppedFiles, filesFromItems, hasAttachmentDrag } from "./attachment-drag.ts";
 import { ChangedFiles } from "./ChangedFiles.tsx";
 import { CompactionDivider } from "./CompactionDivider.tsx";
@@ -89,7 +87,6 @@ import { ConversationQueuePanel, type QueueActions } from "./ConversationQueuePa
 import { ConversationSelectionMenu, SelectionReferenceChip } from "./ConversationSelections.tsx";
 import {
   canGuideMessage,
-  customCommandNames,
   slashSuggestionLabel,
   slashSuggestions,
   slashTokenEnd,
@@ -408,19 +405,17 @@ const WorkProgress = memo(function WorkProgress({
 function MessageReferences({
   text,
   fileReferences,
-  commandNames = [],
   agentNames = [],
   onFile,
   onFileAction,
 }: {
   text: string;
   fileReferences?: readonly string[];
-  commandNames?: readonly string[];
   agentNames?: readonly string[];
   onFile?: FileOpenHandler;
   onFileAction?: FileActionHandler;
 }) {
-  const references = messageReferences(text, fileReferences, commandNames, agentNames);
+  const references = messageReferences(text, fileReferences, agentNames);
   const content: ReactNode[] = [];
   let offset = 0;
   for (const mention of references.inline) {
@@ -553,7 +548,6 @@ export const RunGroup = memo(function RunGroup({
   finding = false,
   findTargets,
   context,
-  readWebSourceIcon = context?.readWebSourceIcon,
   onChanges,
   onLoadToolPatch,
   onFileAction,
@@ -576,7 +570,6 @@ export const RunGroup = memo(function RunGroup({
   previewAutoOpen?: ReturnType<typeof usePreviewAutoOpen>;
   sessionId?: string;
   context?: ComposerContext;
-  readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
   onChanges?: (runId: string, path: string, toolCallId?: string) => void;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
@@ -611,14 +604,12 @@ export const RunGroup = memo(function RunGroup({
   const [actionError, setActionError] = useState("");
   const cancelEdit = useCallback(() => setEditing(false), []);
   const parsedUser = parseSelectionPrompt(run.userMessage);
-  const commandNames = useMemo(() => customCommandNames(suggestions ?? []), [suggestions]);
   const agentNames = useMemo(() => subagentNames(suggestions ?? []), [suggestions]);
   useEffect(() => {
     if (!onEdit) setEditing(false);
   }, [onEdit]);
   const { answer, process, defaultOpen } = runPresentation(run);
   const copyText = answer?.text;
-  const answerSources = useMemo(() => collectAnswerSources(run, answer?.id), [run, answer?.id]);
   const previewText = useMemo(() => {
     if (run.status === "running" || !previewServices) return "";
     return run.orderedBlocks
@@ -779,7 +770,6 @@ export const RunGroup = memo(function RunGroup({
                       <MessageReferences
                         text={parsedUser.text}
                         fileReferences={run.fileReferences}
-                        commandNames={commandNames}
                         agentNames={agentNames}
                         onFile={onFile}
                         onFileAction={onFileAction}
@@ -943,16 +933,6 @@ export const RunGroup = memo(function RunGroup({
                   <TrendingUpDown size={14} />
                 </MessageAction>
               )}
-              {answerSources.length > 0 && (
-                <AnswerSources
-                  key={JSON.stringify([sessionId, run.runId, answer.id])}
-                  sources={answerSources}
-                  sessionId={sessionId}
-                  runId={run.runId}
-                  readIcon={readWebSourceIcon}
-                  onLink={onLink}
-                />
-              )}
               <span className="message-time">{messageTime(answer.startedAt ?? run.startedAt)}</span>
             </div>
           )}
@@ -970,7 +950,6 @@ export function Conversation({
   onLink,
   workspace,
   context,
-  readWebSourceIcon,
   onChanges,
   onLoadToolPatch,
   onFileAction,
@@ -1021,7 +1000,6 @@ export function Conversation({
   workspace?: LinkContext;
   onLink: (url: string, options?: WebOpenOptions) => void;
   context?: ComposerContext;
-  readWebSourceIcon?: ComposerContext["readWebSourceIcon"];
   onChanges?: (runId: string, path: string, toolCallId?: string) => void;
   onLoadToolPatch?: (runId: string, toolCallId: string) => Promise<string>;
   onFileAction?: FileActionHandler;
@@ -1159,14 +1137,12 @@ export function Conversation({
     },
     [sessionId, findQuery, view.runs],
   );
-  const commandNames = useMemo(() => customCommandNames(suggestions ?? []), [suggestions]);
   const agentNames = useMemo(() => subagentNames(suggestions ?? []), [suggestions]);
   const findTargets = useConversationFindTargets({
     runs: view.runs,
     active: Boolean(findQuery),
     sessionId: view.sessionId,
     workspace,
-    commandNames,
     agentNames,
   });
   const findTargetsByKey = useMemo(
@@ -1656,7 +1632,6 @@ export function Conversation({
           previewAutoOpen={previewAutoOpen}
           sessionId={sessionId}
           context={context}
-          readWebSourceIcon={readWebSourceIcon}
           onEdit={run.runId === latestRunId ? onEdit : undefined}
           onRevealEditor={revealEditor}
           onFork={onFork}
@@ -1697,7 +1672,6 @@ export function Conversation({
       previewAutoOpen,
       sessionId,
       context,
-      readWebSourceIcon,
       latestRunId,
       onEdit,
       revealEditor,
@@ -2172,7 +2146,6 @@ export function ChatComposer({
     } else if (option === null) chooseAttachment();
   };
   const [highlighted, setHighlighted] = useState(0);
-  const commandNames = useMemo(() => customCommandNames(suggestions), [suggestions]);
   const agentNames = useMemo(() => subagentNames(suggestions), [suggestions]);
   const slash = useMemo(
     () => slashSuggestions(suggestions, inputQuery?.query ?? ""),
@@ -2708,9 +2681,6 @@ export function ChatComposer({
                       type="button"
                       role="option"
                       aria-selected={section.offset + index === highlighted}
-                      title={
-                        suggestion.argumentHint ? `/${suggestion.name} ${suggestion.argumentHint}` : undefined
-                      }
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => insert(suggestion)}
                     >
@@ -2757,7 +2727,6 @@ export function ChatComposer({
             })
           }
           value={draft}
-          commandNames={commandNames}
           subagentNames={agentNames}
           onBlur={() => {
             setInputQuery(undefined);

@@ -54,7 +54,6 @@ for (const theme of ["light", "dark"] as const) {
             apiKey: "test-key",
             models: [{ id: "fake", reasoning: false }],
           }),
-          await window.zpi.saveWebSearch({ provider: "deepseek", apiKey: "test-web-key", enabled: false }),
         ])
           if (!result.ok) throw new Error(result.error.message);
       }, theme);
@@ -69,10 +68,6 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "供应商操作", exact: true }).click();
       await page.getByRole("menuitem", { name: "删除", exact: true }).click();
       await expectCompactActions(page, "provider-delete");
-      await page.getByRole("button", { name: "联网搜索", exact: true }).click();
-      await page.getByRole("button", { name: "供应商操作", exact: true }).click();
-      await page.getByRole("menuitem", { name: "移除 API Key", exact: true }).click();
-      await expectCompactActions(page, "web-key-remove");
     } finally {
       await runCleanup([() => rm(dir, { recursive: true, force: true }), () => app?.close()]);
     }

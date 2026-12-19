@@ -276,19 +276,6 @@ function compilePlugin(files: FileEntry[], storage: string, treeDigest?: string)
   const hash = treeDigest ?? digest(files),
     root = join(resolve(storage), "cache", hash);
   const hooks = parseHooks(files, manifest);
-  const commands = componentFiles(files, manifest.commands, "commands")
-    .filter((file) => /\.md$/i.test(file.path))
-    .map((file) => {
-      const parsed = markdown(file.bytes, file.path);
-      for (const key of ["allowed-tools", "model", "hooks", "skills"])
-        if (parsed.fields[key] !== undefined) fail(`暂不支持命令字段 ${key}：${file.path}`);
-      if (/!`|```!/.test(parsed.body)) fail(`暂不支持命令 Shell 插值：${file.path}`);
-      return {
-        name: `${manifest.name}:${basename(file.path, ".md")}`,
-        description: String(parsed.fields.description ?? basename(file.path)),
-        prompt: rootVariables(parsed.body, root).replace(/\$ARGUMENTS/g, "{{arguments}}"),
-      };
-    });
   const skills: PluginSkill[] = componentFiles(files, manifest.skills, "skills")
     .filter((file) => basename(file.path) === "SKILL.md")
     .map((file) => {
@@ -332,16 +319,11 @@ function compilePlugin(files: FileEntry[], storage: string, treeDigest?: string)
     description: typeof manifest.description === "string" ? manifest.description : "本地插件",
     runtime,
     instructions: instructions as string[],
-    commands,
     skills,
     options: { root, digest: hash, hooks: JSON.parse(JSON.stringify(hooks)), agents },
   };
   validatePluginSnapshot(snapshot);
-  if (
-    new Set(commands.map((command) => command.name)).size !== commands.length ||
-    new Set(skills.map((skill) => skill.name)).size !== skills.length
-  )
-    fail("组件名称重复");
+  if (new Set(skills.map((skill) => skill.name)).size !== skills.length) fail("组件名称重复");
   return snapshot;
 }
 

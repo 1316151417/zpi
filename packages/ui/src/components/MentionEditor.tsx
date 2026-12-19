@@ -108,7 +108,6 @@ export const MentionEditor = forwardRef<
     placeholder?: string;
     history?: EditorHistory;
     initialSelection?: [number, number];
-    commandNames?: readonly string[];
     subagentNames?: readonly string[];
     onBlur?(): void;
     onFile?(path: string): void;
@@ -127,7 +126,6 @@ export const MentionEditor = forwardRef<
       placeholder = "描述你想完成的工作…",
       history: providedHistory,
       initialSelection,
-      commandNames,
       subagentNames,
       onBlur,
       onSelection,
@@ -223,7 +221,7 @@ export const MentionEditor = forwardRef<
         last.current = { text: value, selection: pendingCaret.current ?? last.current.selection };
         restoring.current = false;
       }
-      const mentions = displayReferences(value, commandNames, subagentNames);
+      const mentions = displayReferences(value, subagentNames);
       const rendered = Array.from(element.querySelectorAll<HTMLElement>("[data-markdown]"));
       const tail = element.querySelector("br[data-editor-tail]");
       if (
@@ -251,9 +249,7 @@ export const MentionEditor = forwardRef<
         span.title = mention.path;
         if (mention.kind === "file") span.dataset.filePath = mention.path;
         span.textContent = mention.label;
-        for (const [key, value] of Object.entries(
-          referenceStyle(mention.kind, mention.kind === "command" ? mention.label : mention.path),
-        ))
+        for (const [key, value] of Object.entries(referenceStyle(mention.kind, mention.path)))
           span.style.setProperty(key, String(value));
         fragment.append(span);
         previous = mention.end;
@@ -272,7 +268,7 @@ export const MentionEditor = forwardRef<
         pendingCaret.current = null;
       } else pendingCaret.current = initialSelection ?? [value.length, value.length];
     };
-    useLayoutEffect(reconcileEditor, [value, compositionVersion, commandNames, subagentNames, resetVersion]);
+    useLayoutEffect(reconcileEditor, [value, compositionVersion, subagentNames, resetVersion]);
     const replaceSelection = (start: number, end: number, inserted: string) => {
       const caret = start + inserted.length;
       const current = last.current.text;
@@ -418,7 +414,7 @@ export const MentionEditor = forwardRef<
               start -= Array.from(current.slice(Math.max(0, start - 2), start)).at(-1)?.length ?? 0;
             else end += Array.from(current.slice(end, end + 2))[0]?.length ?? 0;
           }
-          for (const mention of displayReferences(current, commandNames, subagentNames))
+          for (const mention of displayReferences(current, subagentNames))
             if (start < mention.end && end > mention.start) {
               start = Math.min(start, mention.start);
               end = Math.max(end, mention.end);

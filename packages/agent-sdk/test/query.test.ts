@@ -1094,12 +1094,11 @@ test("tools can be denied and file checkpoints restore changes without touching 
   await response.return();
 });
 
-test("local plugins expose canonical commands, skills and Agent definitions", async () => {
+test("local plugins expose skills and Agent definitions", async () => {
   const f = await fixture();
   const plugin = join(f.dir, "plugin");
   await mkdir(join(plugin, ".claude-plugin"), { recursive: true });
   await mkdir(join(plugin, "agents"));
-  await mkdir(join(plugin, "commands"));
   await mkdir(join(plugin, "skills", "translate"), { recursive: true });
   await writeFile(
     join(plugin, ".claude-plugin", "plugin.json"),
@@ -1129,15 +1128,11 @@ test("local plugins expose canonical commands, skills and Agent definitions", as
     "---\nname: translator\ndescription: Translate text\ntools: Read\n---\nTranslate carefully.",
   );
   await writeFile(
-    join(plugin, "commands", "greet.md"),
-    "---\ndescription: Greet\n---\nPLUGIN_GREETING $ARGUMENTS",
-  );
-  await writeFile(
     join(plugin, "skills", "translate", "SKILL.md"),
     "---\nname: translate\ndescription: Translation skill\n---\nTranslate faithfully.",
   );
   const response = query({
-    prompt: "/sample:greet hello",
+    prompt: "hello",
     options: {
       ...f.options,
       env: { SDK_PLUGIN_ENV: "SDK_PLUGIN_ENV_OK" },
@@ -1145,11 +1140,9 @@ test("local plugins expose canonical commands, skills and Agent definitions", as
     },
   });
   expect((await response.supportedAgents()).map((agent) => agent.name)).toContain("sample:translator");
-  expect((await response.supportedCommands()).map((command) => command.name)).toContain("sample:greet");
   const messages: SDKMessage[] = [];
   for await (const message of response) messages.push(message);
   expect(result(messages).subtype).toBe("success");
-  expect(JSON.stringify(f.server.requests[0].messages)).toContain("PLUGIN_GREETING hello");
   expect(JSON.stringify(f.server.requests[0].messages)).toContain("SDK_PLUGIN_ENV_OK");
 });
 
